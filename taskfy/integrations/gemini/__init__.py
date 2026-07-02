@@ -1,0 +1,1 @@
+"""Gemini optional AI assistant."""

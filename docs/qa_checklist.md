@@ -1,0 +1,24 @@
+# Checklist Manual de QA
+
+- [ ] App abre sem erro com `python -m taskfy`.
+- [ ] App funciona sem Google conectado.
+- [ ] App funciona sem chave Gemini.
+- [ ] Ações Gemini ficam bloqueadas sem chave.
+- [ ] Criar, editar, concluir, arquivar, excluir e restaurar tarefa.
+- [ ] Alternar Kanban, Lista, Tabela e Conversa.
+- [ ] Arrastar card entre colunas Kanban atualiza status.
+- [ ] Timer executa play, pausar, continuar e parar.
+- [ ] Timer mostra valores negativos após acabar.
+- [ ] Categorias criam, removem e reordenam.
+- [ ] Prioridades criam, removem e reordenam com peso.
+- [ ] Perfil aceita imagem local.
+- [ ] Imagem de tarefa aparece no card.
+- [ ] SVGs aparecem na sidebar.
+- [ ] Sidebar recolhe/expande.
+- [ ] Layout funciona em 1366x768, 1600x900 e 1920x1080.
+- [ ] Backup local gera `.zip` sem segredos.
+- [ ] Calendar/Drive/Gmail não executam sem Google.
+- [ ] Gmail só envia após prévia/confirmacão.
+- [ ] Logs não exibem tokens ou API keys.
+- [ ] `python -m pytest` passa.
+- [ ] `ruff check .` passa ou lista apenas ajustes conhecidos.

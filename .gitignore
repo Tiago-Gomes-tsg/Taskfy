@@ -1,20 +1,43 @@
 # Python
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
 *.pyd
+*.pyo
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
 venv/
 .venv/
+env/
 
-# IDE
-.vscode/
+# Local app data and secrets
+.env
+*.sqlite
+*.sqlite3
+*.db
+data/
+logs/
+backups/
+secrets/
+tokens/
+*.key
+
+# Build artifacts
+build/
+dist/
+/*.spec
+Taskfy.exe
+
+# IDE and system
 .idea/
-
-# System
+.vscode/
 .DS_Store
 Thumbs.db
 
-# PyInstaller
-dist/
-build/
-*.spec
+# Generated analysis
+repomix-output.md
