@@ -36,14 +36,21 @@ class NotificationService:
             if not due:
                 continue
             if due < now and task.status not in {"done", "archived"}:
-                created.append(
-                    self.create("overdue", "Tarefa atrasada", task.title, task.id)
-                )
+                notification = self._create_once("overdue", "Tarefa atrasada", task.title, task.id)
+                if notification:
+                    created.append(notification)
             elif (task.due_datetime or task.end_datetime) <= due_before:
-                created.append(
-                    self.create("deadline", "Prazo proximo", task.title, task.id)
-                )
+                notification = self._create_once("deadline", "Prazo proximo", task.title, task.id)
+                if notification:
+                    created.append(notification)
         return created
+
+    def _create_once(
+        self, kind: str, title: str, body: str, task_id: int | None = None
+    ) -> Notification | None:
+        if task_id is not None and self.notifications.has_unread_for_task(kind, task_id, body):
+            return None
+        return self.create(kind, title, body, task_id)
 
     def backup_completed(self, path: str) -> Notification:
         return self.create("backup", "Backup concluido", path)

@@ -1,28 +1,30 @@
 from __future__ import annotations
 
-import json
-from pathlib import Path
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSlider,
+    QVBoxLayout,
+)
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout
-
-from taskfy.core.errors import ValidationError
-from taskfy.core.file_validation import ALLOWED_AUDIO_EXTENSIONS, validate_existing_file
+from taskfy.ui.audio_controller import AudioController
 from taskfy.ui.icons.icon_loader import icon
 from taskfy.ui.utils.file_picker import pick_audio_files
 
 
 class AmbientPlayer(QFrame):
-    def __init__(self, services, parent=None):
+    def __init__(self, services, *, controller: AudioController | None = None, extended: bool = False, parent=None):
         super().__init__(parent)
         self.services = services
+        self.controller = controller or AudioController(services, self)
+        self.extended = extended
         self.setObjectName("AmbientPlayer")
-        self.playlist: list[Path] = self._load_playlist()
-        self.index = int(self.services.settings_service.get("audio.index", "0") or 0)
-        self.player = None
-        self.audio_output = None
         self._build()
-        self._init_player()
+        self._connect_controller()
         self._sync_state()
 
     def _build(self) -> None:
@@ -34,7 +36,7 @@ class AmbientPlayer(QFrame):
         title.setObjectName("PlayerTitle")
         root.addWidget(title)
 
-        self.track_label = QLabel("Adicione músicas locais")
+        self.track_label = QLabel("Adicione musicas locais")
         self.track_label.setObjectName("Muted")
         self.track_label.setWordWrap(True)
         root.addWidget(self.track_label)
@@ -42,7 +44,7 @@ class AmbientPlayer(QFrame):
         controls = QHBoxLayout()
         self.prev_button = QPushButton("")
         self.prev_button.setObjectName("IconButton")
-        self.prev_button.setToolTip("Música anterior")
+        self.prev_button.setToolTip("Musica anterior")
         self.prev_button.setIcon(icon("previous"))
         self.prev_button.clicked.connect(self.previous_track)
 
@@ -54,19 +56,54 @@ class AmbientPlayer(QFrame):
 
         self.next_button = QPushButton("")
         self.next_button.setObjectName("IconButton")
-        self.next_button.setToolTip("Próxima música")
+        self.next_button.setToolTip("Proxima musica")
         self.next_button.setIcon(icon("next"))
         self.next_button.clicked.connect(self.next_track)
 
         self.add_button = QPushButton("")
         self.add_button.setObjectName("IconButton")
-        self.add_button.setToolTip("Adicionar músicas")
+        self.add_button.setToolTip("Adicionar musicas")
         self.add_button.setIcon(icon("upload"))
         self.add_button.clicked.connect(self.add_tracks)
 
         for button in (self.prev_button, self.play_button, self.next_button, self.add_button):
             controls.addWidget(button)
         root.addLayout(controls)
+
+        if self.extended:
+            self.progress = QSlider()
+            self.progress.setOrientation(Qt.Orientation.Horizontal)
+            self.progress.setRange(0, 0)
+            self.progress.sliderMoved.connect(self.seek)
+            self.time_label = QLabel("00:00 / 00:00")
+            self.time_label.setObjectName("Muted")
+            mode_row = QHBoxLayout()
+            self.shuffle_enabled = QCheckBox("Shuffle")
+            self.shuffle_enabled.setChecked(self.services.settings_service.get_bool("audio.shuffle", False))
+            self.shuffle_enabled.stateChanged.connect(
+                lambda _state: self.services.settings_service.set_bool(
+                    "audio.shuffle", self.shuffle_enabled.isChecked()
+                )
+            )
+            self.loop_current = QCheckBox("Loop musica")
+            self.loop_current.setChecked(self.services.settings_service.get_bool("audio.loop_current", False))
+            self.loop_current.stateChanged.connect(
+                lambda _state: self.services.settings_service.set_bool(
+                    "audio.loop_current", self.loop_current.isChecked()
+                )
+            )
+            self.loop_playlist = QCheckBox("Loop playlist")
+            self.loop_playlist.setChecked(self.services.settings_service.get_bool("audio.loop_playlist", True))
+            self.loop_playlist.stateChanged.connect(
+                lambda _state: self.services.settings_service.set_bool(
+                    "audio.loop_playlist", self.loop_playlist.isChecked()
+                )
+            )
+            for widget in (self.shuffle_enabled, self.loop_current, self.loop_playlist):
+                mode_row.addWidget(widget)
+            root.addWidget(self.progress)
+            root.addWidget(self.time_label)
+            root.addLayout(mode_row)
 
         self.volume = QSlider()
         self.volume.setOrientation(Qt.Orientation.Horizontal)
@@ -75,125 +112,88 @@ class AmbientPlayer(QFrame):
         self.volume.valueChanged.connect(self.set_volume)
         root.addWidget(self.volume)
 
-    def _init_player(self) -> None:
-        try:
-            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-        except ImportError:
-            self.track_label.setText("Player indisponível nesta instalação do PySide6.")
-            return
-        self.player = QMediaPlayer(self)
-        self.audio_output = QAudioOutput(self)
-        self.player.setAudioOutput(self.audio_output)
-        self.audio_output.setVolume(self.volume.value() / 100)
-        self.player.mediaStatusChanged.connect(self._media_status_changed)
-        self._load_current_source()
+    def _connect_controller(self) -> None:
+        self.controller.track_changed.connect(self._track_changed)
+        self.controller.playback_changed.connect(self._playback_changed)
+        self.controller.position_changed.connect(self._position_changed)
+        self.controller.playlist_changed.connect(self._sync_state)
+        self.controller.volume_changed.connect(self._volume_changed)
+        self.controller.unavailable.connect(self.track_label.setText)
 
     def toggle(self) -> None:
-        if not self.player or not self.playlist:
+        if not self.controller.playlist:
             self.add_tracks()
             return
-        from PySide6.QtMultimedia import QMediaPlayer
+        self.toggle_playback()
 
-        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            self.player.pause()
-            self.play_button.setIcon(icon("play"))
-            return
-        self.player.play()
-        self.play_button.setIcon(icon("pause"))
+    def toggle_playback(self) -> bool:
+        playing = self.controller.toggle_playback()
+        self._playback_changed(playing)
+        return playing
+
+    def is_playing(self) -> bool:
+        return self.controller.is_playing()
 
     def add_tracks(self) -> None:
         paths = pick_audio_files(self)
         if not paths:
             return
-        accepted = []
-        rejected = 0
-        for path in paths:
-            try:
-                accepted.append(validate_existing_file(path, ALLOWED_AUDIO_EXTENSIONS, "Música"))
-            except ValidationError:
-                rejected += 1
+        accepted, rejected = self.controller.add_tracks(paths)
         if not accepted:
-            self.track_label.setText("Nenhum arquivo de áudio válido foi selecionado.")
+            self.track_label.setText("Nenhum arquivo de audio novo foi adicionado.")
             return
-        known = {str(path) for path in self.playlist}
-        self.playlist.extend(path for path in accepted if str(path) not in known)
-        if self.index >= len(self.playlist):
-            self.index = 0
-        self._save_playlist()
-        self._load_current_source()
         suffix = f" {rejected} arquivo(s) ignorado(s)." if rejected else ""
-        self.track_label.setText(f"{len(accepted)} música(s) adicionada(s).{suffix}")
+        self.track_label.setText(f"{accepted} musica(s) adicionada(s).{suffix}")
         self._sync_state()
 
     def next_track(self) -> None:
-        if not self.playlist:
-            return
-        self.index = (self.index + 1) % len(self.playlist)
-        self._save_index()
-        self._load_current_source()
-        if self.player:
-            self.player.play()
-            self.play_button.setIcon(icon("pause"))
+        self.controller.next_track()
 
     def previous_track(self) -> None:
-        if not self.playlist:
-            return
-        self.index = (self.index - 1) % len(self.playlist)
-        self._save_index()
-        self._load_current_source()
-        if self.player:
-            self.player.play()
-            self.play_button.setIcon(icon("pause"))
+        self.controller.previous_track()
 
     def set_volume(self, value: int) -> None:
-        self.services.settings_service.set("audio.volume", str(value))
-        if self.audio_output:
-            self.audio_output.setVolume(value / 100)
+        self.controller.set_volume(value)
 
-    def _media_status_changed(self, status) -> None:
-        if not self.player:
+    def seek(self, value: int) -> None:
+        self.controller.seek(value)
+
+    def playlist_labels(self) -> list[str]:
+        return self.controller.playlist_labels()
+
+    def _track_changed(self, label: str) -> None:
+        self.track_label.setText(label)
+
+    def _playback_changed(self, playing: bool) -> None:
+        self.play_button.setIcon(icon("pause" if playing else "play"))
+
+    def _position_changed(self, position: int, duration: int) -> None:
+        if not self.extended:
             return
-        from PySide6.QtMultimedia import QMediaPlayer
-
-        if status == QMediaPlayer.MediaStatus.EndOfMedia:
-            self.next_track()
-
-    def _load_current_source(self) -> None:
-        if not self.player or not self.playlist:
-            return
-        self.index %= len(self.playlist)
-        current = self.playlist[self.index]
-        self.player.setSource(QUrl.fromLocalFile(str(current)))
-        self.track_label.setText(current.stem[:44])
-        self._save_index()
+        self.progress.blockSignals(True)
+        self.progress.setRange(0, max(0, duration))
+        self.progress.setValue(position)
+        self.progress.blockSignals(False)
+        self.time_label.setText(f"{self._format_ms(position)} / {self._format_ms(duration)}")
 
     def _sync_state(self) -> None:
-        has_tracks = bool(self.playlist) and self.player is not None
+        has_tracks = bool(self.controller.playlist) and self.controller.available()
         self.prev_button.setEnabled(has_tracks)
-        self.play_button.setEnabled(self.player is not None)
         self.next_button.setEnabled(has_tracks)
-        if has_tracks:
-            self._load_current_source()
+        self.play_button.setEnabled(self.controller.available())
+        self.track_label.setText(self.controller.current_label())
+        self._playback_changed(self.controller.is_playing())
+        self._volume_changed(int(self.services.settings_service.get("audio.volume", "45") or 45))
 
-    def _load_playlist(self) -> list[Path]:
-        raw = self.services.settings_service.get("audio.playlist", "[]") or "[]"
-        try:
-            values = json.loads(raw)
-        except json.JSONDecodeError:
-            values = []
-        playlist = []
-        for value in values:
-            path = Path(str(value))
-            if path.exists() and path.suffix.lower() in ALLOWED_AUDIO_EXTENSIONS:
-                playlist.append(path)
-        return playlist
+    def _volume_changed(self, value: int) -> None:
+        self.volume.blockSignals(True)
+        self.volume.setValue(value)
+        self.volume.blockSignals(False)
 
-    def _save_playlist(self) -> None:
-        self.services.settings_service.set(
-            "audio.playlist",
-            json.dumps([str(path) for path in self.playlist], ensure_ascii=False),
-        )
-        self._save_index()
-
-    def _save_index(self) -> None:
-        self.services.settings_service.set("audio.index", str(self.index))
+    def _format_ms(self, value: int) -> str:
+        seconds = max(0, int(value / 1000))
+        minutes, seconds = divmod(seconds, 60)
+        hours, minutes = divmod(minutes, 60)
+        if hours:
+            return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        return f"{minutes:02d}:{seconds:02d}"

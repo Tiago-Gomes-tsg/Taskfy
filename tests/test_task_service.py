@@ -9,6 +9,7 @@ def test_task_crud_lifecycle(tmp_path):
     services = build_services(AppConfig.for_testing(tmp_path))
     category = services.category_service.list_categories()[0]
     priority = services.priority_service.list_priorities()[0]
+    assert services.task_template_service.list_templates()
 
     task = services.task_service.create_task(
         {
@@ -18,23 +19,49 @@ def test_task_crud_lifecycle(tmp_path):
             "priority_id": priority.id,
             "estimated_minutes": 50,
             "timer_enabled": True,
+            "subtasks": ["Definir escopo", "Enviar ao cliente"],
         }
     )
 
     assert task.id > 0
     assert task.status == "todo"
+    assert task.subtask_count == 2
     assert services.task_service.get(task.id).title == "Preparar proposta"
+    assert [item.title for item in services.task_service.list_subtasks(task.id)] == [
+        "Definir escopo",
+        "Enviar ao cliente",
+    ]
+    first_subtask = services.task_service.list_subtasks(task.id)[0]
+    services.task_service.set_subtask_completed(first_subtask.id, True)
+    assert services.task_service.get(task.id).completed_subtask_count == 1
 
-    updated = services.task_service.update_task(task.id, {"title": "Preparar proposta final"})
+    updated = services.task_service.update_task(
+        task.id,
+        {"title": "Preparar proposta final", "subtasks": ["Definir escopo", "Revisar contrato"]},
+    )
     assert updated.title == "Preparar proposta final"
+    assert updated.subtask_count == 2
+    assert updated.completed_subtask_count == 1
+
+    duplicate = services.task_service.duplicate_task(task.id)
+    assert duplicate.subtask_count == 2
+    services.task_service.permanently_delete_task(duplicate.id)
 
     completed = services.task_service.complete_task(task.id)
     assert completed.status == "done"
     assert completed.completed_at is not None
 
+    reopened = services.task_service.reopen_task(task.id)
+    assert reopened.status == "todo"
+    assert reopened.completed_at is None
+
+    completed = services.task_service.complete_task(task.id)
+    assert completed.status == "done"
+
     archived = services.task_service.archive_task(task.id)
     assert archived.status == "archived"
     assert archived.archived_at is not None
+    assert archived.completed_at is None
 
     deleted = services.task_service.delete_task(task.id)
     assert deleted.deleted_at is not None

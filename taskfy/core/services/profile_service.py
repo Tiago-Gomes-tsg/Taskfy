@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import shutil
+from contextlib import suppress
 from pathlib import Path
+from uuid import uuid4
 
+from taskfy.core.errors import ValidationError
 from taskfy.core.file_validation import (
     MAX_PROFILE_NAME_LENGTH,
     clean_limited_text,
@@ -38,8 +41,39 @@ class ProfileService:
         if privacy_mode is not None:
             changes["privacy_mode"] = privacy_mode
         if photo_source is not None:
-            photo_source = validate_profile_photo(photo_source)
-            target = self.profile_images_dir / f"profile{photo_source.suffix.lower() or '.png'}"
-            shutil.copy2(photo_source, target)
-            changes["photo_path"] = str(target)
+            changes["photo_path"] = str(self._store_profile_photo(photo_source))
         return self.profiles.update(**changes)
+
+    def remove_profile_photo(self) -> LocalProfile:
+        profile = self.get_profile()
+        if profile.photo_path:
+            self._remove_internal_photo(Path(profile.photo_path))
+        return self.profiles.update(photo_path=None)
+
+    def _store_profile_photo(self, photo_source: Path) -> Path:
+        source = validate_profile_photo(photo_source)
+        profile_dir = self.profile_images_dir.resolve()
+        if source.parent == profile_dir:
+            return source
+
+        suffix = source.suffix.lower() or ".png"
+        target = self.profile_images_dir / f"profile-{uuid4().hex}{suffix}"
+        try:
+            with source.open("rb") as source_file, target.open("xb") as target_file:
+                shutil.copyfileobj(source_file, target_file)
+        except OSError as exc:
+            raise ValidationError(
+                "Nao foi possivel salvar a foto de perfil. Feche o arquivo em outros programas e tente novamente."
+            ) from exc
+        return target
+
+    def _remove_internal_photo(self, photo_path: Path) -> None:
+        try:
+            resolved = photo_path.expanduser().resolve()
+            profile_dir = self.profile_images_dir.resolve()
+        except OSError:
+            return
+        if resolved.parent != profile_dir:
+            return
+        with suppress(OSError):
+            resolved.unlink(missing_ok=True)

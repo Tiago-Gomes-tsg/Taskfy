@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from taskfy.ui.components.ambient_player import AmbientPlayer
 from taskfy.ui.effects import apply_cartoon_shadow
 from taskfy.ui.icons.icon_loader import icon
+from taskfy.ui.image_utils import circular_pixmap
 
 SIDEBAR_STRUCTURE = [
     ("page", "dashboard", "Dashboard", "dashboard"),
@@ -28,6 +29,10 @@ SIDEBAR_STRUCTURE = [
             ("conversation", "Conversa", "chat"),
             ("calendar", "Calendário", "calendar"),
             ("focus", "Foco", "timer"),
+            ("music", "Musica", "music"),
+            ("bookshelf", "Estante Virtual", "book"),
+            ("flashcards", "Flashcards", "book"),
+            ("quiz", "Quizzes", "check"),
             ("reports", "Relatórios", "reports"),
         ],
     ),
@@ -40,6 +45,7 @@ SIDEBAR_STRUCTURE = [
             ("account", "Conta", "profile"),
             ("gemini", "IA Gemini", "ai"),
             ("backup", "Backup", "backup"),
+            ("trash", "Lixeira", "delete"),
             ("settings", "Configurações", "settings"),
         ],
     ),
@@ -49,9 +55,10 @@ SIDEBAR_STRUCTURE = [
 class Sidebar(QFrame):
     navigation_requested = Signal(str)
 
-    def __init__(self, services, parent=None):
+    def __init__(self, services, audio_controller=None, parent=None):
         super().__init__(parent)
         self.services = services
+        self.audio_controller = audio_controller
         self.buttons: dict[str, QPushButton] = {}
         self.button_labels: dict[str, str] = {}
         self.group_buttons: list[tuple[QPushButton, str]] = []
@@ -80,7 +87,8 @@ class Sidebar(QFrame):
         self._build_profile()
         self.layout.addSpacing(8)
         self._build_navigation()
-        self.layout.addWidget(AmbientPlayer(self.services))
+        self.ambient_player = AmbientPlayer(self.services, controller=self.audio_controller)
+        self.layout.addWidget(self.ambient_player)
         self.refresh_profile()
 
     def _build_profile(self) -> None:
@@ -91,16 +99,24 @@ class Sidebar(QFrame):
         profile_layout = QVBoxLayout(self.profile_pill)
         profile_layout.setContentsMargins(12, 10, 12, 10)
         profile_layout.setSpacing(5)
+        self.avatar_label = QLabel()
+        self.avatar_label.setFixedSize(54, 54)
+        self.avatar_label.setStyleSheet("background: #FFF2D8; border: 3px solid #050407; border-radius: 27px;")
         self.profile_label = QLabel(profile.name)
         self.profile_label.setStyleSheet("font-weight: 700; background: transparent;")
         self.profile_label.setWordWrap(True)
         self.google_status = QLabel(self._google_text())
         self.google_status.setObjectName("Muted")
         self.google_status.setWordWrap(True)
+        self.gamification_label = QLabel()
+        self.gamification_label.setObjectName("Muted")
+        self.gamification_label.setWordWrap(True)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
+        profile_layout.addWidget(self.avatar_label)
         profile_layout.addWidget(self.profile_label)
         profile_layout.addWidget(self.google_status)
+        profile_layout.addWidget(self.gamification_label)
         profile_layout.addWidget(self.progress)
         self.layout.addWidget(self.profile_pill)
 
@@ -160,6 +176,8 @@ class Sidebar(QFrame):
         body.setMaximumHeight(body.sizeHint().height())
 
     def _google_text(self) -> str:
+        if self.services.profile_service.get_profile().privacy_mode:
+            return "Dados pessoais ocultos"
         if self.services.google_auth.is_connected():
             return f"Google conectado: {self.services.google_auth.connected_email() or ''}".strip()
         status = self.services.google_auth.status()
@@ -169,11 +187,26 @@ class Sidebar(QFrame):
 
     def refresh_profile(self) -> None:
         profile = self.services.profile_service.get_profile()
-        self.profile_label.setText(profile.name)
+        avatar = circular_pixmap(None if profile.privacy_mode else profile.photo_path, 54)
+        if avatar.isNull():
+            if profile.privacy_mode:
+                self.avatar_label.setText("P")
+            else:
+                self.avatar_label.setText(profile.name[:1].upper() if profile.name else "T")
+            self.avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        else:
+            self.avatar_label.setText("")
+            self.avatar_label.setPixmap(avatar)
+        self.profile_label.setText("Perfil privado" if profile.privacy_mode else profile.name)
         self.google_status.setText(self._google_text())
-        dashboard = self.services.analytics_service.dashboard()
-        self.progress.setValue(int(dashboard["completion_rate"]))
-        self.progress.setFormat(f"{dashboard['completion_rate']}% concluído")
+        gamification = self.services.gamification_service.snapshot()
+        streaks = gamification.get("streaks", {})
+        current_streak = max(streaks.values()) if streaks else 0
+        self.gamification_label.setText(
+            f"Nivel {gamification['level']} | {gamification['xp']} XP | streak {current_streak}d"
+        )
+        self.progress.setValue(int(gamification.get("xp_to_next_percent", 0)))
+        self.progress.setFormat(f"{gamification.get('xp_into_level', 0)}/100 XP")
 
     def set_active(self, key: str) -> None:
         for item_key, button in self.buttons.items():

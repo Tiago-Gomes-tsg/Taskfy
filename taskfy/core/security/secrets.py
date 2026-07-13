@@ -9,7 +9,7 @@ from taskfy.core.errors import SecretStorageError
 
 
 class SecretStore:
-    """Store secrets with keyring first and encrypted local fallback second."""
+    """Store secrets in encrypted local files, with optional keyring support."""
 
     SERVICE = "Taskfy"
 
@@ -18,25 +18,30 @@ class SecretStore:
         self.secrets_dir.mkdir(parents=True, exist_ok=True)
 
     def set_secret(self, name: str, value: str) -> None:
-        if self._set_keyring(name, value):
-            self._delete_file_secret(name)
-            return
         self._set_file_secret(name, value)
+        if self._use_keyring() and self._set_keyring(name, value):
+            self._delete_file_secret(name)
 
     def get_secret(self, name: str) -> str | None:
-        keyring_value = self._get_keyring(name)
-        if keyring_value:
-            return keyring_value
-        return self._get_file_secret(name)
+        file_value = self._get_file_secret(name)
+        if file_value:
+            return file_value
+        if self._use_keyring():
+            return self._get_keyring(name)
+        return None
 
     def delete_secret(self, name: str) -> None:
-        try:
-            import keyring
+        if self._use_keyring():
+            try:
+                import keyring
 
-            keyring.delete_password(self.SERVICE, name)
-        except Exception:
-            pass
+                keyring.delete_password(self.SERVICE, name)
+            except Exception:
+                pass
         self._delete_file_secret(name)
+
+    def _use_keyring(self) -> bool:
+        return os.getenv("TASKFY_USE_KEYRING", "").lower() in {"1", "true", "yes", "on"}
 
     def _set_keyring(self, name: str, value: str) -> bool:
         try:

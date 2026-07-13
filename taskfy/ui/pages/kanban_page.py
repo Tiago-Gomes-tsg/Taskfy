@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from taskfy.core.enums import TaskStatus
 from taskfy.ui.components.inline_notice import InlineNotice
+from taskfy.ui.components.modal_overlay import ModalOverlay
 from taskfy.ui.components.task_card import TaskCard
+from taskfy.ui.dialogs.confirm_dialog import ConfirmDialog
 from taskfy.ui.effects import apply_cartoon_shadow
 
 
@@ -58,17 +60,13 @@ class KanbanPage(QWidget):
     data_changed = Signal()
     focus_requested = Signal(int)
     edit_requested = Signal(int)
+    detail_requested = Signal(int)
 
     def __init__(self, services, *, embedded: bool = False, parent=None):
         super().__init__(parent)
         self.services = services
         self.embedded = embedded
         self.columns: dict[str, KanbanColumn] = {}
-        self.pending_delete_id: int | None = None
-        self._delete_timer = QTimer(self)
-        self._delete_timer.setSingleShot(True)
-        self._delete_timer.setInterval(3500)
-        self._delete_timer.timeout.connect(self._reset_pending_delete)
         self._build()
 
     def _build(self) -> None:
@@ -126,6 +124,9 @@ class KanbanPage(QWidget):
         self.refresh()
 
     def handle_action(self, action: str, task_id: int) -> None:
+        if action == "open":
+            self.detail_requested.emit(task_id)
+            return
         if action == "edit":
             self.edit_requested.emit(task_id)
             return
@@ -134,21 +135,41 @@ class KanbanPage(QWidget):
             return
         if action == "complete":
             self.services.task_service.complete_task(task_id)
+        elif action == "reopen":
+            self.services.task_service.reopen_task(task_id)
         elif action == "archive":
             self.services.task_service.archive_task(task_id)
         elif action == "duplicate":
             self.services.task_service.duplicate_task(task_id)
         elif action == "delete":
-            if self.pending_delete_id != task_id:
-                self.pending_delete_id = task_id
-                self._delete_timer.start()
-                self.notice.show_message("Clique em Excluir novamente para mover este card para a lixeira.")
-                return
-            self.services.task_service.delete_task(task_id)
-            self.pending_delete_id = None
-            self.notice.show_message("Card movido para a lixeira.")
+            self._confirm_delete(task_id)
+            return
         self.data_changed.emit()
         self.refresh()
 
-    def _reset_pending_delete(self) -> None:
-        self.pending_delete_id = None
+    def _confirm_delete(self, task_id: int) -> None:
+        task = self.services.task_service.get(task_id)
+        dialog = ConfirmDialog(
+            "Mover card para a lixeira",
+            f"{task.title}\n\nO card podera ser restaurado na Lixeira.",
+            confirm_text="Mover para lixeira",
+            destructive=True,
+            parent=self,
+        )
+        overlay = ModalOverlay(dialog, self._overlay_parent())
+        dialog.cancelled.connect(overlay.close)
+        dialog.confirmed.connect(lambda: self._delete_confirmed(task_id, overlay))
+        overlay.show()
+
+    def _delete_confirmed(self, task_id: int, overlay: ModalOverlay) -> None:
+        overlay.close()
+        self.services.task_service.delete_task(task_id)
+        self.notice.show_message("Card movido para a lixeira.")
+        self.data_changed.emit()
+        self.refresh()
+
+    def _overlay_parent(self) -> QWidget:
+        window = self.window()
+        if hasattr(window, "centralWidget") and window.centralWidget():
+            return window.centralWidget()
+        return self

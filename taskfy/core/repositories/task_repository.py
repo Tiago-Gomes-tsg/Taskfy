@@ -14,10 +14,17 @@ SELECT
     c.color AS category_color,
     p.name AS priority_name,
     p.color AS priority_color,
-    p.weight AS priority_weight
+    p.weight AS priority_weight,
+    (SELECT COUNT(*) FROM subtasks s WHERE s.task_id = t.id) AS subtask_count,
+    (SELECT COUNT(*) FROM subtasks s WHERE s.task_id = t.id AND s.completed = 1) AS completed_subtask_count,
+    tbl.book_id AS linked_book_id,
+    b.title AS linked_book_title,
+    b.kind AS linked_book_kind
 FROM tasks t
 LEFT JOIN categories c ON c.id = t.category_id
 LEFT JOIN priorities p ON p.id = t.priority_id
+LEFT JOIN task_book_links tbl ON tbl.task_id = t.id
+LEFT JOIN books b ON b.id = tbl.book_id
 """
 
 
@@ -185,7 +192,7 @@ class TaskRepository(BaseRepository):
 
     def update_status(self, task_id: int, status: str) -> Task | None:
         now = utc_now_iso()
-        data: dict[str, object] = {"status": status}
+        data: dict[str, object] = {"status": status, "completed_at": None, "archived_at": None}
         if status == TaskStatus.DONE.value:
             data["completed_at"] = now
         if status == TaskStatus.ARCHIVED.value:

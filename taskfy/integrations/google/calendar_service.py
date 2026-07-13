@@ -13,9 +13,10 @@ class GoogleCalendarService:
         self.tasks = tasks
 
     def available(self) -> bool:
-        return self.auth.is_connected()
+        return self.auth.is_connected() and self.auth.online_allowed()
 
     def sync_task(self, task_id: int, calendar_id: str = "primary") -> dict:
+        self.auth.ensure_online_allowed()
         if not self.auth.is_connected():
             raise IntegrationUnavailableError("Conecte o Google antes de sincronizar calendario.")
         task = self.tasks.get(task_id)
@@ -44,6 +45,7 @@ class GoogleCalendarService:
                 .update(calendarId=calendar_id, eventId=task.google_calendar_event_id, body=event)
                 .execute()
             )
+            self.tasks.update(task_id, {"sync_enabled": True, "sync_status": "synced"})
         else:
             result = service.events().insert(calendarId=calendar_id, body=event).execute()
             self.tasks.update(
@@ -57,6 +59,7 @@ class GoogleCalendarService:
         return result
 
     def open_event(self, task_id: int) -> bool:
+        self.auth.ensure_online_allowed()
         task = self.tasks.get(task_id)
         if not task or not task.google_calendar_event_id:
             return False

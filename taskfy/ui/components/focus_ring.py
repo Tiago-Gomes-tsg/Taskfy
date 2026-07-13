@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from taskfy.core.time_utils import format_countdown
+from taskfy.ui.fonts import safe_widget_font
 
 
 class FocusRing(QWidget):
@@ -69,16 +70,10 @@ class FocusRing(QWidget):
         painter.drawArc(track_rect, 90 * 16, int(-360 * 16 * self.progress))
 
         painter.setPen(QColor("#050407"))
-        time_font = QFont(self.font())
-        time_font.setPointSize(40)
-        time_font.setBold(True)
-        painter.setFont(time_font)
+        painter.setFont(safe_widget_font(self, 40, bold=True))
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, format_countdown(self.elapsed_seconds, self.estimated_minutes))
 
-        state_font = QFont(self.font())
-        state_font.setPointSize(12)
-        state_font.setBold(True)
-        painter.setFont(state_font)
+        painter.setFont(safe_widget_font(self, 12, bold=True))
         label = {
             "running": "EM FOCO",
             "paused": "PAUSADO",

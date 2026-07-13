@@ -10,11 +10,6 @@ google-auth-httplib2>=0.2
 google-genai>=1.0
 
 # Seguranca e configuracao local
-keyring>=25.0
 cryptography>=42.0
 python-dotenv>=1.0
-
-# Desenvolvimento e verificacao
-pytest>=8.0
-ruff>=0.6
-black>=24.0
+pypdf>=5.0

@@ -1,106 +1,112 @@
 # Taskfy
 
-Taskfy é um aplicativo desktop local para tarefas, foco, relatórios e organização pessoal. Esta versão foi reconstruída do zero com Python moderno, PySide6, SQLite e uma arquitetura local-first: o app abre e funciona sem Google e sem Gemini.
+Taskfy e um aplicativo desktop local-first para organizar tarefas, foco, estudos e rotinas pessoais. Ele funciona offline por padrao, salva os dados no computador do usuario e deixa Google/Gemini como integracoes opcionais.
+
+![Taskfy dashboard](docs/screenshots/taskfy-dashboard.png)
 
 ## Recursos
 
-- CRUD de tarefas com categorias, prioridades, prazo, imagem, notas, recorrência simples e timer.
-- Visualizações Dashboard, Minhas tarefas, Kanban, Lista, Tabela, Conversa, Calendário, Foco, Relatórios, IA Gemini, Backup e Configurações.
-- Timer de foco que continua em negativo após o tempo estimado acabar.
-- Backup local `.zip` com banco, anexos e perfil, sem tokens/chaves/logs sensíveis.
-- Google OAuth, Calendar, Drive e Gmail opcionais, bloqueados quando a conta não está conectada.
-- Gemini opcional, bloqueado quando a chave não está configurada.
-- Chaves/tokens via `keyring` quando disponível e fallback criptografado com Fernet.
-- Tema escuro cartoon como padrão, tema claro opcional, bordas pretas grossas, sombras desenhadas e SVGs próprios em `currentColor`.
-- Gráficos com `matplotlib==3.11.0` e UI com `PySide6==6.11.1`.
+- Tarefas com categorias, prioridades, notas, imagens, subtarefas, recorrencia simples e timer.
+- Visualizacoes Lista, Kanban e Tabela dentro da area de tarefas.
+- Dashboard com indicadores locais, progresso, XP, streaks e flashcards pendentes.
+- Modo foco com tempo estimado e historico local.
+- Calendario Google opcional via OAuth do proprio usuario.
+- Chat Gemini opcional via API key do proprio usuario, com fallback local quando a IA nao esta configurada.
+- Estante local para EPUB/PDF, progresso de leitura e trechos que podem virar tarefas ou flashcards.
+- Flashcards, baralhos e modo quiz com revisao simples.
+- Player de musica local com fila reordenavel, volume sincronizado, shuffle e loop.
+- Backup local `.zip` sem segredos, tokens ou logs.
+- Lixeira para restaurar ou excluir tarefas permanentemente.
+- Bandeja do sistema opcional para manter notificacoes, foco e musica em segundo plano.
 
-Prévia visual:
+## Primeiro Uso
 
-![Taskfy redesign dark](docs/screenshots/taskfy-redesign-dark.png)
+Na primeira abertura, o Taskfy cria algumas tarefas de exemplo/tutorial. Elas mostram como abrir detalhes, concluir subtarefas, usar foco, configurar segundo plano e explorar integracoes opcionais.
 
-## Instalação
+Essas tarefas sao comuns, locais e apagaveis. Depois que forem excluidas, o app nao recria o tutorial automaticamente.
+
+## Download
+
+Para usuarios finais, baixe o executavel mais recente na pagina de Releases do GitHub.
+
+No Windows, execute `Taskfy.exe`. O app salva dados em:
+
+```text
+%APPDATA%\Taskfy
+```
+
+Nenhuma chave de API, token Google, banco local, livro, musica, backup ou log deve ficar dentro do repositorio.
+
+## Rodar pelo Codigo-Fonte
+
+Requisitos:
+
+- Python 3.11 ou superior
+- Windows, Linux ou macOS com suporte ao PySide6
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+python -m venv venv
+.\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python -m taskfy
 ```
 
-Também é possível rodar:
+No Linux/macOS:
 
-```powershell
+```bash
+python -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
 python -m taskfy
 ```
 
-Se preferir executar o arquivo diretamente durante desenvolvimento:
+## Integracoes Opcionais
+
+### Gemini
+
+Abra `IA Gemini`, crie uma chave no Google AI Studio, cole no campo da tela e clique em validar.
+
+A chave e salva localmente em arquivo criptografado. O `keyring` do sistema e opcional e so e usado quando `TASKFY_USE_KEYRING=true`.
+
+### Google Calendar, Drive e Gmail
+
+Abra `Calendario` ou `Conta`, importe um OAuth Client JSON do tipo Desktop App e conecte pelo navegador.
+
+O Taskfy nao pede senha Google dentro do app. O arquivo OAuth e os tokens ficam na pasta local de dados e nao entram em backups.
+
+## Segundo Plano
+
+Por padrao, fechar a janela encerra o Taskfy.
+
+Em `Configuracoes > Segundo plano`, o usuario pode ativar:
+
+- manter rodando ao fechar;
+- iniciar minimizado na bandeja;
+- exibir notificacoes em segundo plano.
+
+Quando ativado, o app fica na bandeja do sistema para manter notificacoes, foco e musica ativos.
+
+## Privacidade
+
+- O app e local-first e funciona sem conta.
+- Dados ficam no computador do usuario.
+- Backups ignoram `secrets`, tokens e logs.
+- Logs mascaram padroes de chaves e tokens.
+- Modo offline bloqueia integracoes opcionais de rede.
+- Modo privacidade oculta dados pessoais na interface e reduz contexto enviado para IA.
+
+## Build do Executavel
+
+Para gerar `dist/Taskfy.exe` localmente:
 
 ```powershell
-python taskfy/app/main.py
+.\venv\Scripts\Activate.ps1
+pip install -e ".[build]"
+pyinstaller packaging\pyinstaller_taskfy.spec --clean --noconfirm
 ```
 
-## Estrutura
+O icone do executavel fica em `packaging/taskfy.ico`.
 
-```text
-taskfy/
-  app/              bootstrap, config e logging
-  core/             banco, modelos, repositórios, serviços, segurança
-  integrations/     Google e Gemini opcionais
-  ui/               janelas, páginas, componentes, diálogos, temas e ícones
-  resources/svg/    biblioteca SVG própria
-tests/              testes do núcleo local
-docs/               guias de configuração e QA
-packaging/          preparação para executável
-```
+## Licenca
 
-## Configuração
-
-Copie `.env.example` para `.env` se quiser customizar caminhos:
-
-```env
-TASKFY_DATA_DIR=
-TASKFY_LOG_LEVEL=INFO
-TASKFY_GOOGLE_CLIENT_SECRET=
-```
-
-Por padrão os dados ficam fora da pasta do executável, em `%APPDATA%\Taskfy` no Windows.
-
-## Google
-
-O Taskfy não pede senha Google no app. Para Calendar, Drive e Gmail, crie um OAuth Client do tipo Desktop App no Google Cloud e defina:
-
-```powershell
-$env:TASKFY_GOOGLE_CLIENT_SECRET="C:\caminho\client_secret.json"
-```
-
-Ative apenas as APIs necessárias: Calendar API, Drive API e Gmail API. Veja [docs/google_auth_passo_a_passo.txt](docs/google_auth_passo_a_passo.txt) ou [docs/google_setup.md](docs/google_setup.md).
-
-## Gemini
-
-Acesse o Google AI Studio, crie uma API Key, cole na aba IA Gemini e valide. A chave é opcional e não deve ser publicada. Veja [docs/gemini_setup.md](docs/gemini_setup.md).
-
-## Testes e qualidade
-
-```powershell
-python -m pytest
-ruff check .
-black .
-python -m compileall taskfy tests
-```
-
-## Empacotamento
-
-Windows primeiro:
-
-```powershell
-pyinstaller packaging/pyinstaller_taskfy.spec
-```
-
-O banco e os dados do usuário ficam no diretório de dados do sistema, não dentro do temporário do executável.
-
-## Segurança
-
-- `.env`, bancos reais, tokens, chaves e logs ficam fora do versionamento.
-- Backups não incluem segredos.
-- Gemini e Google só recebem dados quando o usuário ativa e confirma.
-- Logs mascaram padrões comuns de tokens e API keys.
+Veja [LICENSE](LICENSE).

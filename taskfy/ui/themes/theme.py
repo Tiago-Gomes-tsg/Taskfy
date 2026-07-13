@@ -49,7 +49,7 @@ def qss(tokens: dict[str, str]) -> str:
     QWidget {{
         background: {tokens['bg']};
         color: {tokens['text']};
-        font-family: "Comic Sans MS";
+        font-family: "Segoe UI";
         font-size: 13px;
     }}
     QMainWindow {{
@@ -63,6 +63,11 @@ def qss(tokens: dict[str, str]) -> str:
         font-weight: 700;
         color: {tokens['text']};
         padding: 6px 2px 10px 2px;
+    }}
+    QLabel#SectionTitle, QLabel#DialogTitle {{
+        font-size: 17px;
+        font-weight: 800;
+        color: {tokens['text']};
     }}
     QLabel#Muted {{
         color: {tokens['muted']};
@@ -105,7 +110,7 @@ def qss(tokens: dict[str, str]) -> str:
         padding: 4px 8px;
         font-weight: 700;
     }}
-    QFrame#Card, QFrame#TaskCard, QFrame#KanbanColumn, QFrame#Sidebar {{
+    QFrame#Card, QFrame#TaskCard, QFrame#KanbanColumn, QFrame#Sidebar, QFrame#SettingsSection, QFrame#DialogSection {{
         background: {tokens['surface']};
         border: 3px solid {tokens['border']};
         border-radius: 16px;

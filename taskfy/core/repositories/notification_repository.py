@@ -46,3 +46,19 @@ class NotificationRepository(BaseRepository):
                 "UPDATE notifications SET read_at = ? WHERE id = ?",
                 (utc_now_iso(), notification_id),
             )
+
+    def has_unread_for_task(self, kind: str, task_id: int, body: str) -> bool:
+        with self.scope() as connection:
+            row = connection.execute(
+                """
+                SELECT 1
+                FROM notifications
+                WHERE kind = ?
+                  AND task_id = ?
+                  AND body = ?
+                  AND read_at IS NULL
+                LIMIT 1
+                """,
+                (kind, task_id, body),
+            ).fetchone()
+        return row is not None

@@ -7,6 +7,7 @@ from taskfy.core.errors import ValidationError
 ALLOWED_PROFILE_PHOTO_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_TASK_IMAGE_EXTENSIONS = ALLOWED_PROFILE_PHOTO_EXTENSIONS | {".bmp"}
 ALLOWED_AUDIO_EXTENSIONS = {".mp3", ".mp4", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".wma"}
+ALLOWED_BOOK_EXTENSIONS = {".epub", ".pdf"}
 
 MAX_TASK_TITLE_LENGTH = 120
 MAX_TASK_DESCRIPTION_LENGTH = 2000

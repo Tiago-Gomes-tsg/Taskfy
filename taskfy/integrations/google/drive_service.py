@@ -13,9 +13,10 @@ class GoogleDriveService:
         self.auth = auth
 
     def available(self) -> bool:
-        return self.auth.is_connected()
+        return self.auth.is_connected() and self.auth.online_allowed()
 
     def upload_backup(self, backup_path: Path) -> dict:
+        self.auth.ensure_online_allowed()
         if not self.auth.is_connected():
             raise IntegrationUnavailableError("Conecte o Google antes de enviar backup ao Drive.")
         if not backup_path.exists():

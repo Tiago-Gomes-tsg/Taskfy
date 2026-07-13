@@ -19,6 +19,8 @@ from taskfy.ui.components.empty_state import EmptyState
 from taskfy.ui.components.inline_notice import InlineNotice
 from taskfy.ui.components.modal_overlay import ModalOverlay
 from taskfy.ui.components.task_card import TaskCard
+from taskfy.ui.dialogs.confirm_dialog import ConfirmDialog
+from taskfy.ui.dialogs.task_detail_dialog import TaskDetailDialog
 from taskfy.ui.dialogs.task_dialog import TaskDialog
 from taskfy.ui.icons.icon_loader import icon
 from taskfy.ui.utils.worker import Worker
@@ -34,16 +36,12 @@ class TasksPage(QWidget):
         self.title_text = title
         self.embedded = embedded
         self.task_editor: Callable[[int | None], None] | None = None
+        self.task_viewer: Callable[[int], None] | None = None
         self.thread_pool = QThreadPool.globalInstance()
-        self.pending_delete_id: int | None = None
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(250)
         self._debounce.timeout.connect(self.refresh)
-        self._delete_timer = QTimer(self)
-        self._delete_timer.setSingleShot(True)
-        self._delete_timer.setInterval(3500)
-        self._delete_timer.timeout.connect(self._reset_pending_delete)
         self._build()
 
     def _build(self) -> None:
@@ -141,10 +139,15 @@ class TasksPage(QWidget):
         self._open_task_modal(task_id)
 
     def handle_action(self, action: str, task_id: int) -> None:
+        if action == "open":
+            self.open_task(task_id)
+            return
         if action == "edit":
             self.edit_task(task_id)
         elif action == "complete":
             self.services.task_service.complete_task(task_id)
+        elif action == "reopen":
+            self.services.task_service.reopen_task(task_id)
         elif action == "archive":
             self.services.task_service.archive_task(task_id)
         elif action == "duplicate":
@@ -153,14 +156,35 @@ class TasksPage(QWidget):
             self.focus_requested.emit(task_id)
             return
         elif action == "delete":
-            if self.pending_delete_id != task_id:
-                self.pending_delete_id = task_id
-                self._delete_timer.start()
-                self.notice.show_message("Clique em Excluir novamente para mover a tarefa para a lixeira.")
-                return
-            self.services.task_service.delete_task(task_id)
-            self.pending_delete_id = None
-            self.notice.show_message("Tarefa movida para a lixeira.")
+            self._confirm_delete(task_id)
+            return
+        self.data_changed.emit()
+        self.refresh()
+
+    def open_task(self, task_id: int) -> None:
+        if self.task_viewer:
+            self.task_viewer(task_id)
+            return
+        self._open_task_detail(task_id)
+
+    def _confirm_delete(self, task_id: int) -> None:
+        task = self.services.task_service.get(task_id)
+        dialog = ConfirmDialog(
+            "Mover tarefa para a lixeira",
+            f"{task.title}\n\nA tarefa podera ser restaurada depois.",
+            confirm_text="Mover para lixeira",
+            destructive=True,
+            parent=self,
+        )
+        overlay = ModalOverlay(dialog, self._overlay_parent())
+        dialog.cancelled.connect(overlay.close)
+        dialog.confirmed.connect(lambda: self._delete_confirmed(task_id, overlay))
+        overlay.show()
+
+    def _delete_confirmed(self, task_id: int, overlay: ModalOverlay) -> None:
+        overlay.close()
+        self.services.task_service.delete_task(task_id)
+        self.notice.show_message("Tarefa movida para a lixeira.")
         self.data_changed.emit()
         self.refresh()
 
@@ -170,21 +194,42 @@ class TasksPage(QWidget):
         parent = self.window().centralWidget() if hasattr(self.window(), "centralWidget") else self
         overlay = ModalOverlay(dialog, parent or self)
 
-        def persist() -> object:
-            if task_id:
-                return self.services.task_service.update_task(task_id, dialog.payload())
-            return self.services.task_service.create_task(dialog.payload())
-
         def save() -> None:
-            dialog.setEnabled(False)
-            worker = Worker(persist)
-            worker.signals.finished.connect(lambda _result: self._modal_saved(overlay))
-            worker.signals.failed.connect(lambda error: self._modal_failed(dialog, error))
-            self.thread_pool.start(worker)
+            try:
+                if task_id:
+                    task = self.services.task_service.update_task(task_id, dialog.payload())
+                else:
+                    task = self.services.task_service.create_task(dialog.payload())
+            except Exception as exc:
+                self._modal_failed(dialog, str(exc))
+                return
+            self._sync_google_if_enabled(task.id)
+            self._modal_saved(overlay)
 
         dialog.accepted.connect(save)
         dialog.rejected.connect(overlay.close)
         overlay.show()
+
+    def _open_task_detail(self, task_id: int) -> None:
+        dialog = TaskDetailDialog(self.services, task_id, self)
+        overlay = ModalOverlay(dialog, self._overlay_parent())
+        dialog.closed.connect(overlay.close)
+        dialog.data_changed.connect(self._detail_changed)
+        dialog.edit_requested.connect(lambda selected_id: self._edit_from_detail(selected_id, overlay))
+        dialog.focus_requested.connect(lambda selected_id: self._focus_from_detail(selected_id, overlay))
+        overlay.show()
+
+    def _detail_changed(self) -> None:
+        self.data_changed.emit()
+        self.refresh()
+
+    def _edit_from_detail(self, task_id: int, overlay: ModalOverlay) -> None:
+        overlay.close()
+        self.edit_task(task_id)
+
+    def _focus_from_detail(self, task_id: int, overlay: ModalOverlay) -> None:
+        overlay.close()
+        self.focus_requested.emit(task_id)
 
     def _modal_saved(self, overlay: ModalOverlay) -> None:
         overlay.close()
@@ -194,13 +239,26 @@ class TasksPage(QWidget):
 
     def _modal_failed(self, dialog: TaskDialog, error: str) -> None:
         dialog.setEnabled(True)
+        dialog.show_error(error.splitlines()[-1] if error else "Nao foi possivel salvar a tarefa.")
         self.notice.show_message(error.splitlines()[-1] if error else "Não foi possível salvar a tarefa.")
 
-    def _reset_pending_delete(self) -> None:
-        self.pending_delete_id = None
+    def _sync_google_if_enabled(self, task_id: int) -> None:
+        task = self.services.task_service.get(task_id)
+        if not task.sync_enabled or not self.services.google_calendar.available():
+            return
+        worker = Worker(self.services.google_calendar.sync_task, task_id)
+        worker.signals.finished.connect(lambda _result: self.services.notification_service.google_sync_completed())
+        worker.signals.failed.connect(lambda _error: None)
+        self.thread_pool.start(worker)
 
     def _clear(self) -> None:
         while self.list_layout.count():
             item = self.list_layout.takeAt(0)
             if widget := item.widget():
                 widget.deleteLater()
+
+    def _overlay_parent(self) -> QWidget:
+        window = self.window()
+        if hasattr(window, "centralWidget") and window.centralWidget():
+            return window.centralWidget()
+        return self

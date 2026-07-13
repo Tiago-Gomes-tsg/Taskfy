@@ -130,6 +130,7 @@ class FocusPage(QWidget):
                 break
 
     def start(self) -> None:
+        self._reload_active_session()
         if self.active_session and self.active_session.state in {"running", "paused"}:
             self._set_status("Já existe uma sessão ativa. Pause, continue ou pare antes de iniciar outra.", True)
             return
@@ -145,19 +146,30 @@ class FocusPage(QWidget):
             self._set_status(str(exc), True)
 
     def pause(self) -> None:
+        self._reload_active_session()
         if not self.active_session:
             self._set_status("Nenhuma sessão ativa para pausar.", True)
             return
+        if self.active_session.state != "running":
+            self._set_status("A sessao precisa estar em execucao para pausar.", True)
+            self._sync_buttons()
+            return
         try:
             self.active_session = self.services.focus_service.pause(self.active_session.id)
+            self.timer.stop()
             self._tick()
             self._set_status("Foco pausado.")
         except TaskfyError as exc:
             self._set_status(str(exc), True)
 
     def resume(self) -> None:
+        self._reload_active_session()
         if not self.active_session:
             self._set_status("Nenhuma sessão pausada para continuar.", True)
+            return
+        if self.active_session.state != "paused":
+            self._set_status("A sessao precisa estar pausada para continuar.", True)
+            self._sync_buttons()
             return
         try:
             self.active_session = self.services.focus_service.resume(self.active_session.id)
@@ -168,8 +180,13 @@ class FocusPage(QWidget):
             self._set_status(str(exc), True)
 
     def stop(self, complete: bool = False) -> None:
+        self._reload_active_session()
         if not self.active_session:
             self._set_status("Nenhuma sessão ativa para parar.", True)
+            return
+        if self.active_session.state not in {"running", "paused"}:
+            self._set_status("Nenhuma sessao em execucao para parar.", True)
+            self._sync_buttons()
             return
         try:
             self.active_session = self.services.focus_service.stop(
@@ -202,6 +219,19 @@ class FocusPage(QWidget):
         if notice:
             self.notice.show_message(message)
 
+    def _reload_active_session(self) -> None:
+        active = self.services.focus_service.active_session()
+        if active:
+            self.active_session = active
+            if active.state == "running":
+                self.timer.start()
+            else:
+                self.timer.stop()
+            return
+        if self.active_session and self.active_session.state in {"running", "paused"}:
+            self.active_session = None
+            self.timer.stop()
+
     def _sync_buttons(self) -> None:
         state = self.active_session.state if self.active_session else "idle"
         active = state in {"running", "paused"}
@@ -210,3 +240,5 @@ class FocusPage(QWidget):
         self.resume_button.setEnabled(state == "paused")
         self.stop_button.setEnabled(active)
         self.finish_button.setEnabled(active and bool(self.active_session and self.active_session.task_id))
+        self.task_combo.setEnabled(not active)
+        self.estimate.setEnabled(not active)

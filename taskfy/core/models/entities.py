@@ -76,6 +76,11 @@ class Task:
     priority_name: str | None = None
     priority_color: str | None = None
     priority_weight: int | None = None
+    subtask_count: int = 0
+    completed_subtask_count: int = 0
+    linked_book_id: int | None = None
+    linked_book_title: str | None = None
+    linked_book_kind: str | None = None
 
     @classmethod
     def from_row(cls, row: Row) -> Task:
@@ -83,6 +88,38 @@ class Task:
         data["timer_enabled"] = _as_bool(data.get("timer_enabled"))
         data["sync_enabled"] = _as_bool(data.get("sync_enabled"))
         return cls(**data)
+
+
+@dataclass(slots=True)
+class Subtask:
+    id: int
+    task_id: int
+    title: str
+    completed: bool
+    position: int
+
+    @classmethod
+    def from_row(cls, row: Row) -> Subtask:
+        data = dict(row)
+        data["completed"] = _as_bool(data.get("completed"))
+        return cls(**data)
+
+
+@dataclass(slots=True)
+class TaskTemplate:
+    id: int
+    name: str
+    title: str
+    description: str
+    estimated_minutes: int | None
+    category_id: int | None
+    priority_id: int | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> TaskTemplate:
+        return cls(**dict(row))
 
 
 @dataclass(slots=True)
@@ -150,3 +187,58 @@ class LocalProfile:
         data = dict(row)
         data["privacy_mode"] = _as_bool(data.get("privacy_mode"))
         return cls(**data)
+
+
+@dataclass(slots=True)
+class Book:
+    id: int
+    title: str
+    author: str
+    kind: str
+    file_path: str
+    internal_copy: bool
+    favorite: bool
+    archived_at: str | None
+    progress_percent: int
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> Book:
+        data = dict(row)
+        data["internal_copy"] = _as_bool(data.get("internal_copy"))
+        data["favorite"] = _as_bool(data.get("favorite"))
+        return cls(**data)
+
+
+@dataclass(slots=True)
+class FlashcardDeck:
+    id: int
+    name: str
+    description: str
+    created_at: str
+    updated_at: str
+    card_count: int = 0
+    due_count: int = 0
+
+    @classmethod
+    def from_row(cls, row: Row) -> FlashcardDeck:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class Flashcard:
+    id: int
+    deck_id: int
+    front: str
+    back: str
+    interval_days: int
+    due_at: str | None
+    archived_at: str | None
+    created_at: str
+    updated_at: str
+    deck_name: str | None = None
+
+    @classmethod
+    def from_row(cls, row: Row) -> Flashcard:
+        return cls(**dict(row))

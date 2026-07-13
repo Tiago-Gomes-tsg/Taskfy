@@ -6,7 +6,7 @@ block_cipher = None
 root = Path.cwd()
 
 a = Analysis(
-    ["-m", "taskfy"],
+    [str(root / "taskfy" / "__main__.py")],
     pathex=[str(root)],
     binaries=[],
     datas=[(str(root / "taskfy" / "resources"), "taskfy/resources")],
@@ -35,6 +35,7 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
+    icon=str(root / "packaging" / "taskfy.ico"),
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,

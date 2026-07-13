@@ -42,6 +42,10 @@ class DashboardPage(QWidget):
                 ("today", "Hoje"),
                 ("focus_today_seconds", "Foco hoje"),
                 ("completion_rate", "Conclusão"),
+                ("level", "Nivel"),
+                ("xp", "XP"),
+                ("streak", "Streak"),
+                ("due_flashcards", "Flashcards"),
                 ("top_category", "Categoria ativa"),
                 ("top_priority", "Prioridade dominante"),
             ]
@@ -75,6 +79,9 @@ class DashboardPage(QWidget):
 
     def refresh(self) -> None:
         data = self.services.analytics_service.dashboard()
+        gamification = self.services.gamification_service.snapshot()
+        streaks = gamification.get("streaks", {})
+        current_streak = max(streaks.values()) if streaks else 0
         values = {
             "total": (str(data["total"]), "tarefas registradas"),
             "pending": (str(data["pending"]), "a fazer"),
@@ -84,6 +91,10 @@ class DashboardPage(QWidget):
             "today": (str(data["today"]), "com prazo hoje"),
             "focus_today_seconds": (f"{round(data['focus_today_seconds'] / 3600, 1)} h", "registradas hoje"),
             "completion_rate": (f"{data['completion_rate']}%", "taxa de conclusão"),
+            "level": (str(gamification["level"]), f"{gamification['xp_into_level']}/100 XP"),
+            "xp": (str(gamification["xp"]), "pontos locais"),
+            "streak": (f"{current_streak}d", "melhor sequência ativa"),
+            "due_flashcards": (str(gamification["due_cards"]), "para revisar"),
             "top_category": (self._short(data["top_category"]), "mais usada"),
             "top_priority": (self._short(data["top_priority"]), "mais comum"),
         }

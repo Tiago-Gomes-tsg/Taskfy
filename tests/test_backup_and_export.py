@@ -10,6 +10,8 @@ from taskfy.app.config import AppConfig
 def test_backup_contains_database_and_manifest(tmp_path):
     services = build_services(AppConfig.for_testing(tmp_path))
     services.task_service.create_task({"title": "Backup test"})
+    book = services.config.books_dir / "epubs" / "backup.epub"
+    book.write_bytes(b"local book")
 
     backup_path = services.backup_service.create_local_backup(tmp_path / "out")
 
@@ -18,6 +20,7 @@ def test_backup_contains_database_and_manifest(tmp_path):
         names = set(archive.namelist())
     assert "database/taskfy.sqlite3" in names
     assert "manifest.json" in names
+    assert "books/epubs/backup.epub" in names
     assert not any("secret" in name.lower() for name in names)
 
 

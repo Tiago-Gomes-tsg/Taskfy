@@ -69,7 +69,8 @@ class ConversationPage(QWidget):
             private_mode=self.services.profile_service.get_profile().privacy_mode,
         )
         preview = self.prompt_builder.productivity_question(question, context)
-        if self.pending_question != question or self.pending_prompt != preview:
+        confirm_ai = self.services.settings_service.get_bool("privacy.confirm_ai", True)
+        if confirm_ai and (self.pending_question != question or self.pending_prompt != preview):
             self.pending_question = question
             self.pending_prompt = preview
             self.notice.show_message(
@@ -95,7 +96,12 @@ class ConversationPage(QWidget):
     def _ask_failed(self, error: str) -> None:
         self._close_loading()
         self.ask_button.setEnabled(True)
-        self.notice.show_message(error.splitlines()[-1] if error else "Falha ao consultar Gemini.")
+        question = self.input.toPlainText().strip() or self.pending_question or ""
+        message = error.splitlines()[-1] if error else "Falha ao consultar Gemini."
+        self.notice.show_message(message)
+        if question:
+            self.messages.append(f"Taskfy: Gemini indisponivel agora. Sugestao local: {self._local_answer(question)}")
+            self.input.clear()
 
     def _close_loading(self) -> None:
         if self.loading:

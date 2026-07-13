@@ -60,7 +60,12 @@ def test_main_window_keeps_views_in_task_tab_and_sidebar_static(qt_app, services
         assert set(task_page.mode_buttons) == {"list", "kanban", "table"}
         assert "kanban" not in window.sidebar.buttons
         assert "table" not in window.sidebar.buttons
+        assert "gamification" not in window.sidebar.buttons
+        assert "quiz" in window.sidebar.buttons
+        assert "quiz" in window.pages
         assert not hasattr(window.sidebar, "toggle")
+        assert window.sidebar.ambient_player.controller is window.audio_controller
+        assert window.pages["music"].player.controller is window.audio_controller
     finally:
         window.close()
 
@@ -81,3 +86,41 @@ def test_theme_preference_applies_immediately(qt_app, services):
         assert "#FFF8E7" in window.styleSheet()
     finally:
         window.close()
+
+
+def test_runtime_preferences_are_saved_from_settings(qt_app, services):
+    from taskfy.ui.windows.main_window import MainWindow
+
+    window = MainWindow(services)
+    try:
+        settings = window.pages["settings"]
+        settings.refresh()
+        settings.keep_running.setChecked(True)
+        settings.start_minimized.setChecked(True)
+        settings.background_notifications.setChecked(False)
+        qt_app.processEvents()
+
+        assert services.settings_service.get_bool("runtime.keep_running_on_close") is True
+        assert services.settings_service.get_bool("runtime.start_minimized") is True
+        assert services.settings_service.get_bool("runtime.background_notifications", True) is False
+        assert window.tray is not None
+    finally:
+        window.force_quit = True
+        window.close()
+
+
+def test_task_dialog_opens_with_scrollable_form(qt_app, services):
+    from PySide6.QtWidgets import QScrollArea
+
+    from taskfy.ui.dialogs.task_dialog import TaskDialog
+
+    dialog = TaskDialog(services)
+    try:
+        dialog.resize(720, 620)
+        dialog.show()
+        qt_app.processEvents()
+
+        assert dialog.findChild(QScrollArea) is not None
+        assert dialog.payload()["status"] == "todo"
+    finally:
+        dialog.close()

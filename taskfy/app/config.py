@@ -28,8 +28,12 @@ class AppConfig:
     backups_dir: Path
     attachments_dir: Path
     profile_images_dir: Path
+    music_dir: Path
+    books_dir: Path
+    flashcards_dir: Path
     secrets_dir: Path
     google_client_secret: Path | None
+    seed_sample_data: bool = True
     log_level: str = "INFO"
 
     @classmethod
@@ -43,8 +47,13 @@ class AppConfig:
             backups_dir=data_dir / "backups",
             attachments_dir=data_dir / "attachments",
             profile_images_dir=data_dir / "profile",
+            music_dir=data_dir / "music",
+            books_dir=data_dir / "books",
+            flashcards_dir=data_dir / "flashcards",
             secrets_dir=data_dir / "secrets",
             google_client_secret=Path(google_secret).expanduser() if google_secret else None,
+            seed_sample_data=os.getenv("TASKFY_SEED_SAMPLE_DATA", "true").lower()
+            in {"1", "true", "yes", "on"},
             log_level=os.getenv("TASKFY_LOG_LEVEL", "INFO"),
         )
 
@@ -58,8 +67,12 @@ class AppConfig:
             backups_dir=data_dir / "backups",
             attachments_dir=data_dir / "attachments",
             profile_images_dir=data_dir / "profile",
+            music_dir=data_dir / "music",
+            books_dir=data_dir / "books",
+            flashcards_dir=data_dir / "flashcards",
             secrets_dir=data_dir / "secrets",
             google_client_secret=None,
+            seed_sample_data=False,
             log_level="DEBUG",
         )
 
@@ -70,6 +83,13 @@ class AppConfig:
             self.backups_dir,
             self.attachments_dir,
             self.profile_images_dir,
+            self.music_dir,
+            self.books_dir,
+            self.books_dir / "epubs",
+            self.books_dir / "pdfs",
+            self.books_dir / "covers",
+            self.books_dir / "extracted",
+            self.flashcards_dir,
             self.secrets_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)

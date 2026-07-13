@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import traceback
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any
 
 from PySide6.QtCore import QObject, QRunnable, Signal, Slot
@@ -24,6 +25,15 @@ class Worker(QRunnable):
     def run(self) -> None:
         try:
             result = self.callback(*self.args, **self.kwargs)
+            self._emit_finished(result)
+        except Exception as exc:
+            message = str(exc).strip() or traceback.format_exc()
+            self._emit_failed(message)
+
+    def _emit_finished(self, result: object) -> None:
+        with suppress(RuntimeError):
             self.signals.finished.emit(result)
-        except Exception:
-            self.signals.failed.emit(traceback.format_exc())
+
+    def _emit_failed(self, message: str) -> None:
+        with suppress(RuntimeError):
+            self.signals.failed.emit(message)

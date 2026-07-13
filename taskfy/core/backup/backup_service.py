@@ -29,7 +29,7 @@ class BackupService:
         manifest = {
             "created_at": utc_now_iso(),
             "app": "Taskfy",
-            "contains": ["database", "attachments", "profile", "exportable_settings"],
+            "contains": ["database", "attachments", "profile", "books", "music", "flashcards", "exportable_settings"],
             "excludes": ["tokens", "api_keys", "logs", "secret_key"],
         }
 
@@ -38,6 +38,9 @@ class BackupService:
                 archive.write(self.config.db_path, "database/taskfy.sqlite3")
             self._write_tree(archive, self.config.attachments_dir, "attachments")
             self._write_tree(archive, self.config.profile_images_dir, "profile")
+            self._write_tree(archive, self.config.books_dir, "books")
+            self._write_tree(archive, self.config.music_dir, "music")
+            self._write_tree(archive, self.config.flashcards_dir, "flashcards")
             archive.writestr("manifest.json", json.dumps(manifest, indent=2))
 
         checksum = self.checksum(backup_path)
@@ -66,7 +69,7 @@ class BackupService:
             database = temp_dir / "database" / "taskfy.sqlite3"
             if database.exists():
                 shutil.copy2(database, self.config.db_path)
-            for folder_name in ("attachments", "profile"):
+            for folder_name in ("attachments", "profile", "books", "music", "flashcards"):
                 source = temp_dir / folder_name
                 destination = target / folder_name
                 if source.exists():

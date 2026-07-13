@@ -11,13 +11,9 @@ from taskfy.app.bootstrap import build_services
 
 
 def _taskfy_font():
-    from PySide6.QtGui import QFont, QFontDatabase
+    from taskfy.ui.fonts import app_font
 
-    families = set(QFontDatabase.families())
-    font = QFont()
-    font.setFamily("Comic Sans MS" if "Comic Sans MS" in families else "Segoe UI")
-    font.setPointSize(10)
-    return font
+    return app_font(10)
 
 
 def main() -> int:
@@ -37,7 +33,10 @@ def main() -> int:
     app.setStyle("Fusion")
     app.setFont(_taskfy_font())
     window = MainWindow(services)
-    window.show()
+    if window.should_start_minimized():
+        window.start_minimized_to_tray()
+    else:
+        window.show()
     return app.exec()
 
 

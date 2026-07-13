@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QThreadPool, Signal
+from PySide6.QtCore import Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -21,6 +21,7 @@ from taskfy.ui.utils.worker import Worker
 
 class TablePage(QWidget):
     data_changed = Signal()
+    detail_requested = Signal(int)
 
     HEADERS = [
         "Título",
@@ -73,6 +74,7 @@ class TablePage(QWidget):
         self.table = QTableWidget(0, len(self.HEADERS))
         self.table.setHorizontalHeaderLabels(self.HEADERS)
         self.table.setSortingEnabled(True)
+        self.table.cellDoubleClicked.connect(self.open_row_detail)
         root.addWidget(self.table, 1)
 
     def refresh(self) -> None:
@@ -94,9 +96,20 @@ class TablePage(QWidget):
                 "Sim" if task.google_calendar_event_id else "Não",
             ]
             for column, value in enumerate(values):
-                self.table.setItem(row, column, QTableWidgetItem(value))
+                item = QTableWidgetItem(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, task.id)
+                self.table.setItem(row, column, item)
         self.table.resizeColumnsToContents()
         self.table.setSortingEnabled(True)
+
+    def open_row_detail(self, row: int, _column: int) -> None:
+        item = self.table.item(row, 0)
+        if not item:
+            return
+        task_id = item.data(Qt.ItemDataRole.UserRole)
+        if task_id:
+            self.detail_requested.emit(int(task_id))
 
     def export_csv(self) -> None:
         self._export("csv")

@@ -12,7 +12,7 @@ class GmailService:
         self.auth = auth
 
     def available(self) -> bool:
-        return self.auth.is_connected()
+        return self.auth.is_connected() and self.auth.online_allowed()
 
     def build_preview(self, subject: str, body: str, to_email: str | None = None) -> dict:
         return {
@@ -22,6 +22,7 @@ class GmailService:
         }
 
     def send_email(self, *, to_email: str, subject: str, body: str) -> dict:
+        self.auth.ensure_online_allowed()
         if not self.auth.is_connected():
             raise IntegrationUnavailableError("Conecte o Google antes de enviar e-mail.")
         try:
