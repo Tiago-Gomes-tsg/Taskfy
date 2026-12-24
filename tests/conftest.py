@@ -9,3 +9,89 @@ import pytest
 def close_logging_handlers():
     yield
     logging.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def no_agents(monkeypatch):
+    """The AI programs of this computer must never run, and spend tokens, because of a test."""
+    from taskfy.core.services import agent_service
+    from taskfy.integrations.agents import engines
+
+    monkeypatch.setattr(engines, "find_program", lambda name: "")
+    monkeypatch.setattr(agent_service, "find_program", lambda name: "")
+
+
+@pytest.fixture(autouse=True)
+def quick_probe(monkeypatch):
+    """The real analysis takes seconds and depends on the computer that runs the tests."""
+    from taskfy.integrations.system import probe
+
+    gib = 1024**3
+    facts = {
+        "name": "teste",
+        "system": "Microsoft Windows 11 Pro",
+        "processor": "Processador",
+        "memory": {"total": 16 * gib, "available": 8 * gib},
+        "volumes": [{"name": "C:", "path": "C:\\", "free": 5 * gib, "total": 200 * gib}],
+    }
+    monkeypatch.setattr(probe, "collect", lambda: dict(facts))
+
+
+@pytest.fixture(autouse=True)
+def quick_protection(monkeypatch):
+    from taskfy.integrations.cyber import windows
+
+    monkeypatch.setattr(windows, "collect", lambda: {"rdp": True, "guest": False})
+
+
+@pytest.fixture(autouse=True)
+def controlled(monkeypatch):
+    """The tests must never turn off, lock or change the sound of the computer that runs them."""
+    from taskfy.integrations.system import control, desktop
+
+    done: list[tuple] = []
+    state = {"volume": 60, "muted": False}
+    monkeypatch.setattr(control, "WINDOWS", True)
+    monkeypatch.setattr(control, "sound", lambda: dict(state))
+    monkeypatch.setattr(control, "set_volume", lambda value: state.update(volume=value))
+    monkeypatch.setattr(control, "set_muted", lambda muted: state.update(muted=muted))
+    monkeypatch.setattr(control, "press_media_key", lambda name: done.append(("key", name)))
+    monkeypatch.setattr(control, "programs", lambda: [{"id": "app!1", "name": "Calculadora"}])
+    monkeypatch.setattr(control, "open_program", lambda app_id: done.append(("open", app_id)))
+    monkeypatch.setattr(control, "power_actions", lambda: ["lock", "sleep", "restart", "shutdown"])
+    monkeypatch.setattr(control, "do_power", lambda action: done.append(("power", action)))
+    window = {"id": "10-1", "title": "Carta - Bloco de Notas", "program": "notepad"}
+    window |= {"active": False, "minimized": False, "own": False}
+    monkeypatch.setattr(desktop, "list_windows", lambda: [dict(window)])
+    monkeypatch.setattr(
+        desktop, "ACTIONS", {name: lambda item, name=name: done.append((name, item)) for name in desktop.ACTIONS}
+    )
+    return done
+
+
+@pytest.fixture(autouse=True)
+def asked_outside(monkeypatch):
+    """The tests must never open a game, change the wallpaper, or sign in on the computer that runs them."""
+    from taskfy.core.services import spotify_service
+    from taskfy.integrations import spotify, wallpaper_engine
+    from taskfy.integrations.steam import library
+
+    done: list[tuple] = []
+    monkeypatch.setattr(library, "find_steam", lambda: None)
+    monkeypatch.setattr(library, "ask_steam", lambda command, number: done.append((command, number)))
+    monkeypatch.setattr(wallpaper_engine, "running", lambda folder: None)
+    monkeypatch.setattr(wallpaper_engine, "start", lambda folder: done.append(("start",)))
+    monkeypatch.setattr(spotify.webbrowser, "open", lambda address: done.append(("browser", address)))
+    monkeypatch.setattr(spotify_service, "open_program", lambda: done.append(("spotify",)))
+    return done
+
+
+@pytest.fixture(autouse=True)
+def quiet_world(monkeypatch):
+    """The globe must not ask the sites for data because of a test."""
+    from taskfy.integrations.world import client
+
+    def offline(*_args):
+        raise client.OfflineError("Sem conexão com o site.")
+
+    monkeypatch.setattr(client, "get", offline)

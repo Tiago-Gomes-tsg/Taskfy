@@ -1,0 +1,822 @@
+package app.taskfy.celular;
+
+import android.Manifest;
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.StatFs;
+import android.os.SystemClock;
+import android.util.Base64;
+import android.webkit.MimeTypeMap;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import android.view.WindowManager;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.BridgeWebViewClient;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import javax.net.ssl.HttpsURLConnection;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** O que a página não faz sozinha. Os métodos são os de celular/src/ponte.js. */
+@CapacitorPlugin(
+    name = "TaskfyLink",
+    permissions = {
+        @Permission(alias = "avisos", strings = { Manifest.permission.POST_NOTIFICATIONS }),
+        @Permission(alias = "microfone", strings = { Manifest.permission.RECORD_AUDIO }),
+    }
+)
+public class TaskfyLink extends Plugin {
+
+    private static final String RAIZ = "/_taskfy/";
+    private static final int PORTA_DESCOBERTA = 47811;
+
+    private final ExecutorService trabalho = Executors.newCachedThreadPool();
+    private final Map<String, JSObject> abertos = new ConcurrentHashMap<>();
+    private final Set<String> passando = ConcurrentHashMap.newKeySet();
+
+    private interface Tarefa {
+        JSObject fazer() throws Exception;
+    }
+
+    private void emSegundoPlano(PluginCall call, Tarefa tarefa) {
+        trabalho.execute(() -> {
+            try {
+                call.resolve(tarefa.fazer());
+            } catch (IOException error) {
+                call.reject(error.getMessage() == null ? Conexao.SEM_RESPOSTA : error.getMessage());
+            } catch (Exception error) {
+                call.reject("Não consegui terminar. Tente de novo.", error);
+            }
+        });
+    }
+
+    @Override
+    public void load() {
+        bridge.setWebViewClient(
+            new BridgeWebViewClient(bridge) {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    Uri url = request.getUrl();
+                    String path = url.getPath();
+                    if (path != null && path.startsWith(RAIZ) && url.toString().startsWith(bridge.getLocalUrl() + RAIZ)) {
+                        return entregar(path.substring(RAIZ.length()), request);
+                    }
+                    return super.shouldInterceptRequest(view, request);
+                }
+            }
+        );
+        bridge.getWebView().setWebChromeClient(new TelaCheia(bridge));
+        trabalho.execute(() -> {
+            // Sobras de quando o aplicativo fechou no meio de uma gravação. Os downloads parados continuam.
+            File[] left = pasta().listFiles((folder, name) -> name.matches("(site|novo-).*\\.part"));
+            if (left != null) for (File file : left) file.delete();
+        });
+        MusicaService.aviso = (action, seconds) -> {
+            JSObject data = new JSObject();
+            data.put("action", action);
+            data.put("seconds", seconds);
+            notifyListeners("media", data);
+        };
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (voz != null) voz.fechar();
+        MusicaService.aviso = null;
+        getContext().stopService(new Intent(getContext(), MusicaService.class));
+        trabalho.shutdownNow();
+    }
+
+    // Pedidos
+
+    private static HttpsURLConnection abrir(JSObject options, String range) throws IOException {
+        String body = options.getString("body");
+        byte[] bytes = body == null ? null : body.getBytes(StandardCharsets.UTF_8);
+        return abrir(options, options.getString("method", "GET"), options.getString("path", "/"), range, bytes);
+    }
+
+    private static HttpsURLConnection abrir(JSObject options, String method, String path, String range, byte[] body) throws IOException {
+        Map<String, String> headers = new HashMap<>();
+        JSObject given;
+        try {
+            given = options.getJSObject("headers", new JSObject());
+        } catch (JSONException error) {
+            throw new IOException("Pedido com cabeçalhos inválidos.", error);
+        }
+        for (Iterator<String> names = given.keys(); names.hasNext(); ) {
+            String name = names.next();
+            headers.put(name, given.getString(name));
+        }
+        if (range != null) headers.put("Range", range);
+        return Conexao.abrir(
+            options.getString("address", ""),
+            options.getInteger("port", 0),
+            options.getString("fingerprint"),
+            method,
+            path,
+            headers,
+            body
+        );
+    }
+
+    @PluginMethod
+    public void see(PluginCall call) {
+        emSegundoPlano(call, () ->
+            new JSObject().put("fingerprint", Conexao.ver(call.getString("address", ""), call.getInt("port", 0)))
+        );
+    }
+
+    @PluginMethod
+    public void request(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            HttpsURLConnection connection = abrir(call.getData(), null);
+            try (InputStream input = Conexao.corpo(connection)) {
+                return new JSObject()
+                    .put("status", connection.getResponseCode())
+                    .put("body", new String(tudo(input), StandardCharsets.UTF_8));
+            } catch (IOException error) {
+                connection.disconnect();
+                throw error;
+            }
+        });
+    }
+
+    /** Pergunta quem está na rede. A resposta só traz nome, número e porta. */
+    @PluginMethod
+    public void find(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            Map<String, JSObject> found = new LinkedHashMap<>();
+            byte[] question = "taskfy-quem-esta-ai-1".getBytes(StandardCharsets.US_ASCII);
+            Network network = redeLocal();
+            if (network == null) return new JSObject().put("devices", new JSArray());
+            try (DatagramSocket socket = new DatagramSocket(null)) {
+                socket.setBroadcast(true);
+                socket.setSoTimeout(200);
+                network.bindSocket(socket);
+                socket.bind(new InetSocketAddress(0));
+                socket.send(new DatagramPacket(question, question.length, transmissao(network), PORTA_DESCOBERTA));
+                byte[] buffer = new byte[2048];
+                for (long limit = SystemClock.elapsedRealtime() + 1200; SystemClock.elapsedRealtime() < limit; ) {
+                    DatagramPacket answer = new DatagramPacket(buffer, buffer.length);
+                    try {
+                        socket.receive(answer);
+                        JSONObject device = new JSONObject(new String(buffer, 0, answer.getLength(), StandardCharsets.UTF_8));
+                        String id = device.getString("id");
+                        if (!id.matches("[0-9a-f]{32}")) continue;
+                        found.put(
+                            id,
+                            new JSObject()
+                                .put("id", id)
+                                .put("name", device.getString("name"))
+                                .put("port", device.getInt("port"))
+                                .put("address", answer.getAddress().getHostAddress())
+                        );
+                    } catch (SocketTimeoutException | JSONException ignored) {
+                        // Ninguém respondeu ainda, ou outro programa respondeu.
+                    }
+                }
+            }
+            return new JSObject().put("devices", new JSArray(found.values()));
+        });
+    }
+
+    /** O Wi-Fi ou o cabo, mesmo com uma VPN ligada ou quando a internet vem dos dados móveis. */
+    @SuppressWarnings("deprecation")
+    private Network redeLocal() {
+        ConnectivityManager manager = getContext().getSystemService(ConnectivityManager.class);
+        for (Network network : manager.getAllNetworks()) {
+            NetworkCapabilities able = manager.getNetworkCapabilities(network);
+            if (able == null || able.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+            if (able.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || able.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return network;
+        }
+        return null;
+    }
+
+    /** O endereço que alcança todos na rede do Wi-Fi. Alguns roteadores não repassam 255.255.255.255. */
+    private InetAddress transmissao(Network network) throws IOException {
+        LinkProperties link = getContext().getSystemService(ConnectivityManager.class).getLinkProperties(network);
+        if (link != null) {
+            for (LinkAddress item : link.getLinkAddresses()) {
+                int prefix = item.getPrefixLength();
+                if (!(item.getAddress() instanceof Inet4Address) || prefix < 8 || prefix > 30) continue;
+                byte[] bytes = item.getAddress().getAddress();
+                for (int bit = prefix; bit < 32; bit++) bytes[bit / 8] |= (byte) (0x80 >> (bit % 8));
+                return InetAddress.getByAddress(bytes);
+            }
+        }
+        return InetAddress.getByName("255.255.255.255");
+    }
+
+    // Arquivos
+
+    private File pasta() {
+        File folder = new File(getContext().getFilesDir(), "baixados");
+        folder.mkdirs();
+        return folder;
+    }
+
+    private File arquivo(String sha256) throws IOException {
+        if (sha256 == null || !sha256.matches("[0-9a-f]{64}")) throw new IOException("Arquivo inválido.");
+        return new File(pasta(), sha256);
+    }
+
+    private JSONObject lista() {
+        try (FileInputStream input = new FileInputStream(new File(pasta(), "lista.json"))) {
+            return new JSONObject(new String(tudo(input), StandardCharsets.UTF_8));
+        } catch (IOException | JSONException error) {
+            return new JSONObject();
+        }
+    }
+
+    private void gravarLista(JSONObject list) throws IOException {
+        File next = new File(pasta(), "lista.json.part");
+        try (FileOutputStream output = new FileOutputStream(next)) {
+            output.write(list.toString().getBytes(StandardCharsets.UTF_8));
+            output.getFD().sync();
+        }
+        if (!next.renameTo(new File(pasta(), "lista.json"))) throw new IOException("Não consegui guardar a lista de arquivos.");
+    }
+
+    @PluginMethod
+    public void download(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            JSObject options = call.getData();
+            String sha256 = options.getString("sha256");
+            File target = arquivo(sha256);
+            long size = options.optLong("size");
+            long missing = size - Baixar.parcial(target).length();
+            if (missing > pasta().getUsableSpace() - 100_000_000L) throw new IOException("Não há espaço livre para este arquivo.");
+            passar(sha256, () -> Baixar.salvar(ler(options), target, sha256, size, andamento(sha256, size)));
+            anotar(sha256, target.length(), options);
+            return new JSObject();
+        });
+    }
+
+    /** Manda ao computador um arquivo que está neste celular. */
+    @PluginMethod
+    public void send(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            JSObject options = call.getData();
+            String sha256 = options.getString("sha256");
+            File file = arquivo(sha256);
+            String path = "/files/" + sha256 + "?size=" + file.length() + "&name=" + Uri.encode(options.getString("name", "")) + "&position=";
+            passar(sha256, () -> Enviar.enviar(file, (position, piece) -> {
+                HttpsURLConnection connection = abrir(options, "POST", path + position, null, piece);
+                try (InputStream input = Conexao.corpo(connection)) {
+                    String answer = new String(tudo(input), StandardCharsets.UTF_8);
+                    if (connection.getResponseCode() >= 400) throw new IOException(recusa(answer));
+                    return answer;
+                } finally {
+                    connection.disconnect();
+                }
+            }, andamento(sha256, file.length())));
+            return new JSObject();
+        });
+    }
+
+    private static String recusa(String answer) {
+        try {
+            return new JSONObject(answer).getString("error");
+        } catch (JSONException error) {
+            return "O computador recusou o arquivo.";
+        }
+    }
+
+    private interface Passagem {
+        void fazer() throws IOException;
+    }
+
+    /** Um arquivo passa uma vez só por vez, e a tela fica acesa para o Android não parar o aplicativo no meio. */
+    private void passar(String id, Passagem passagem) throws IOException {
+        if (!passando.add(id)) throw new IOException("Este arquivo já está sendo copiado.");
+        acesa();
+        try {
+            passagem.fazer();
+        } finally {
+            passando.remove(id);
+            acesa();
+        }
+    }
+
+    private void acesa() {
+        getActivity().runOnUiThread(() -> {
+            if (passando.isEmpty()) getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
+    }
+
+    private Baixar.Andamento andamento(String id, long total) {
+        int[] told = { -1 };
+        return (bytes) -> {
+            int percent = total > 0 ? (int) ((bytes * 100) / total) : -1;
+            if (percent == told[0]) return;
+            told[0] = percent;
+            notifyListeners("progress", new JSObject().put("id", id).put("percent", percent));
+        };
+    }
+
+    /** Recebe da página, em pedaços, uma foto, um vídeo ou um arquivo escolhido pela pessoa. */
+    @PluginMethod
+    public void store(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            JSObject options = call.getData();
+            String id = options.getString("id", "");
+            if (!id.matches("[0-9a-f]{32}")) throw new IOException("Arquivo inválido.");
+            File partial = new File(pasta(), "novo-" + id + ".part");
+            if (options.optBoolean("cancel")) {
+                partial.delete();
+                return new JSObject();
+            }
+            byte[] piece = Base64.decode(options.getString("base64", ""), Base64.DEFAULT);
+            if (piece.length > pasta().getUsableSpace() - 100_000_000L) {
+                partial.delete();
+                throw new IOException("Não há espaço livre para este arquivo.");
+            }
+            try (FileOutputStream output = new FileOutputStream(partial, true)) {
+                output.write(piece);
+                if (options.optBoolean("last")) output.getFD().sync();
+            }
+            if (!options.optBoolean("last")) return new JSObject();
+            String sha256 = Baixar.impressao(partial);
+            File target = arquivo(sha256);
+            if (target.isFile()) partial.delete();
+            else if (!partial.renameTo(target)) throw new IOException("Não consegui guardar o arquivo.");
+            anotar(sha256, target.length(), options);
+            return new JSObject().put("sha256", sha256);
+        });
+    }
+
+    /** Leva um arquivo daqui à galeria (`gallery`), a outro aplicativo (`share`) ou ao programa que o abre (`view`). */
+    @PluginMethod
+    public void deliver(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            String sha256 = call.getString("sha256");
+            File file = arquivo(sha256);
+            String name;
+            synchronized (this) {
+                name = lista().getJSONObject(sha256).getString("name");
+            }
+            String where = call.getString("to", "");
+            if (where.equals("gallery")) return new JSObject().put("done", Galeria.guardar(getContext(), file, name));
+            Galeria.entregar(getActivity(), file, name, where.equals("share"));
+            return new JSObject().put("done", true);
+        });
+    }
+
+    private static byte[] tudo(InputStream input) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[64 * 1024];
+        for (int count; (count = input.read(buffer)) >= 0; ) output.write(buffer, 0, count);
+        return output.toByteArray();
+    }
+
+    @PluginMethod
+    public void downloads(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            JSArray files = new JSArray();
+            JSONObject list;
+            synchronized (this) {
+                list = lista();
+            }
+            for (Iterator<String> names = list.keys(); names.hasNext(); ) {
+                String sha256 = names.next();
+                if (arquivo(sha256).isFile()) files.put(list.getJSONObject(sha256));
+            }
+            return new JSObject().put("files", files);
+        });
+    }
+
+    @PluginMethod
+    public void remove(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            String sha256 = call.getString("sha256");
+            arquivo(sha256).delete();
+            Baixar.parcial(arquivo(sha256)).delete();
+            synchronized (this) {
+                JSONObject list = lista();
+                list.remove(sha256);
+                gravarLista(list);
+            }
+            return new JSObject();
+        });
+    }
+
+    @PluginMethod
+    public void localUrl(PluginCall call) {
+        call.resolve(new JSObject().put("url", RAIZ + "arquivo/" + call.getString("sha256")));
+    }
+
+    @PluginMethod
+    public void streamUrl(PluginCall call) {
+        String token = UUID.randomUUID().toString();
+        abertos.put(token, call.getData());
+        call.resolve(new JSObject().put("url", RAIZ + "usar/" + token));
+    }
+
+    // Sites e servidores que a pessoa adicionou
+
+    private static HttpURLConnection abrirSite(JSObject options, String range) throws IOException {
+        JSONObject login = options.optJSONObject("login");
+        Internet.Acesso access = login == null
+            ? null
+            : new Internet.Acesso(login.optString("url"), login.optString("username"), login.optString("password"));
+        return Internet.abrir(options.getString("url", ""), access, options.getString("authorization"), options.getString("body"), range, range == null && options.optBoolean("small"));
+    }
+
+    @PluginMethod
+    public void web(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            JSObject options = call.getData();
+            options.put("small", true);
+            HttpURLConnection connection = abrirSite(options, null);
+            try (InputStream input = Internet.conteudo(connection)) {
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                byte[] buffer = new byte[64 * 1024];
+                for (int count; (count = input.read(buffer)) >= 0; ) {
+                    output.write(buffer, 0, count);
+                    if (output.size() > 10 * 1024 * 1024) throw new IOException("A resposta do site é grande demais.");
+                }
+                return new JSObject()
+                    .put("url", connection.getURL().toString())
+                    .put("base64", Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP));
+            } finally {
+                connection.disconnect();
+            }
+        });
+    }
+
+    /** Endereço local de uma imagem de um site ou, com `video`, de um vídeo lido aos poucos. */
+    @PluginMethod
+    public void webUrl(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            JSObject options = call.getData();
+            if (options.optBoolean("video")) {
+                HttpURLConnection connection = abrirSite(options, "bytes=0-0");
+                try {
+                    long size = Internet.tamanho(connection);
+                    if (size < 0) throw new IOException("O servidor não entrega este vídeo aos poucos.");
+                    options.put("size", size);
+                    options.put("type", connection.getContentType());
+                } finally {
+                    connection.disconnect();
+                }
+            } else {
+                Internet.endereco(options.getString("url", ""));
+            }
+            String token = UUID.randomUUID().toString();
+            abertos.put(token, options);
+            return new JSObject().put("url", RAIZ + (options.optBoolean("video") ? "usar/" : "imagem/") + token);
+        });
+    }
+
+    @PluginMethod
+    public void webDownload(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            JSObject options = call.getData();
+            File partial = File.createTempFile("site", ".part", pasta());
+            try {
+                HttpURLConnection connection = abrirSite(options, null);
+                String sha256;
+                try {
+                    long expected = connection.getContentLengthLong();
+                    if (expected > pasta().getUsableSpace() - 100_000_000L) throw new IOException("Não há espaço livre para este arquivo.");
+                    Baixar.Andamento progress = andamento(options.getString("id"), expected);
+                    sha256 = Baixar.gravar(connection.getInputStream(), partial, Internet.MAIOR_LIVRO, progress);
+                    if (expected >= 0 && expected != partial.length()) throw new IOException("O download foi interrompido. Tente de novo.");
+                } finally {
+                    connection.disconnect();
+                }
+                if (options.getString("name", "").endsWith(".pdf")) {
+                    long before = partial.length();
+                    Internet.tirarPdf(partial);
+                    if (partial.length() != before) sha256 = Baixar.impressao(partial);
+                }
+                File target = arquivo(sha256);
+                if (!target.isFile() && !partial.renameTo(target)) throw new IOException("Não consegui guardar o arquivo.");
+                anotar(sha256, target.length(), options);
+                return new JSObject().put("sha256", sha256);
+            } finally {
+                partial.delete();
+            }
+        });
+    }
+
+    private void anotar(String sha256, long size, JSObject options) throws IOException, JSONException {
+        JSObject item = new JSObject().put("sha256", sha256).put("size", size);
+        for (String name : new String[] { "name", "kind", "title" }) item.put(name, options.getString(name));
+        item.put("modified", System.currentTimeMillis() / 1000);
+        synchronized (this) {
+            JSONObject list = lista();
+            list.put(sha256, item);
+            gravarLista(list);
+        }
+    }
+
+    /** Entrega à página um arquivo daqui ou de outro aparelho, inteiro ou só o trecho pedido. */
+    private WebResourceResponse entregar(String path, WebResourceRequest request) {
+        try {
+            String[] parts = path.split("/");
+            if (parts.length != 2) throw new FileNotFoundException();
+            String name;
+            String type = null;
+            long total;
+            InputStream stream;
+            if (parts[0].equals("imagem")) return imagem(abertos.get(parts[1]));
+            if (parts[0].equals("arquivo")) {
+                File file = arquivo(parts[1]);
+                JSONObject item;
+                synchronized (this) {
+                    item = lista().optJSONObject(parts[1]);
+                }
+                if (item == null) throw new FileNotFoundException();
+                name = item.optString("name");
+                total = file.length();
+                stream = new FileInputStream(file);
+            } else {
+                JSObject options = abertos.get(parts[1]);
+                if (options == null) throw new FileNotFoundException();
+                name = options.getString("name", "");
+                total = options.optLong("size");
+                type = options.getString("type");
+                stream = ler(options);
+            }
+            return responder(name, type, total, stream, request);
+        } catch (IOException error) {
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-store");
+            InputStream nothing = new java.io.ByteArrayInputStream(new byte[0]);
+            return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", headers, nothing);
+        }
+    }
+
+    /** Um arquivo de outro aparelho ou de um servidor, lido aos poucos. */
+    private static Fluxo ler(JSObject options) {
+        return new Fluxo(options.optLong("size"), (position) -> {
+            String wanted = "bytes=" + position + "-";
+            HttpURLConnection connection = options.has("url") ? abrirSite(options, wanted) : abrir(options, wanted);
+            if (connection.getResponseCode() != 206) {
+                connection.disconnect();
+                throw new IOException("O arquivo não está mais no outro aparelho.");
+            }
+            return connection.getInputStream();
+        });
+    }
+
+    /** Seja qual for a resposta do site, a página só a recebe como imagem. */
+    private static WebResourceResponse imagem(JSObject options) throws IOException {
+        if (options == null) throw new FileNotFoundException();
+        HttpURLConnection connection = abrirSite(options, null);
+        String type = connection.getContentType() == null ? "" : connection.getContentType().split(";")[0].trim();
+        if (!type.matches("image/[a-z0-9.+-]+") || type.contains("svg")) type = "image/jpeg";
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "private, max-age=3600");
+        return new WebResourceResponse(type, null, 200, "OK", headers, connection.getInputStream());
+    }
+
+    private static WebResourceResponse responder(String name, String given, long total, InputStream stream, WebResourceRequest request) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Accept-Ranges", "bytes");
+        headers.put("Cache-Control", "no-store");
+        String range = null;
+        for (Map.Entry<String, String> header : request.getRequestHeaders().entrySet()) {
+            if (header.getKey().equalsIgnoreCase("Range")) range = header.getValue();
+        }
+        int dot = name.lastIndexOf('.');
+        String extension = name.substring(dot + 1).toLowerCase(Locale.ROOT);
+        String type = given != null ? given.split(";")[0].trim() : MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+        // Um arquivo recebido nunca é tratado como página, para não rodar código dentro do aplicativo.
+        if (type == null || !type.matches("(audio|video|image)/.*") || type.contains("svg")) type = "application/octet-stream";
+        java.util.regex.Matcher wanted = java.util.regex.Pattern.compile("bytes=(\\d+)-(\\d*)").matcher(range == null ? "" : range);
+        if (!wanted.matches() || Long.parseLong(wanted.group(1)) >= total) {
+            headers.put("Content-Length", String.valueOf(total));
+            return new WebResourceResponse(type, null, 200, "OK", headers, stream);
+        }
+        long first = Long.parseLong(wanted.group(1));
+        long last = wanted.group(2).isEmpty() ? total - 1 : Math.min(total - 1, Long.parseLong(wanted.group(2)));
+        // O próprio WebView pula até o começo do trecho, com available() e skip().
+        headers.put("Content-Range", "bytes " + first + "-" + last + "/" + total);
+        headers.put("Content-Length", String.valueOf(last - first + 1));
+        return new WebResourceResponse(type, null, 206, "Partial Content", headers, stream);
+    }
+
+    // Música com a tela apagada
+
+    @PluginMethod
+    public void playing(PluginCall call) {
+        boolean ask = Build.VERSION.SDK_INT >= 33 && getPermissionState("avisos") == PermissionState.PROMPT;
+        if (ask) requestPermissionForAlias("avisos", call, "depoisDoAviso");
+        else tocar(call);
+    }
+
+    /** Sem a permissão a música toca do mesmo jeito. Só os botões na tela de bloqueio podem não aparecer. */
+    @PermissionCallback
+    private void depoisDoAviso(PluginCall call) {
+        tocar(call);
+    }
+
+    private void tocar(PluginCall call) {
+        MusicaService.Estado state = new MusicaService.Estado(
+            call.getString("title", ""),
+            Boolean.TRUE.equals(call.getBoolean("playing", false)),
+            Math.round(call.getDouble("position", 0.0) * 1000),
+            Math.round(call.getDouble("duration", 0.0) * 1000)
+        );
+        getActivity().runOnUiThread(() -> {
+            MusicaService.estado = state;
+            try {
+                if (MusicaService.atual != null) MusicaService.atual.mostrar();
+                else if (state.tocando()) {
+                    ContextCompat.startForegroundService(getContext(), new Intent(getContext(), MusicaService.class));
+                }
+                call.resolve();
+            } catch (IllegalStateException error) {
+                call.reject("O Android não deixou a música continuar com a tela apagada.", error);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stopped(PluginCall call) {
+        getContext().stopService(new Intent(getContext(), MusicaService.class));
+        call.resolve();
+    }
+
+    // Voz. O Android pede que tudo isto aconteça na thread da tela.
+
+    private Voz voz;
+
+    private void naTela(Runnable work) {
+        getActivity().runOnUiThread(() -> {
+            if (voz == null) voz = new Voz(getContext());
+            work.run();
+        });
+    }
+
+    @PluginMethod
+    public void hear(PluginCall call) {
+        if (getPermissionState("microfone") == PermissionState.GRANTED) ouvir(call);
+        else requestPermissionForAlias("microfone", call, "depoisDoMicrofone");
+    }
+
+    @PermissionCallback
+    private void depoisDoMicrofone(PluginCall call) {
+        if (getPermissionState("microfone") == PermissionState.GRANTED) ouvir(call);
+        else call.reject("Sem o microfone não dá para falar com o agente. Libere nas permissões do aplicativo.");
+    }
+
+    private void ouvir(PluginCall call) {
+        naTela(() -> voz.ouvir(new Voz.Ouvinte() {
+            @Override
+            public void ouvindo(boolean noAparelho) {
+                notifyListeners("voice", new JSObject().put("listening", true).put("local", noAparelho));
+            }
+
+            @Override
+            public void parcial(String text) {
+                notifyListeners("voice", new JSObject().put("partial", text));
+            }
+
+            @Override
+            public void volume(int level) {
+                notifyListeners("voice", new JSObject().put("level", level));
+            }
+
+            @Override
+            public void fim(String text, String error) {
+                if (error.isEmpty()) call.resolve(new JSObject().put("text", text));
+                else call.reject(error);
+            }
+        }));
+    }
+
+    @PluginMethod
+    public void stopHearing(PluginCall call) {
+        boolean forget = Boolean.TRUE.equals(call.getBoolean("forget", false));
+        naTela(() -> {
+            if (forget) voz.cancelar();
+            else voz.terminar();
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void say(PluginCall call) {
+        naTela(() -> voz.falar(call.getString("text", ""), spoke -> call.resolve(new JSObject().put("spoke", spoke))));
+    }
+
+    @PluginMethod
+    public void hush(PluginCall call) {
+        naTela(() -> {
+            voz.calar();
+            call.resolve();
+        });
+    }
+
+    @Override
+    protected void handleOnPause() {
+        // Com o aplicativo fora da tela o microfone nunca fica ligado.
+        if (voz != null) voz.cancelar();
+    }
+
+    // Proteção e saúde
+
+    @PluginMethod
+    public void protection(PluginCall call) {
+        emSegundoPlano(call, () -> Protecao.fatos(getContext()));
+    }
+
+    @PluginMethod
+    public void settings(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            Protecao.abrir(getContext(), call.getString("page", ""));
+            return new JSObject();
+        });
+    }
+
+    @PluginMethod
+    public void health(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            Context context = getContext();
+            JSObject facts = new JSObject();
+            facts.put("system", "Android " + Build.VERSION.RELEASE);
+            if (Build.VERSION.SDK_INT >= 31) facts.put("processor", Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL);
+            Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+            facts.put("booted_at", now.minusSeconds(SystemClock.elapsedRealtime() / 1000).toString());
+            StatFs disk = new StatFs(context.getFilesDir().getPath());
+            JSArray volumes = new JSArray();
+            volumes.put(
+                new JSObject().put("name", "Interno").put("free", disk.getAvailableBytes()).put("total", disk.getTotalBytes())
+            );
+            facts.put("volumes", volumes);
+            ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+            context.getSystemService(ActivityManager.class).getMemoryInfo(memory);
+            facts.put("memory", new JSObject().put("total", memory.totalMem).put("available", memory.availMem));
+            JSObject battery = bateria(context);
+            if (battery != null) facts.put("battery", battery);
+            return facts;
+        });
+    }
+
+    /** Uma estimativa: a carga de agora dividida pela porcentagem, contra a capacidade de fábrica. */
+    private static JSObject bateria(Context context) {
+        try {
+            BatteryManager manager = context.getSystemService(BatteryManager.class);
+            double charge = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) / 1000.0;
+            int percent = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+            Class<?> profile = Class.forName("com.android.internal.os.PowerProfile");
+            Object values = profile.getConstructor(Context.class).newInstance(context);
+            double design = (double) profile.getMethod("getAveragePower", String.class).invoke(values, "battery.capacity");
+            double full = (charge * 100) / percent;
+            // Com pouca carga a conta erra muito, e alguns aparelhos informam valores sem sentido.
+            if (percent < 30 || design < 500 || full < design * 0.2 || full > design * 1.3) return null;
+            return new JSObject().put("design", Math.round(design)).put("full", Math.round(Math.min(full, design)));
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            return null;
+        }
+    }
+}

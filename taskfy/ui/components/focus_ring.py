@@ -1,84 +1,87 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt
+from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from taskfy.core.time_utils import format_countdown
 from taskfy.ui.fonts import safe_widget_font
+from taskfy.ui.themes import theme
+
+STATES = {"running": "em foco", "paused": "pausado", "idle": "pronto"}
 
 
 class FocusRing(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._progress = 0.0
         self.elapsed_seconds = 0
         self.estimated_minutes = 25
         self.state = "idle"
-        self.animation = QPropertyAnimation(self, b"progress", self)
-        self.animation.setDuration(280)
-        self.animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.setMinimumSize(320, 320)
+        self.setMinimumSize(240, 240)
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(360, 360)
+        return QSize(340, 340)
 
-    def get_progress(self) -> float:
-        return self._progress
-
-    def set_progress(self, value: float) -> None:
-        self._progress = max(0.0, min(1.0, float(value)))
-        self.update()
-
-    progress = Property(float, get_progress, set_progress)
-
-    def set_values(self, elapsed_seconds: int, estimated_minutes: int | None, state: str) -> None:
+    def set_values(self, elapsed_seconds: int, estimated_minutes: int, state: str) -> None:
         self.elapsed_seconds = max(0, int(elapsed_seconds))
-        self.estimated_minutes = int(estimated_minutes or 25)
+        self.estimated_minutes = max(1, int(estimated_minutes))
         self.state = state
-        target_seconds = max(1, self.estimated_minutes * 60)
-        target_progress = min(1.0, self.elapsed_seconds / target_seconds)
-        self.animation.stop()
-        self.animation.setStartValue(self.progress)
-        self.animation.setEndValue(target_progress)
-        self.animation.start()
+        self.setAccessibleName(f"{format_countdown(elapsed_seconds, estimated_minutes)}, {STATES.get(state, state)}")
         self.update()
+
+    def _paint_characters(self, painter: QPainter, rect: QRectF, progress: float, color: str) -> None:
+        """The ring of the hologram theme. It is drawn once a second at most."""
+        import numpy as np
+
+        from taskfy.ui.holo import ascii
+
+        ratio = self.devicePixelRatioF()
+        cell = ascii.cell_of(round(9 * ratio))
+        side = (rect.width() + 28) * ratio
+        columns, rows = int(side / cell[0]), int(side / cell[1])
+        x, y = np.meshgrid(
+            (np.arange(columns) + 0.5) * cell[0] / side * 2 - 1, (np.arange(rows) + 0.5) * cell[1] / side * 2 - 1
+        )
+        around, turn = np.hypot(x, y), (np.arctan2(x, -y) / (2 * np.pi)) % 1
+        band = np.clip(1.4 - np.abs(around - 0.86) / 0.07, 0, 1)
+        done = turn < min(1.0, progress)
+        marks = (np.abs((turn * 60 + 0.5) % 1 - 0.5) < 0.16) * (np.abs(around - 0.71) < 0.02)
+        light = np.maximum(band * np.where(done, 0.95, 0.24), marks * 0.45)
+        ink = np.where(done[:, :, None] & (band > 0)[:, :, None], ascii.rgb(theme.color(color)), ascii.rgb(theme.color("primary")))
+        picture = ascii.compose(light, ink, cell)
+        picture.setDevicePixelRatio(ratio)
+        size = picture.deviceIndependentSize()
+        painter.drawImage(round(rect.center().x() - size.width() / 2), round(rect.center().y() - size.height() / 2), picture)
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        side = min(self.width(), self.height()) - 34
-        rect = QRectF(
-            (self.width() - side) / 2,
-            (self.height() - side) / 2,
-            side,
-            side,
+        side = min(self.width(), self.height(), 400) - 30
+        rect = QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side)
+        progress = self.elapsed_seconds / (self.estimated_minutes * 60)
+        arc = "danger" if progress > 1 else "secondary" if self.state == "paused" else "accent"
+        if theme.is_hologram():
+            self._paint_characters(painter, rect, progress, arc)
+        else:
+            self._paint_ring(painter, rect, progress, arc)
+        painter.setPen(QColor(theme.color("text")))
+        text = format_countdown(self.elapsed_seconds, self.estimated_minutes)
+        font = safe_widget_font(self, max(20, int(side / (7 if len(text) < 7 else 9))), bold=True)
+        if theme.is_hologram():
+            font.setFamily("Consolas")
+        painter.setFont(font)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.setPen(QColor(theme.color("muted")))
+        painter.setFont(safe_widget_font(self, 11, bold=True))
+        painter.drawText(
+            rect.adjusted(0, side * 0.32, 0, 0), Qt.AlignmentFlag.AlignCenter, STATES.get(self.state, self.state)
         )
-        target_seconds = max(1, self.estimated_minutes * 60)
-        over_time = self.elapsed_seconds > target_seconds
-        arc_color = QColor("#FF5C7A" if over_time else "#55D48B")
 
-        painter.setPen(QPen(QColor("#050407"), 10))
-        painter.setBrush(QColor("#FFF2D8"))
+    def _paint_ring(self, painter: QPainter, rect: QRectF, progress: float, color: str) -> None:
+        painter.setPen(QPen(QColor(theme.color("border")), 24))
         painter.drawEllipse(rect)
-
-        track_rect = rect.adjusted(19, 19, -19, -19)
-        painter.setPen(QPen(QColor("#050407"), 18, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawArc(track_rect, 90 * 16, -360 * 16)
-        painter.setPen(QPen(arc_color, 18, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawArc(track_rect, 90 * 16, int(-360 * 16 * self.progress))
-
-        painter.setPen(QColor("#050407"))
-        painter.setFont(safe_widget_font(self, 40, bold=True))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, format_countdown(self.elapsed_seconds, self.estimated_minutes))
-
-        painter.setFont(safe_widget_font(self, 12, bold=True))
-        label = {
-            "running": "EM FOCO",
-            "paused": "PAUSADO",
-            "stopped": "PARADO",
-            "completed": "CONCLUIDO",
-            "idle": "PRONTO",
-        }.get(self.state, self.state.upper())
-        painter.drawText(rect.adjusted(0, side * 0.28, 0, 0), Qt.AlignmentFlag.AlignCenter, label)
+        painter.setPen(QPen(QColor(theme.color("surface_3")), 18))
+        painter.drawEllipse(rect)
+        if self.elapsed_seconds:
+            painter.setPen(QPen(QColor(theme.color(color)), 18, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawArc(rect, 90 * 16, int(-360 * 16 * min(1.0, progress)))

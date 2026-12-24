@@ -16,7 +16,7 @@ class TaskStatus(StrEnum):
             self.TODO: "A fazer",
             self.IN_PROGRESS: "Em andamento",
             self.PAUSED: "Pausada",
-            self.DONE: "Concluida",
+            self.DONE: "Concluída",
             self.ARCHIVED: "Arquivada",
         }[self]
 

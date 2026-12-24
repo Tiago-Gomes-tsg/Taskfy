@@ -1,0 +1,7 @@
+{
+  "appId": "app.taskfy.celular",
+  "appName": "Taskfy",
+  "webDir": "dist",
+  "loggingBehavior": "debug",
+  "android": { "backgroundColor": "#19151F" }
+}

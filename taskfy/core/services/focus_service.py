@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from taskfy.core.enums import FocusState, TaskStatus
 from taskfy.core.errors import NotFoundError, ValidationError
@@ -8,14 +8,22 @@ from taskfy.core.models.entities import FocusSession
 from taskfy.core.repositories.activity_repository import ActivityRepository
 from taskfy.core.repositories.focus_repository import FocusRepository
 from taskfy.core.repositories.task_repository import TaskRepository
+from taskfy.core.services.task_service import TaskService
 from taskfy.core.time_utils import parse_iso, utc_now, utc_now_iso
 
 
 class FocusService:
-    def __init__(self, focus: FocusRepository, tasks: TaskRepository, activity: ActivityRepository):
+    def __init__(
+        self,
+        focus: FocusRepository,
+        tasks: TaskRepository,
+        activity: ActivityRepository,
+        task_service: TaskService,
+    ):
         self.focus = focus
         self.tasks = tasks
         self.activity = activity
+        self.task_service = task_service
 
     def active_session(self) -> FocusSession | None:
         return self.focus.active()
@@ -28,7 +36,7 @@ class FocusService:
             if not task:
                 raise NotFoundError("Tarefa não encontrada.")
             estimated_minutes = estimated_minutes or task.estimated_minutes
-            self.tasks.update_status(task_id, TaskStatus.IN_PROGRESS.value)
+            self.task_service.set_status(task_id, TaskStatus.IN_PROGRESS.value)
         session = self.focus.create(task_id, estimated_minutes)
         self.activity.record("focus_started", "focus_session", session.id)
         return session
@@ -83,9 +91,35 @@ class FocusService:
         if session.task_id is not None:
             self.tasks.add_actual_seconds(session.task_id, elapsed_seconds)
             if complete_task:
-                self.tasks.update_status(session.task_id, TaskStatus.DONE.value)
+                self.task_service.complete_task(session.task_id)
         self.activity.record("focus_stopped", "focus_session", session_id)
         return updated
+
+    def heartbeat(self, session: FocusSession) -> None:
+        """Record the time so far, so a crash or power cut does not lose or inflate it."""
+        self.focus.update(session.id, {"elapsed_seconds": self.elapsed_seconds(session)})
+
+    def suspend(self) -> None:
+        """Pause the running session, because the app is closing."""
+        session = self.focus.active()
+        if session and session.state == FocusState.RUNNING.value:
+            self.heartbeat(session)
+            self.pause(session.id)
+
+    def recover(self) -> None:
+        """Pause a session left running by a crash at the last moment it is known to have run."""
+        session = self.focus.active()
+        if not session or session.state != FocusState.RUNNING.value:
+            return
+        started = parse_iso(session.started_at)
+        paused_at = started + timedelta(seconds=session.pause_seconds + session.elapsed_seconds)
+        self.focus.update(
+            session.id,
+            {
+                "state": FocusState.PAUSED.value,
+                "last_paused_at": paused_at.isoformat(timespec="seconds"),
+            },
+        )
 
     def elapsed_seconds(self, session: FocusSession, at: datetime | None = None) -> int:
         if session.state in {FocusState.STOPPED.value, FocusState.COMPLETED.value}:

@@ -54,10 +54,10 @@ class GoogleAuthService:
         try:
             data = json.loads(source.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            raise ValidationError("OAuth Client JSON invalido.") from exc
+            raise ValidationError("OAuth Client JSON inválido.") from exc
         client = data.get("installed") or data.get("web")
         if not isinstance(client, dict) or not client.get("client_id"):
-            raise ValidationError("JSON nao parece ser um OAuth Client do Google.")
+            raise ValidationError("JSON não parece ser um OAuth Client do Google.")
         self.secrets_dir.mkdir(parents=True, exist_ok=True)
         target = self.secrets_dir / "google-oauth-client.json"
         shutil.copy2(source, target)
@@ -70,7 +70,7 @@ class GoogleAuthService:
         if self.settings.get_bool("privacy.offline_mode", False):
             raise IntegrationUnavailableError("Modo totalmente offline ativado.")
         if self.settings.get_bool("privacy.block_external", False):
-            raise IntegrationUnavailableError("Conexoes externas opcionais estao bloqueadas.")
+            raise IntegrationUnavailableError("Conexões externas opcionais estão bloqueadas.")
 
     def online_allowed(self) -> bool:
         try:
@@ -97,8 +97,8 @@ class GoogleAuthService:
         flow = InstalledAppFlow.from_client_secrets_file(str(client_secret_path), self.SCOPES)
         credentials = flow.run_local_server(
             port=0,
-            authorization_prompt_message="Autorizacao Google aberta no navegador.",
-            success_message="Autorizacao concluida. Pode fechar esta aba e voltar ao Taskfy.",
+            authorization_prompt_message="Autorização Google aberta no navegador.",
+            success_message="Autorização concluída. Pode fechar esta aba e voltar ao Taskfy.",
             open_browser=True,
             timeout_seconds=300,
         )

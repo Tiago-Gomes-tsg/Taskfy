@@ -1,0 +1,469 @@
+{
+ "shaders": {
+  "CAMERA": "\nuniform mat4 view; uniform vec2 size; uniform float focal; uniform float now;\nconst float D = 3.4;\nvec4 place(vec3 v) { return vec4(v.xy * focal * 2.0 / size, 0.0, D - v.z); }\nfloat seen(vec3 v) {\n    vec3 d = v - vec3(0.0, 0.0, D);\n    float a = dot(d, d), b = D * d.z, c = b * b - a * (D * D - 1.0);\n    return (c > 0.0 && (-b - sqrt(c)) / a < 0.9995) ? 0.0 : 1.0;\n}\n",
+  "BODY_VERTEX": "\nvoid main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0, 0.0, 1.0); }\n",
+  "BODY": "const float STEPS = 12.0;\nuniform mat4 view; uniform vec2 size; uniform float focal; uniform float now; uniform float radius;\nuniform vec3 sun; uniform float paint; uniform float spacing;\nuniform sampler2D land; uniform sampler2D field; uniform sampler2D lights;\nuniform sampler2D glyphs; uniform vec2 cell; uniform vec3 GLOW; uniform float mono;\nout vec4 color;\nconst float D = 3.4, PI = 3.14159265;\nvec2 spot;  // The pixel, or the middle of its character in the hologram theme.\nvec3 tint(vec3 c) { return mix(c, GLOW * max(c.r, max(c.g, c.b)), mono); }\nvoid show(vec3 c) {\n    if (mono > 0.5) {\n        float light = clamp(max(c.r, max(c.g, c.b)) * 1.15, 0.0, 0.999);\n        vec2 inside = fract(gl_FragCoord.xy / cell);\n        float mark = textureLod(glyphs, vec2((floor(light * STEPS) + inside.x) / STEPS, 1.0 - inside.y), 0.0).r;\n        c = vec3(0.043, 0.027, 0.067) + c * (0.10 + 1.25 * mark);\n    }\n    color = vec4(c, 1.0);\n}\nfloat noise(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }\nvoid main() {\n    spot = mix(gl_FragCoord.xy, (floor(gl_FragCoord.xy / cell) + 0.5) * cell, mono);\n    vec2 p = (spot - size * 0.5) / focal;\n    vec3 d = vec3(p, -1.0);\n    float a = dot(d, d), c = D * D - a * (D * D - 1.0);\n    float r = length(p) * focal / radius;\n    vec3 back = mix(vec3(0.012, 0.027, 0.055), vec3(0.018, 0.05, 0.092), exp(-r * 0.9));\n    float star = noise(floor(gl_FragCoord.xy / mix(vec2(3.0), cell, mono)));\n    back += step(0.9985, star) * vec3(0.5, 0.65, 0.8) * (0.35 + 0.3 * sin(now * 0.8 + star * 9000.0));\n    vec3 halo = GLOW * (0.42 * exp(-(max(r, 1.0) - 1.0) * 14.0) + 0.10 * exp(-(max(r, 1.0) - 1.0) * 3.5));\n    back = tint(back);\n    if (c <= 0.0) { show(back + halo); return; }\n\n    vec3 v = vec3(0.0, 0.0, D) + d * ((D - sqrt(c)) / a);\n    vec3 w = transpose(mat3(view)) * v;\n    float facing = max(dot(v, -normalize(d)), 0.0);\n    float lat = degrees(asin(clamp(w.z, -1.0, 1.0))), lon = degrees(atan(w.y, w.x));\n    float pixel = degrees(1.0 / radius) / max(facing, 0.12);\n    float day = smoothstep(-0.13, 0.10, dot(w, sun));\n    vec2 uv = vec2(lon / 360.0 + 0.5, 0.5 - lat / 180.0);\n\n    vec3 base = mix(vec3(0.010, 0.028, 0.062), vec3(0.018, 0.105, 0.175), day);\n    float ground = textureLod(land, uv, 0.0).r;\n    base += ground * mix(vec3(0.006, 0.030, 0.055), vec3(0.018, 0.115, 0.150), day);\n    base = tint(base) + mono * ground * GLOW * mix(0.27, 0.50, day);\n    vec4 value = textureLod(field, uv, 0.0);\n    float amount = value.a * paint;\n    base = mix(base, value.rgb * mix(0.74, 1.0, day), amount);\n\n    float row = (floor(lat / spacing) + 0.5) * spacing;\n    float count = max(1.0, floor(360.0 * cos(radians(row)) / spacing));\n    float column = (floor((lon / 360.0 + 0.5) * count) + 0.5) / count - 0.5;\n    vec2 off = vec2((lon - column * 360.0) * cos(radians(lat)), lat - row);\n    float dot_ = 1.0 - smoothstep(spacing * 0.30 - pixel, spacing * 0.30 + pixel, length(off));\n    dot_ *= step(0.5, textureLod(land, vec2(column + 0.5, 0.5 - row / 180.0), 0.0).r);\n    base += (1.0 - mono) * dot_ * mix(vec3(0.05, 0.22, 0.36), vec3(0.16, 0.62, 0.76), day) * mix(0.85, 0.30, amount);\n\n    vec2 grid = abs(fract(vec2(lon, lat) / 15.0 - 0.5) - 0.5) * 15.0 * vec2(cos(radians(lat)), 1.0);\n    base += GLOW * 0.10 * (1.0 - smoothstep(0.0, pixel * 1.6, min(grid.x, grid.y))) * step(abs(lat), 82.0);\n    base += vec3(1.0, 0.70, 0.32) * textureLod(lights, uv, 0.0).r * (1.0 - day) * 0.95 * min(1.0, 700.0 / radius) * (1.0 - amount * 0.7);\n\n    float sweep = fract(now * 0.045) * 3.0 - 1.5;\n    base += GLOW * 0.05 * exp(-pow((v.y - sweep) * 9.0, 2.0));\n    base += GLOW * 0.75 * pow(1.0 - facing, 3.2);\n    float edge = smoothstep(1.0 - 1.5 / radius, 1.0, r);\n    show(mix(base, back + halo, edge));\n}\n",
+  "LINE_VERTEX": "\nlayout(location = 0) in vec3 position; layout(location = 1) in vec4 tint;\nuniform vec4 shade; uniform float far_side; uniform float own;\nout vec4 ink;\nvoid main() {\n    vec3 v = mat3(view) * position;\n    gl_Position = place(v);\n    ink = mix(shade, tint, own);\n    ink.a *= mix(far_side, 1.0, seen(v));\n}\n",
+  "INK": "\nin vec4 ink; out vec4 color;\nvoid main() { if (ink.a < 0.004) discard; color = ink; }\n",
+  "WIND_VERTEX": "\nlayout(location = 0) in vec3 position; layout(location = 1) in vec3 trail;\nout vec3 flow; out float front;\nvoid main() {\n    vec3 v = mat3(view) * position;\n    gl_Position = place(v); flow = trail; front = seen(v);\n}\n",
+  "WIND": "\nin vec3 flow; in float front; out vec4 color; uniform float now; uniform float strength;\nvoid main() {\n    float behind = fract(now * 0.16 + flow.y) * 1.5 - flow.x;\n    if (front < 0.5 || behind < 0.0) discard;\n    float alpha = exp(-behind * 5.0) * strength;\n    vec3 calm = vec3(0.45, 0.80, 0.95), strong = vec3(1.0, 0.95, 0.65), storm = vec3(1.0, 0.45, 0.35);\n    vec3 tint = flow.z < 14.0 ? mix(calm, strong, flow.z / 14.0) : mix(strong, storm, min((flow.z - 14.0) / 14.0, 1.0));\n    color = vec4(tint, alpha * mix(0.45, 1.0, min(flow.z / 10.0, 1.0)));\n}\n",
+  "POINT_VERTEX": "\nlayout(location = 0) in vec3 position; layout(location = 1) in vec3 motion;\nlayout(location = 2) in vec4 tint; layout(location = 3) in vec2 look;\nuniform float since; uniform float grow;\nflat out vec2 turn; flat out float shape; flat out float pixels; out vec4 ink;\nvoid main() {\n    float far = length(position);\n    vec3 w = normalize(position + motion * since) * far;\n    vec3 v = mat3(view) * w;\n    gl_Position = place(v);\n    vec4 ahead = place(mat3(view) * (w + normalize(motion + vec3(1e-9)) * 0.01));\n    vec2 way = (ahead.xy / ahead.w - gl_Position.xy / gl_Position.w) * size;\n    turn = length(way) > 1e-4 ? normalize(way) : vec2(0.0, 1.0);\n    shape = look.y; ink = tint;\n    if (seen(v) < 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }\n    pixels = look.x * grow; gl_PointSize = pixels;\n}\n",
+  "POINT": "\nflat in vec2 turn; flat in float shape; flat in float pixels; in vec4 ink; out vec4 color; uniform float now;\nvoid main() {\n    vec2 c = gl_PointCoord * 2.0 - 1.0; c.y = -c.y;\n    float soft = 2.2 / pixels, a = 0.0, r = length(c);\n    vec2 q = vec2(c.x * turn.y - c.y * turn.x, dot(c, turn));  // q.y points to where it goes.\n    if (shape < 0.5) {  // Glowing dot\n        a = (1.0 - smoothstep(0.34 - soft, 0.34 + soft, r)) + 0.35 * exp(-r * r * 5.0);\n    } else if (shape < 1.5) {  // Plane\n        float body = max(abs(q.x) - 0.12, abs(q.y) - 0.88);\n        float wing = max(abs(q.y + 0.10 + abs(q.x) * 0.55) - 0.17, abs(q.x) - 0.88);\n        float tail = max(abs(q.y + 0.70 + abs(q.x) * 0.5) - 0.11, abs(q.x) - 0.36);\n        a = 1.0 - smoothstep(-soft * 0.5, soft * 0.5, min(body, min(wing, tail)));\n    } else if (shape < 2.5) {  // Quake: rings that grow\n        float wave = fract(now * 0.45);\n        a = (1.0 - smoothstep(soft, soft * 2.0, abs(r - wave * 0.9))) * (1.0 - wave);\n        a = max(a, 1.0 - smoothstep(0.20 - soft, 0.20 + soft, r));\n    } else if (shape < 3.5) {  // Satellite: diamond\n        float d = abs(c.x) + abs(c.y);\n        a = 1.0 - smoothstep(0.55 - soft, 0.55 + soft, d);\n        a = max(a, 0.8 * (1.0 - smoothstep(soft, soft * 2.0, abs(d - 0.86))));\n    } else if (shape < 4.5) {  // Ship: hull\n        float side = abs(q.x) - 0.34 * clamp((0.92 - q.y) * 1.6, 0.0, 1.0);\n        a = 1.0 - smoothstep(-soft * 0.5, soft * 0.5, max(side, -0.85 - q.y));\n    } else if (shape < 5.5) {  // Event: triangle\n        a = 1.0 - smoothstep(-soft * 0.5, soft * 0.5, max(abs(c.x) * 0.88 + c.y * 0.5 - 0.42, -c.y - 0.62));\n    } else {  // Rocket: square with a ring\n        float s = max(abs(c.x), abs(c.y));\n        a = max(1.0 - smoothstep(0.30 - soft, 0.30 + soft, s), 1.0 - smoothstep(soft, soft * 2.0, abs(s - 0.78)));\n    }\n    if (a < 0.01) discard;\n    color = vec4(ink.rgb, ink.a * min(a, 1.0));\n}\n"
+ },
+ "scales": {
+  "temperature": {
+   "title": "Temperatura",
+   "unit": "°C",
+   "stops": [
+    [
+     -40,
+     [
+      120,
+      70,
+      190
+     ],
+     0.82
+    ],
+    [
+     -20,
+     [
+      70,
+      90,
+      215
+     ],
+     0.82
+    ],
+    [
+     0,
+     [
+      55,
+      160,
+      235
+     ],
+     0.8
+    ],
+    [
+     12,
+     [
+      60,
+      190,
+      170
+     ],
+     0.78
+    ],
+    [
+     22,
+     [
+      215,
+      205,
+      95
+     ],
+     0.8
+    ],
+    [
+     32,
+     [
+      245,
+      125,
+      50
+     ],
+     0.84
+    ],
+    [
+     42,
+     [
+      215,
+      35,
+      50
+     ],
+     0.88
+    ]
+   ]
+  },
+  "rain": {
+   "title": "Chuva",
+   "unit": "mm/h",
+   "stops": [
+    [
+     0.05,
+     [
+      60,
+      140,
+      220
+     ],
+     0.0
+    ],
+    [
+     0.4,
+     [
+      60,
+      150,
+      235
+     ],
+     0.55
+    ],
+    [
+     2,
+     [
+      70,
+      215,
+      200
+     ],
+     0.72
+    ],
+    [
+     6,
+     [
+      250,
+      220,
+      90
+     ],
+     0.82
+    ],
+    [
+     15,
+     [
+      240,
+      80,
+      90
+     ],
+     0.92
+    ]
+   ]
+  },
+  "clouds": {
+   "title": "Nuvens",
+   "unit": "%",
+   "stops": [
+    [
+     20,
+     [
+      170,
+      200,
+      220
+     ],
+     0.0
+    ],
+    [
+     60,
+     [
+      185,
+      210,
+      228
+     ],
+     0.34
+    ],
+    [
+     100,
+     [
+      225,
+      236,
+      245
+     ],
+     0.72
+    ]
+   ]
+  },
+  "wind": {
+   "title": "Vento",
+   "unit": "km/h",
+   "stops": [
+    [
+     5,
+     [
+      40,
+      90,
+      140
+     ],
+     0.0
+    ],
+    [
+     20,
+     [
+      50,
+      140,
+      170
+     ],
+     0.42
+    ],
+    [
+     45,
+     [
+      120,
+      205,
+      140
+     ],
+     0.6
+    ],
+    [
+     75,
+     [
+      245,
+      200,
+      90
+     ],
+     0.75
+    ],
+    [
+     110,
+     [
+      235,
+      80,
+      90
+     ],
+     0.88
+    ]
+   ]
+  },
+  "aurora": {
+   "title": "Aurora",
+   "unit": "% de chance",
+   "stops": [
+    [
+     4,
+     [
+      60,
+      220,
+      140
+     ],
+     0.0
+    ],
+    [
+     20,
+     [
+      70,
+      235,
+      150
+     ],
+     0.55
+    ],
+    [
+     50,
+     [
+      210,
+      240,
+      110
+     ],
+     0.8
+    ],
+    [
+     90,
+     [
+      250,
+      90,
+      110
+     ],
+     0.92
+    ]
+   ]
+  }
+ },
+ "looks": {
+  "planes": {
+   "shape": 1,
+   "pixels": [
+    8,
+    15
+   ],
+   "colors": [
+    [
+     1.0,
+     0.86,
+     0.42
+    ],
+    [
+     0.6,
+     0.95,
+     0.55
+    ],
+    [
+     1.0,
+     0.3,
+     0.3
+    ]
+   ]
+  },
+  "ships": {
+   "shape": 4,
+   "pixels": [
+    9,
+    14
+   ],
+   "colors": [
+    [
+     0.75,
+     0.84,
+     0.92
+    ],
+    [
+     0.95,
+     0.65,
+     0.95
+    ],
+    [
+     0.45,
+     0.9,
+     0.65
+    ],
+    [
+     1.0,
+     0.6,
+     0.4
+    ],
+    [
+     0.55,
+     0.75,
+     1.0
+    ]
+   ]
+  },
+  "satellites": {
+   "shape": 3,
+   "pixels": [
+    9,
+    17
+   ],
+   "colors": [
+    [
+     0.8,
+     0.72,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0
+    ]
+   ]
+  },
+  "quakes": {
+   "shape": 2,
+   "pixels": [
+    16,
+    58
+   ],
+   "colors": [
+    [
+     1.0,
+     0.8,
+     0.35
+    ],
+    [
+     1.0,
+     0.52,
+     0.25
+    ],
+    [
+     1.0,
+     0.25,
+     0.28
+    ]
+   ]
+  },
+  "events": {
+   "shape": 5,
+   "pixels": [
+    9,
+    17
+   ],
+   "colors": [
+    [
+     1.0,
+     0.5,
+     0.22
+    ],
+    [
+     1.0,
+     0.33,
+     0.45
+    ],
+    [
+     0.7,
+     0.6,
+     1.0
+    ],
+    [
+     0.75,
+     0.95,
+     1.0
+    ]
+   ]
+  },
+  "launches": {
+   "shape": 6,
+   "pixels": [
+    15,
+    15
+   ],
+   "colors": [
+    [
+     0.98,
+     0.98,
+     1.0
+    ]
+   ]
+  }
+ },
+ "events": {
+  "wildfires": [
+   0,
+   "Incêndio"
+  ],
+  "volcanoes": [
+   1,
+   "Vulcão"
+  ],
+  "severeStorms": [
+   2,
+   "Tempestade"
+  ],
+  "seaLakeIce": [
+   3,
+   "Iceberg"
+  ],
+  "floods": [
+   2,
+   "Enchente"
+  ],
+  "landslides": [
+   1,
+   "Deslizamento"
+  ],
+  "dustHaze": [
+   1,
+   "Poeira"
+  ],
+  "snow": [
+   3,
+   "Neve"
+  ],
+  "drought": [
+   0,
+   "Seca"
+  ],
+  "tempExtremes": [
+   0,
+   "Temperatura extrema"
+  ],
+  "waterColor": [
+   3,
+   "Cor da água"
+  ],
+  "manmade": [
+   1,
+   "Causado por pessoas"
+  ],
+  "earthquakes": [
+   1,
+   "Terremoto"
+  ]
+ },
+ "ships": {
+  "3": "Pesca, reboque ou serviço",
+  "4": "Alta velocidade",
+  "5": "Apoio",
+  "6": "Passageiros",
+  "7": "Carga",
+  "8": "Tanque"
+ }
+}

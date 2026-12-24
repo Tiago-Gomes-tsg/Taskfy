@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+
+from taskfy.ui.motion import Button
 
 
 class ConfirmDialog(QWidget):
@@ -20,32 +22,30 @@ class ConfirmDialog(QWidget):
     ):
         super().__init__(parent)
         self.setObjectName("InlineModal")
-        self.setMinimumWidth(420)
+        self.setFixedWidth(440)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 18)
+        root.setContentsMargins(22, 18, 22, 20)
         root.setSpacing(12)
-
-        title_label = QLabel(title)
-        title_label.setObjectName("DialogTitle")
-        title_label.setWordWrap(True)
-        root.addWidget(title_label)
-
-        message_label = QLabel(message)
-        message_label.setObjectName("Muted")
-        message_label.setWordWrap(True)
-        root.addWidget(message_label)
+        for text, name in ((title, "DialogTitle"), (message, "Muted")):
+            line = QLabel(text)
+            line.setObjectName(name)
+            line.setTextFormat(Qt.TextFormat.PlainText)
+            line.setWordWrap(True)
+            root.addWidget(line)
 
         actions = QHBoxLayout()
         actions.addStretch(1)
-        cancel = QPushButton(cancel_text)
+        cancel = Button(cancel_text)
         cancel.clicked.connect(self.cancelled.emit)
-        confirm = QPushButton(confirm_text)
+        self.accept_button = accept = Button(confirm_text)
         if destructive:
-            confirm.setProperty("buttonRole", "danger")
+            accept.setProperty("buttonRole", "danger")
         else:
-            confirm.setObjectName("PrimaryButton")
-        confirm.clicked.connect(self.confirmed.emit)
+            accept.setObjectName("PrimaryButton")
+        accept.clicked.connect(self.confirmed.emit)
         actions.addWidget(cancel)
-        actions.addWidget(confirm)
+        actions.addWidget(accept)
         root.addLayout(actions)
+        # The safe choice has the focus, so a stray Space or Enter deletes nothing.
+        self.initial_focus = cancel

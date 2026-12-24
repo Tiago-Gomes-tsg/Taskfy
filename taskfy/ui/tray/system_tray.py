@@ -37,11 +37,11 @@ class SystemTray(QSystemTrayIcon):
 
     def _build_menu(self) -> None:
         self._add_action("Abrir Taskfy", self.open_window)
-        self._add_action("Criar tarefa rapida", self.create_task)
+        self._add_action("Criar tarefa", self.create_task)
         self.menu.addSeparator()
-        self._add_action("Iniciar/pausar foco", self.toggle_focus)
-        self._add_action("Tocar/pausar musica", self.toggle_music)
-        self._add_action("Proxima musica", self.next_music)
+        self._add_action("Iniciar ou pausar foco", self.toggle_focus)
+        self._add_action("Tocar ou pausar música", self.toggle_music)
+        self._add_action("Próxima música", self.next_music)
         self.menu.addSeparator()
         self._add_action("Fazer backup", self.create_backup)
         self.menu.addSeparator()
@@ -49,7 +49,7 @@ class SystemTray(QSystemTrayIcon):
 
     def _add_action(self, text: str, callback: Callable[[], None]) -> QAction:
         action = QAction(text, self.menu)
-        action.triggered.connect(callback)
+        action.triggered.connect(lambda _checked=False: callback())
         self.menu.addAction(action)
         return action
 
@@ -60,7 +60,7 @@ class SystemTray(QSystemTrayIcon):
         if self.available() and self.isVisible():
             self.showMessage(
                 "Taskfy em segundo plano",
-                "Notificacoes, foco e musica continuam ativos enquanto o app fica na bandeja.",
+                "Avisos, foco e música continuam ativos. Use o ícone na bandeja para abrir ou sair.",
                 QSystemTrayIcon.MessageIcon.Information,
                 3500,
             )

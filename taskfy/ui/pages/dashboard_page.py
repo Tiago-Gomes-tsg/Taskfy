@@ -1,108 +1,131 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
-from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
+from datetime import timedelta
 
-from taskfy.ui.components.chart_widgets import BarChartWidget
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+
+from taskfy.core.time_utils import MONTHS, WEEKDAYS, format_duration, local_day, local_now, to_local
+from taskfy.ui.components.empty_state import EmptyState
+from taskfy.ui.components.mini_globe import MiniGlobe
+from taskfy.ui.components.quick_add import QuickAdd
 from taskfy.ui.components.stat_card import StatCard
-from taskfy.ui.effects import apply_cartoon_shadow
+from taskfy.ui.components.task_card import TaskList
+from taskfy.ui.components.widgets import PAGE_MARGINS, button, label, row
+
+ROOM_FOR_ALL = 710
 
 
 class DashboardPage(QWidget):
-    def __init__(self, services, parent=None):
+    """What needs attention today."""
+
+    review_requested = Signal()
+    navigate_requested = Signal(str)
+
+    def __init__(self, services, actions, parent=None):
         super().__init__(parent)
         self.services = services
-        self.cards: dict[str, StatCard] = {}
-        self.category_chart = BarChartWidget()
-        self.priority_chart = BarChartWidget()
-        self._build()
-
-    def _build(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(14)
-        title = QLabel("Dashboard")
-        title.setObjectName("PageTitle")
-        root.addWidget(title)
+        root.setContentsMargins(*PAGE_MARGINS)
+        root.setSpacing(12)
+        self.greeting = label("", "PageTitle", wrap=False)
+        self.date = label("", wrap=False)
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        texts.addWidget(self.greeting)
+        texts.addWidget(self.date)
+        root.addLayout(row(texts, 1, button("Nova tarefa", actions.create, "edit")))
+        self.quick_add = QuickAdd(services, actions)
+        root.addWidget(self.quick_add)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setSpacing(14)
+        self.list = TaskList(actions)
+        side = QVBoxLayout()
+        side.setSpacing(10)
+        self.cards = {
+            "done": StatCard("Concluídas hoje"),
+            "focus": StatCard("Foco hoje"),
+            "streak": StatCard("Sequência"),
+            "cards": StatCard("Flashcards para revisar"),
+        }
+        for card in self.cards.values():
+            card.setFixedWidth(224)
+            side.addWidget(card)
+        self.review_button = button("Revisar agora", self.review_requested.emit, "check")
+        side.addWidget(self.review_button)
+        self.globe = MiniGlobe()
+        self.globe.setFixedWidth(224)
+        self.globe.clicked.connect(lambda: self.navigate_requested.emit("world"))
+        side.addWidget(self.globe, 1)
+        side.addStretch(0)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        body.addWidget(self.list.widget, 1)
+        body.addLayout(side)
+        root.addLayout(body, 1)
 
-        grid = QGridLayout()
-        grid.setSpacing(12)
-        for index, key_title in enumerate(
-            [
-                ("total", "Total"),
-                ("pending", "Pendentes"),
-                ("in_progress", "Em andamento"),
-                ("done", "Concluídas"),
-                ("overdue", "Atrasadas"),
-                ("today", "Hoje"),
-                ("focus_today_seconds", "Foco hoje"),
-                ("completion_rate", "Conclusão"),
-                ("level", "Nivel"),
-                ("xp", "XP"),
-                ("streak", "Streak"),
-                ("due_flashcards", "Flashcards"),
-                ("top_category", "Categoria ativa"),
-                ("top_priority", "Prioridade dominante"),
-            ]
-        ):
-            key, label = key_title
-            card = StatCard(label, "0")
-            self.cards[key] = card
-            grid.addWidget(card, index // 5, index % 5)
-        layout.addLayout(grid)
-
-        charts = QGridLayout()
-        charts.setSpacing(12)
-        charts.addWidget(self._chart_panel("Tarefas por categoria", self.category_chart), 0, 0)
-        charts.addWidget(self._chart_panel("Tarefas por prioridade", self.priority_chart), 0, 1)
-        layout.addLayout(charts)
-        layout.addStretch(1)
-        scroll.setWidget(content)
-        root.addWidget(scroll, 1)
-
-    def _chart_panel(self, title: str, chart: QWidget) -> QWidget:
-        panel = QFrame()
-        panel.setObjectName("Card")
-        apply_cartoon_shadow(panel, offset=5)
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(14, 12, 14, 14)
-        label = QLabel(title)
-        label.setStyleSheet("font-weight: 700; font-size: 15px; background: transparent;")
-        layout.addWidget(label)
-        layout.addWidget(chart)
-        return panel
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # In a low window the cards would be cut. The sidebar also shows the days in a row.
+        self.cards["streak"].setVisible(self.height() >= ROOM_FOR_ALL)
 
     def refresh(self) -> None:
+        now = local_now()
+        today = now.date()
+        profile = self.services.profile_service.get_profile()
+        part = "Bom dia" if 5 <= now.hour < 12 else "Boa tarde" if 12 <= now.hour < 18 else "Boa noite"
+        hide_name = profile.privacy_mode or not profile.name.strip()
+        self.greeting.setText(part if hide_name else f"{part}, {profile.name}")
+        weekday = WEEKDAYS[today.weekday()] + ("-feira" if today.weekday() < 5 else "")
+        self.date.setText(f"{weekday.capitalize()}, {today.day} de {MONTHS[today.month - 1]}")
+
+        groups: dict[str, list] = {name: [] for name in ("late", "today", "doing", "week", "later", "none")}
+        for task in self.services.task_service.list_tasks(sort_by="due"):
+            if task.status in {"done", "archived"}:
+                continue
+            due = to_local(task.due_datetime or task.end_datetime)
+            if due and due < now:
+                key = "late"
+            elif due and due.date() == today:
+                key = "today"
+            elif task.status == "in_progress":
+                key = "doing"
+            elif not due:
+                key = "none"
+            else:
+                key = "week" if due.date() <= today + timedelta(days=7) else "later"
+            groups[key].append(task)
+        self.list.set_groups(
+            [
+                ("Atrasadas", "danger", groups["late"]),
+                ("Hoje", "", groups["today"]),
+                ("Em andamento", "", groups["doing"]),
+                ("Próximos 7 dias", "", groups["week"]),
+                ("Sem prazo", "", groups["none"]),
+                ("Mais adiante", "", groups["later"]),
+            ],
+            lambda: EmptyState("Nada pendente", "Escreva uma tarefa no campo acima para começar."),
+        )
+        self._refresh_cards(today)
+
+    def _refresh_cards(self, today) -> None:
         data = self.services.analytics_service.dashboard()
-        gamification = self.services.gamification_service.snapshot()
-        streaks = gamification.get("streaks", {})
-        current_streak = max(streaks.values()) if streaks else 0
-        values = {
-            "total": (str(data["total"]), "tarefas registradas"),
-            "pending": (str(data["pending"]), "a fazer"),
-            "in_progress": (str(data["in_progress"]), "em execução"),
-            "done": (str(data["done"]), "finalizadas"),
-            "overdue": (str(data["overdue"]), "fora do prazo"),
-            "today": (str(data["today"]), "com prazo hoje"),
-            "focus_today_seconds": (f"{round(data['focus_today_seconds'] / 3600, 1)} h", "registradas hoje"),
-            "completion_rate": (f"{data['completion_rate']}%", "taxa de conclusão"),
-            "level": (str(gamification["level"]), f"{gamification['xp_into_level']}/100 XP"),
-            "xp": (str(gamification["xp"]), "pontos locais"),
-            "streak": (f"{current_streak}d", "melhor sequência ativa"),
-            "due_flashcards": (str(gamification["due_cards"]), "para revisar"),
-            "top_category": (self._short(data["top_category"]), "mais usada"),
-            "top_priority": (self._short(data["top_priority"]), "mais comum"),
-        }
-        for key, (value, subtitle) in values.items():
-            self.cards[key].set_values(value, subtitle)
-        self.category_chart.set_data(data["by_category"])
-        self.priority_chart.set_data(data["by_priority"])
-
-    def _short(self, value: str, limit: int = 18) -> str:
-        return value if len(value) <= limit else f"{value[: limit - 1]}…"
-
+        progress = self.services.gamification_service.snapshot(data)
+        done, left = data["done_today"], data["today"]
+        self.cards["done"].set_values(str(done), f"{left} ainda com prazo para hoje" if left else "")
+        sessions = [
+            item
+            for item in self.services.focus_service.list_recent(100)
+            if local_day(item.started_at) == today and item.state in {"stopped", "completed"}
+        ]
+        count = len(sessions)
+        self.cards["focus"].set_values(
+            format_duration(data["focus_today_seconds"]),
+            f"{count} sessão" if count == 1 else f"{count} sessões",
+        )
+        streak = max(progress["streaks"].values(), default=0)
+        self.cards["streak"].set_values(f"{streak} dia" if streak == 1 else f"{streak} dias", "em atividade")
+        due = progress["due_cards"]
+        self.cards["cards"].set_values(str(due))
+        self.cards["cards"].setVisible(progress["card_count"] > 0)
+        self.review_button.setVisible(due > 0)
+        self.globe.spinning = self.globe.animated and self.services.settings_service.get_bool("world.spin", True)

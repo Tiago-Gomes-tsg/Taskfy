@@ -1,22 +1,30 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QThreadPool, Signal
-from PySide6.QtWidgets import (
-    QCheckBox,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QWidget
 
 from taskfy.core.errors import TaskfyError
 from taskfy.core.file_validation import MAX_PROFILE_NAME_LENGTH
-from taskfy.ui.components.inline_notice import InlineNotice
-from taskfy.ui.icons.icon_loader import icon
+from taskfy.ui.components.widgets import (
+    button,
+    card,
+    label,
+    page_layout,
+    row,
+    run_busy,
+    scroll_column,
+    toast,
+)
+from taskfy.ui.image_utils import circular_pixmap
 from taskfy.ui.utils.file_picker import pick_google_oauth_client, pick_profile_photo
-from taskfy.ui.utils.worker import Worker
+
+GOOGLE_STEPS = (
+    "1. Abra o Google Cloud Console, em APIs e serviços, e crie ou escolha um projeto.\n"
+    "2. Ative a Google Calendar API. Ative também a Drive API e a Gmail API se for usá-las.\n"
+    "3. Em Credenciais, crie um ID do cliente OAuth do tipo Aplicativo para computador e baixe o JSON.\n"
+    "4. Clique em Importar credencial e escolha esse arquivo.\n"
+    "5. Clique em Conectar Google e autorize no navegador."
+)
 
 
 class AccountPage(QWidget):
@@ -25,163 +33,110 @@ class AccountPage(QWidget):
     def __init__(self, services, parent=None):
         super().__init__(parent)
         self.services = services
-        self.thread_pool = QThreadPool.globalInstance()
-        self.loading = None
-        self._build()
+        root = page_layout(self, "Conta")
+        scroll, content = scroll_column()
+        content.setSpacing(12)
+        root.addWidget(scroll, 1)
 
-    def _build(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(14)
-
-        title = QLabel("Conta")
-        title.setObjectName("PageTitle")
-        root.addWidget(title)
-
-        self.status = QLabel()
-        self.status.setObjectName("Muted")
-        self.status.setWordWrap(True)
-        root.addWidget(self.status)
-        self.google_config = QLabel()
-        self.google_config.setObjectName("Muted")
-        self.google_config.setWordWrap(True)
-        root.addWidget(self.google_config)
-        self.notice = InlineNotice()
-        root.addWidget(self.notice)
-
+        self.photo = QLabel()
+        self.photo.setObjectName("Avatar")
+        self.photo.setFixedSize(84, 84)
+        self.photo.setStyleSheet("border-radius: 42px; font-size: 32px;")
+        self.photo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.name_input = QLineEdit()
-        self.name_input.setPlaceholderText("Nome do perfil local")
+        self.name_input.setPlaceholderText("Seu nome")
         self.name_input.setMaxLength(MAX_PROFILE_NAME_LENGTH)
-        self.privacy_mode = QCheckBox("Ocultar nome, foto e email na interface")
-        self.privacy_mode.setToolTip("Mostra um perfil privado na sidebar e evita expor dados pessoais na tela.")
-        root.addWidget(self.name_input)
-        root.addWidget(self.privacy_mode)
-        privacy_hint = QLabel(
-            "Modo privacidade nao apaga dados: ele so mascara identificacao pessoal na interface."
+        self.name_input.returnPressed.connect(self.save_profile)
+        name = row(self.name_input, button("Salvar nome", self.save_profile, "check", primary=True))
+        name.setStretch(0, 1)
+        self.remove_photo_button = button("Remover foto", self.remove_photo, "delete", danger=True)
+        profile, profile_layout = card()
+        body = QHBoxLayout()
+        body.setSpacing(18)
+        body.addWidget(self.photo)
+        fields, fields_layout = card(
+            "",
+            label("O Taskfy não tem cadastro nem senha. Sua conta é o grupo de aparelhos da página Aparelhos."),
+            name,
+            row(button("Escolher foto", self.choose_photo, "image"), self.remove_photo_button, 1),
+            name="Plain",
         )
-        privacy_hint.setObjectName("Muted")
-        privacy_hint.setWordWrap(True)
-        root.addWidget(privacy_hint)
+        fields_layout.setContentsMargins(0, 0, 0, 0)
+        body.addWidget(fields, 1)
+        profile_layout.addLayout(body)
+        content.addWidget(profile)
 
-        self.photo_status = QLabel()
-        self.photo_status.setObjectName("Muted")
-        self.photo_status.setWordWrap(True)
-        photo_row = QHBoxLayout()
-        choose_photo = QPushButton("Escolher foto")
-        choose_photo.setProperty("buttonRole", "edit")
-        choose_photo.setIcon(icon("image"))
-        choose_photo.clicked.connect(self.choose_photo)
-        self.remove_photo_button = QPushButton("Remover foto")
-        self.remove_photo_button.setProperty("buttonRole", "danger")
-        self.remove_photo_button.setIcon(icon("delete"))
-        self.remove_photo_button.clicked.connect(self.remove_photo)
-        photo_row.addWidget(self.photo_status, 1)
-        photo_row.addWidget(choose_photo)
-        photo_row.addWidget(self.remove_photo_button)
-        root.addLayout(photo_row)
-
-        row = QHBoxLayout()
-        self.save_button = QPushButton("Salvar perfil")
-        self.save_button.setObjectName("PrimaryButton")
-        self.save_button.setIcon(icon("check"))
-        self.save_button.clicked.connect(self.save_profile)
-        self.google_button = QPushButton("Conectar Google")
-        self.google_button.setIcon(icon("google"))
-        self.google_button.clicked.connect(self.toggle_google)
-        self.import_google_button = QPushButton("Importar OAuth JSON")
-        self.import_google_button.setProperty("buttonRole", "toolbar")
-        self.import_google_button.setIcon(icon("upload"))
-        self.import_google_button.clicked.connect(self.import_google_client)
-        row.addWidget(self.save_button)
-        row.addWidget(self.import_google_button)
-        row.addWidget(self.google_button)
-        row.addStretch(1)
-        root.addLayout(row)
-        root.addStretch(1)
+        self.google_status = label("", "")
+        self.google_config = label()
+        self.google_button = button("Conectar Google", self.toggle_google, "google")
+        google, _layout = card(
+            "Google (opcional)",
+            self.google_status,
+            self.google_config,
+            row(button("Importar credencial", self.import_google_client, "upload"), self.google_button, 1),
+            label(GOOGLE_STEPS),
+        )
+        content.addWidget(google)
+        content.addStretch(1)
 
     def refresh(self) -> None:
         profile = self.services.profile_service.get_profile()
         self.name_input.setText(profile.name)
-        self.privacy_mode.setChecked(profile.privacy_mode)
-        self.photo_status.setText("Foto local configurada." if profile.photo_path else "Sem foto de perfil local.")
-        self.remove_photo_button.setEnabled(bool(profile.photo_path))
-        if self.services.google_auth.is_connected():
-            self.status.setText(f"Google conectado: {self.services.google_auth.connected_email() or ''}")
-            self.google_button.setText("Desconectar Google")
+        photo = circular_pixmap(profile.photo_path, 80)
+        if photo.isNull():
+            self.photo.setText(profile.name[:1].upper() or "T")
         else:
-            self.status.setText(
-                "Crie um perfil local para usar o Taskfy. Google é opcional para Calendar, Drive e Gmail."
-            )
-            self.google_button.setText("Conectar Google")
-        self.google_config.setText(f"OAuth local: {self.services.google_auth.client_secret_label()}")
-        self.google_button.setEnabled(
-            self.services.google_auth.is_connected() or self.services.google_auth.has_client_secret()
-        )
-
-    def save_profile(self) -> None:
-        try:
-            self.services.profile_service.update_profile(
-                name=self.name_input.text(),
-                privacy_mode=self.privacy_mode.isChecked(),
-            )
-            self.notice.show_message("Perfil salvo.")
-            self.refresh()
-            self.data_changed.emit()
-        except TaskfyError as exc:
-            self.notice.show_message(str(exc))
-
-    def choose_photo(self) -> None:
-        path = pick_profile_photo(self)
-        if not path:
-            return
-        try:
-            self.services.profile_service.update_profile(photo_source=path)
-            self.notice.show_message("Foto de perfil salva.")
-            self.refresh()
-            self.data_changed.emit()
-        except TaskfyError as exc:
-            self.notice.show_message(str(exc))
-
-    def remove_photo(self) -> None:
-        try:
-            self.services.profile_service.remove_profile_photo()
-            self.notice.show_message("Foto de perfil removida.")
-            self.refresh()
-            self.data_changed.emit()
-        except TaskfyError as exc:
-            self.notice.show_message(str(exc))
-
-    def toggle_google(self) -> None:
-        self.google_button.setEnabled(False)
-        connected = self.services.google_auth.is_connected()
-        message = "Desconectando Google..." if connected else "Conectando Google..."
-        self.loading = self.window().show_loading(message)
-        callback = self.services.google_auth.disconnect if connected else self.services.google_auth.connect
-        worker = Worker(callback)
-        worker.signals.finished.connect(lambda _result: self._google_done(""))
-        worker.signals.failed.connect(self._google_done)
-        self.thread_pool.start(worker)
-
-    def import_google_client(self) -> None:
-        path = pick_google_oauth_client(self)
-        if not path:
-            return
-        try:
-            target = self.services.google_auth.configure_client_secret(path)
-            self.notice.show_message(f"OAuth JSON importado localmente: {target}")
-            self.refresh()
-            self.data_changed.emit()
-        except TaskfyError as exc:
-            self.notice.show_message(str(exc))
-
-    def _google_done(self, message: str) -> None:
-        if self.loading:
-            self.loading.close()
-            self.loading = None
-        self.google_button.setEnabled(True)
-        if message:
-            self.notice.show_message(message.splitlines()[-1])
+            self.photo.setPixmap(photo)
+        self.remove_photo_button.setVisible(bool(profile.photo_path))
+        auth = self.services.google_auth
+        connected = auth.is_connected()
+        if connected:
+            email = "" if profile.privacy_mode else auth.connected_email() or ""
+            self.google_status.setText(f"Conectado {email}".strip())
         else:
-            self.notice.show_message("Estado do Google atualizado.")
+            self.google_status.setText("Desconectado. Conecte para usar o Calendar, o Drive e o Gmail.")
+        self.google_config.setText(f"Credencial: {auth.client_secret_label()}")
+        self.google_button.setText("Desconectar Google" if connected else "Conectar Google")
+        self.google_button.setEnabled(connected or auth.has_client_secret())
+
+    def _changed(self, message: str) -> None:
+        toast(self, message)
         self.refresh()
         self.data_changed.emit()
+
+    def save_profile(self) -> None:
+        self._try(
+            lambda: self.services.profile_service.update_profile(name=self.name_input.text()), "Nome salvo."
+        )
+
+    def choose_photo(self) -> None:
+        if path := pick_profile_photo(self):
+            self._try(lambda: self.services.profile_service.update_profile(photo_source=path), "Foto salva.")
+
+    def remove_photo(self) -> None:
+        self._try(self.services.profile_service.remove_profile_photo, "Foto removida.")
+
+    def import_google_client(self) -> None:
+        if path := pick_google_oauth_client(self):
+            self._try(
+                lambda: self.services.google_auth.configure_client_secret(path), "Credencial importada."
+            )
+
+    def _try(self, action, message: str) -> None:
+        try:
+            action()
+        except TaskfyError as exc:
+            toast(self, str(exc))
+        else:
+            self._changed(message)
+
+    def toggle_google(self) -> None:
+        auth = self.services.google_auth
+        connected = auth.is_connected()
+        run_busy(
+            self,
+            "Desconectando do Google..." if connected else "Conclua a autorização no navegador...",
+            auth.disconnect if connected else auth.connect,
+            lambda _result: self._changed("Google desconectado." if connected else "Google conectado."),
+            "Falha ao conectar ao Google.",
+        )

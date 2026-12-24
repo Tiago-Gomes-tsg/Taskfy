@@ -63,7 +63,7 @@ class ProfileService:
                 shutil.copyfileobj(source_file, target_file)
         except OSError as exc:
             raise ValidationError(
-                "Nao foi possivel salvar a foto de perfil. Feche o arquivo em outros programas e tente novamente."
+                "Não foi possível salvar a foto de perfil. Feche o arquivo em outros programas e tente novamente."
             ) from exc
         return target
 

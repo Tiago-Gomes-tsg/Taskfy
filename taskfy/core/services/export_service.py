@@ -35,7 +35,7 @@ class ExportService:
         pending = sum(1 for row in rows if row["status"] not in {"done", "archived"})
         done = sum(1 for row in rows if row["status"] == "done")
         lines = [
-            "Taskfy - relatorio simples",
+            "Taskfy - relatório simples",
             f"Gerado em: {utc_now_iso()}",
             f"Total de tarefas: {len(rows)}",
             f"Pendentes: {pending}",

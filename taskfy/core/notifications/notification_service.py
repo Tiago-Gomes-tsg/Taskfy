@@ -6,7 +6,7 @@ from taskfy.core.models.entities import Notification
 from taskfy.core.repositories.notification_repository import NotificationRepository
 from taskfy.core.repositories.settings_repository import SettingsRepository
 from taskfy.core.repositories.task_repository import TaskRepository
-from taskfy.core.time_utils import parse_iso, utc_now, utc_now_iso
+from taskfy.core.time_utils import format_absolute, parse_iso, utc_now, utc_now_iso
 
 
 class NotificationService:
@@ -29,20 +29,20 @@ class NotificationService:
     def scan_deadlines(self) -> list[Notification]:
         now = utc_now()
         lead_minutes = int(self.settings.get("notifications.lead_minutes", "15") or 15)
-        due_before = (now + timedelta(minutes=lead_minutes)).isoformat(timespec="seconds")
+        due_before = now + timedelta(minutes=lead_minutes)
         created: list[Notification] = []
         for task in self.tasks.list_tasks(include_deleted=False):
-            due = parse_iso(task.due_datetime or task.end_datetime)
-            if not due:
+            if task.status in {"done", "archived"}:
                 continue
-            if due < now and task.status not in {"done", "archived"}:
-                notification = self._create_once("overdue", "Tarefa atrasada", task.title, task.id)
-                if notification:
-                    created.append(notification)
-            elif (task.due_datetime or task.end_datetime) <= due_before:
-                notification = self._create_once("deadline", "Prazo proximo", task.title, task.id)
-                if notification:
-                    created.append(notification)
+            value = task.due_datetime or task.end_datetime
+            due = parse_iso(value)
+            if not due or due > due_before:
+                continue
+            kind, title = ("overdue", "Tarefa atrasada") if due < now else ("deadline", "Prazo próximo")
+            # The date is part of the text, so a rescheduled task notifies again.
+            body = f"{task.title} ({format_absolute(value)})"
+            if notification := self._create_once(kind, title, body, task.id):
+                created.append(notification)
         return created
 
     def _create_once(
@@ -53,7 +53,7 @@ class NotificationService:
         return self.create(kind, title, body, task_id)
 
     def backup_completed(self, path: str) -> Notification:
-        return self.create("backup", "Backup concluido", path)
+        return self.create("backup", "Backup concluído", path)
 
     def google_sync_completed(self) -> Notification:
-        return self.create("google", "Sincronizacao Google concluida", utc_now_iso())
+        return self.create("google", "Sincronização Google concluída", utc_now_iso())

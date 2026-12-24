@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from taskfy.core.errors import NotFoundError
+from taskfy.core.errors import NotFoundError, unique_name
 from taskfy.core.file_validation import (
     MAX_PRIORITY_DESCRIPTION_LENGTH,
     MAX_PRIORITY_NAME_LENGTH,
@@ -39,13 +39,14 @@ class PriorityService:
             MAX_PRIORITY_DESCRIPTION_LENGTH,
             "Descrição da prioridade",
         )
-        priority = self.priorities.create(
-            name,
-            normalize_hex_color(color, "#FF79A8"),
-            int(weight),
-            description,
-            icon_name,
-        )
+        with unique_name("uma prioridade"):
+            priority = self.priorities.create(
+                name,
+                normalize_hex_color(color, "#FF79A8"),
+                int(weight),
+                description,
+                icon_name,
+            )
         self.activity.record("created", "priority", priority.id, priority.name)
         return priority
 
@@ -58,23 +59,24 @@ class PriorityService:
         description: str | None,
         icon_name: str | None = "priority",
     ) -> Priority:
-        priority = self.priorities.update(
-            priority_id,
-            clean_limited_text(
-                name,
-                MAX_PRIORITY_NAME_LENGTH,
-                "um nome para a prioridade",
-                required=True,
-            ),
-            normalize_hex_color(color, "#FF79A8"),
-            int(weight),
-            clean_limited_text(
-                description or "",
-                MAX_PRIORITY_DESCRIPTION_LENGTH,
-                "Descrição da prioridade",
-            ),
-            icon_name,
-        )
+        with unique_name("uma prioridade"):
+            priority = self.priorities.update(
+                priority_id,
+                clean_limited_text(
+                    name,
+                    MAX_PRIORITY_NAME_LENGTH,
+                    "um nome para a prioridade",
+                    required=True,
+                ),
+                normalize_hex_color(color, "#FF79A8"),
+                int(weight),
+                clean_limited_text(
+                    description or "",
+                    MAX_PRIORITY_DESCRIPTION_LENGTH,
+                    "Descrição da prioridade",
+                ),
+                icon_name,
+            )
         if not priority:
             raise NotFoundError("Prioridade não encontrada.")
         self.activity.record("updated", "priority", priority.id, priority.name)

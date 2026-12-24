@@ -131,7 +131,7 @@ def test_gamification_uses_real_local_data(tmp_path):
 
     assert data["xp"] > 0
     assert data["level"] >= 1
-    assert any(item["title"] == "Primeira tarefa concluida" and item["unlocked"] for item in data["achievements"])
+    assert any(item["title"] == "Primeira tarefa concluída" and item["unlocked"] for item in data["achievements"])
     assert any(item["title"] == "Primeiro flashcard criado" and item["unlocked"] for item in data["achievements"])
 
 

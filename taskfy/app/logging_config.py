@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from logging.handlers import RotatingFileHandler
 
 from taskfy.app.config import AppConfig
@@ -26,6 +27,13 @@ class SecretMaskingFilter(logging.Filter):
         return True
 
 
+def log_unhandled(exc_type, exc, traceback) -> None:
+    """Errors inside Qt slots only reach this hook; the packaged app has no console to show them."""
+    if not issubclass(exc_type, KeyboardInterrupt):
+        logging.getLogger("taskfy").error("Erro inesperado", exc_info=(exc_type, exc, traceback))
+    sys.__excepthook__(exc_type, exc, traceback)
+
+
 def configure_logging(config: AppConfig) -> None:
     config.logs_dir.mkdir(parents=True, exist_ok=True)
     level = getattr(logging, config.log_level.upper(), logging.INFO)
@@ -37,9 +45,11 @@ def configure_logging(config: AppConfig) -> None:
     file_handler.setFormatter(formatter)
     file_handler.addFilter(SecretMaskingFilter())
 
-    console_handler = logging.StreamHandler()
-    console_handler.setFormatter(formatter)
-    console_handler.addFilter(SecretMaskingFilter())
+    handlers: list[logging.Handler] = [file_handler]
+    if sys.stderr:  # None in the windowed executable
+        console_handler = logging.StreamHandler()
+        console_handler.setFormatter(formatter)
+        console_handler.addFilter(SecretMaskingFilter())
+        handlers.append(console_handler)
 
-    logging.basicConfig(level=level, handlers=[file_handler, console_handler], force=True)
-    logging.getLogger("matplotlib").setLevel(logging.WARNING)
+    logging.basicConfig(level=level, handlers=handlers, force=True)

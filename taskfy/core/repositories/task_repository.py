@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from taskfy.core.enums import SyncStatus, TaskStatus
 from taskfy.core.models.entities import Task
 from taskfy.core.repositories.base import BaseRepository
+from taskfy.core.text import fold
 from taskfy.core.time_utils import utc_now_iso
 
 TASK_SELECT = """
@@ -50,8 +51,8 @@ class TaskRepository(BaseRepository):
             clauses.append("t.deleted_at IS NULL")
 
         if search:
-            clauses.append("(LOWER(t.title) LIKE ? OR LOWER(t.description) LIKE ? OR LOWER(t.notes) LIKE ?)")
-            term = f"%{search.lower()}%"
+            clauses.append("(fold(t.title) LIKE ? OR fold(t.description) LIKE ? OR fold(t.notes) LIKE ?)")
+            term = f"%{fold(search)}%"
             params.extend([term, term, term])
         if status:
             clauses.append("t.status = ?")
@@ -73,24 +74,24 @@ class TaskRepository(BaseRepository):
                 "ELSE 4 END ASC, "
                 "COALESCE(p.weight, -1) DESC, "
                 "COALESCE(t.due_datetime, t.end_datetime) IS NULL ASC, "
-                "COALESCE(t.due_datetime, t.end_datetime) ASC, "
+                "datetime(COALESCE(t.due_datetime, t.end_datetime)) ASC, "
                 "t.created_at ASC"
             ),
             "priority": (
                 "COALESCE(p.weight, -1) DESC, "
                 "COALESCE(t.due_datetime, t.end_datetime) IS NULL ASC, "
-                "COALESCE(t.due_datetime, t.end_datetime) ASC, "
+                "datetime(COALESCE(t.due_datetime, t.end_datetime)) ASC, "
                 "t.created_at ASC"
             ),
             "due": (
                 "COALESCE(t.due_datetime, t.end_datetime) IS NULL ASC, "
-                "COALESCE(t.due_datetime, t.end_datetime) ASC, "
+                "datetime(COALESCE(t.due_datetime, t.end_datetime)) ASC, "
                 "COALESCE(p.weight, -1) DESC"
             ),
             "created": "t.created_at DESC",
             "created_oldest": "t.created_at ASC",
             "updated": "t.updated_at DESC",
-            "title": "LOWER(t.title) ASC",
+            "title": "fold(t.title) ASC",
         }.get(sort_by, "COALESCE(p.weight, -1) DESC, t.updated_at DESC")
 
         sql = TASK_SELECT
@@ -197,13 +198,21 @@ class TaskRepository(BaseRepository):
             data["completed_at"] = now
         if status == TaskStatus.ARCHIVED.value:
             data["archived_at"] = now
+            # Archiving a finished task must not erase it from the history.
+            data.pop("completed_at")
         return self.update(task_id, data)
 
     def soft_delete(self, task_id: int) -> Task | None:
         return self.update(task_id, {"deleted_at": utc_now_iso()})
 
     def restore(self, task_id: int) -> Task | None:
-        return self.update(task_id, {"deleted_at": None, "status": TaskStatus.TODO.value})
+        task = self.get(task_id)
+        if not task:
+            return None
+        changes: dict[str, object] = {"deleted_at": None}
+        if task.status == TaskStatus.ARCHIVED.value:
+            changes |= {"status": TaskStatus.TODO.value, "archived_at": None, "completed_at": None}
+        return self.update(task_id, changes)
 
     def permanent_delete(self, task_id: int) -> None:
         with self.scope() as connection:
@@ -233,6 +242,22 @@ class TaskRepository(BaseRepository):
             ).fetchall()
         return {row["status"]: row["count"] for row in rows}
 
+    def upcoming(self, limit: int) -> list[Task]:
+        """Open tasks, those with the nearest date first."""
+        with self.scope() as connection:
+            rows = connection.execute(
+                TASK_SELECT
+                + """
+                WHERE t.deleted_at IS NULL AND t.status NOT IN ('done', 'archived')
+                ORDER BY COALESCE(t.due_datetime, t.end_datetime) IS NULL ASC,
+                    datetime(COALESCE(t.due_datetime, t.end_datetime)) ASC,
+                    COALESCE(p.weight, -1) DESC, t.id ASC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [Task.from_row(row) for row in rows]
+
     def overdue_tasks(self, now_iso: str) -> list[Task]:
         with self.scope() as connection:
             rows = connection.execute(
@@ -241,8 +266,8 @@ class TaskRepository(BaseRepository):
                 WHERE t.deleted_at IS NULL
                   AND t.status NOT IN ('done', 'archived')
                   AND COALESCE(t.due_datetime, t.end_datetime) IS NOT NULL
-                  AND COALESCE(t.due_datetime, t.end_datetime) < ?
-                ORDER BY COALESCE(t.due_datetime, t.end_datetime) ASC
+                  AND datetime(COALESCE(t.due_datetime, t.end_datetime)) < datetime(?)
+                ORDER BY datetime(COALESCE(t.due_datetime, t.end_datetime)) ASC
                 """,
                 (now_iso,),
             ).fetchall()

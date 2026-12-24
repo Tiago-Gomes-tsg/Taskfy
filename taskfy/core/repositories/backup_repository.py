@@ -36,6 +36,23 @@ class BackupRepository(BaseRepository):
             ).fetchone()
         return BackupRecord.from_row(row) if row else None
 
+    def add_missing(self, records: list[BackupRecord]) -> None:
+        """Put back history rows that a restored database does not know about."""
+        with self.scope() as connection:
+            known = {row["file_path"] for row in connection.execute("SELECT file_path FROM backup_history")}
+            connection.executemany(
+                """
+                INSERT INTO backup_history
+                    (file_path, location, size_bytes, checksum, status, created_at, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (r.file_path, r.location, r.size_bytes, r.checksum, r.status, r.created_at, r.notes)
+                    for r in records
+                    if r.file_path not in known
+                ],
+            )
+
     def list_recent(self, limit: int = 50) -> list[BackupRecord]:
         with self.scope() as connection:
             rows = connection.execute(

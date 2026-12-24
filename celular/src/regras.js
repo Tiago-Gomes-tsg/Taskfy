@@ -1,0 +1,155 @@
+// O que acontece com tarefas e cartões. Segue task_service.py, flashcard_service.py e study.py.
+import * as dados from './dados.js'
+import { newest } from './ordem.js'
+import { fold } from './adicionar.js'
+import { addDays, dayKey, endOfDay, localIso, nextOccurrence, parse } from './tempo.js'
+
+export const visible = (task) => !task.deleted_at && task.status !== 'archived'
+export const dueOf = (task) => parse(task.due_datetime || task.end_datetime)
+
+export function tasks({ search = '', done = false } = {}) {
+  const weights = new Map(dados.list('priority').map((item) => [item.uid, item.weight]))
+  const words = fold(search).split(/\s+/).filter(Boolean)
+  return dados
+    .list('task')
+    .filter((task) => visible(task) && (task.status === 'done') === done)
+    .filter((task) => !words.length || words.every((word) => fold(`${task.title} ${task.description ?? ''}`).includes(word)))
+    .map((task) => [task, done ? 0 : (dueOf(task)?.getTime() ?? Infinity)])
+    .sort(([a, dueA], [b, dueB]) =>
+      done
+        ? newest(a.completed_at, b.completed_at)
+        : (dueA === dueB ? 0 : dueA - dueB) ||
+          (weights.get(b.priority_id) ?? 0) - (weights.get(a.priority_id) ?? 0) ||
+          newest(b.created_at, a.created_at),
+    )
+    .map(([task]) => task)
+}
+
+export function newTask(fields) {
+  return dados.save(null, 'task', {
+    title: '', description: '', notes: '', status: 'todo', category_id: null, priority_id: null,
+    icon_name: 'tasks', due_type: 'none', start_datetime: null, end_datetime: null, due_datetime: null,
+    estimated_minutes: null, actual_minutes: 0, timer_enabled: 0, recurrence_rule: null, completed_at: null,
+    archived_at: null, deleted_at: null, subtasks: [], ...fields,
+  })
+}
+
+/** Conclui a tarefa. Se ela se repete, cria a próxima, e a repetição passa para ela. */
+export async function complete(uid, now = new Date()) {
+  const { uid: _uid, ...task } = dados.find(uid)
+  const changes = [[uid, 'task', { status: 'done', completed_at: dados.utcNow() }]]
+  const due = dueOf(task)
+  const next = task.recurrence_rule ? nextOccurrence(due ?? endOfDay(now), task.recurrence_rule, now) : null
+  if (next) {
+    changes[0][2].recurrence_rule = null
+    const start = parse(task.start_datetime)
+    const stamp = dados.utcNow()
+    changes.push([null, 'task', {
+      ...task, created_at: stamp, updated_at: stamp, status: 'todo', actual_minutes: 0, completed_at: null,
+      due_type: 'datetime', due_datetime: localIso(next), end_datetime: null,
+      start_datetime: start && due ? localIso(new Date(next - (due - start))) : null,
+      subtasks: (task.subtasks ?? []).map(([title]) => [title, 0]),
+    }])
+  }
+  const saved = await dados.saveAll(changes)
+  return async () => {
+    if (saved[1]) await dados.erase(saved[1])
+    const { status, completed_at, recurrence_rule } = task
+    await dados.save(uid, 'task', { status, completed_at, recurrence_rule })
+  }
+}
+
+export const reopen = (uid) => dados.save(uid, 'task', { status: 'todo', completed_at: null, archived_at: null })
+
+export function toggleSubtask(uid, index) {
+  const subtasks = dados.find(uid).subtasks.map(([title, done], i) => [title, i === index ? Number(!done) : done])
+  return dados.save(uid, 'task', { subtasks })
+}
+
+// Estudo
+
+export const cards = (deck = null) =>
+  dados.list('card').filter((card) => !card.archived_at && (!deck || card.deck_id === deck) && dados.has(card.deck_id))
+
+export const dueOnly = (list, now = new Date()) => list.filter((card) => !card.due_at || parse(card.due_at) <= now)
+export const dueCards = (deck = null, now = new Date()) => dueOnly(cards(deck), now)
+
+export function nextInterval(current, rating) {
+  if (rating === 'again') return 0
+  if (rating === 'hard') return Math.max(1, current)
+  return Math.min(365, rating === 'good' ? Math.max(1, current * 2) : Math.max(3, current * 3))
+}
+
+export function review(card, rating) {
+  const interval = nextInterval(card.interval_days ?? 0, rating)
+  const now = dados.utcNow()
+  const due = interval ? addDays(new Date(), interval).toISOString().slice(0, 19) + '+00:00' : now
+  const mark = { flashcard_id: card.uid, rating, reviewed_at: now }
+  return dados.saveAll([
+    [card.uid, 'card', { interval_days: interval, due_at: due }],
+    [null, 'review', mark],
+  ])
+}
+
+export const reviewsToday = () =>
+  reviewsSince(new Date(new Date().setHours(0, 0, 0, 0)))
+
+function reviewsSince(moment) {
+  // As datas são gravadas em UTC e no mesmo formato, e o texto já fica em ordem.
+  const from = moment.toISOString().slice(0, 19)
+  return dados.list('review').filter((item) => item.reviewed_at >= from).length
+}
+
+export const normalized = (text) => {
+  const folded = fold(text)
+  return folded.replace(/[^\p{L}\p{N}_\s+\-*/=<>%]/gu, ' ').split(/\s+/).filter(Boolean).join(' ') || folded.trim()
+}
+
+export const sameAnswer = (typed, expected) => Boolean(typed.trim()) && normalized(typed) === normalized(expected)
+
+const shuffled = (items) => {
+  const copy = [...items]
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[copy[i], copy[j]] = [copy[j], copy[i]]
+  }
+  return copy
+}
+
+export function choicesFor(card, all, count = 4) {
+  const seen = new Set([normalized(card.back)])
+  const others = []
+  const pool = shuffled(all).sort((a, b) => (a.deck_id !== card.deck_id) - (b.deck_id !== card.deck_id))
+  for (const item of pool) {
+    const key = normalized(item.back)
+    if (!seen.has(key) && normalized(item.front) !== normalized(card.front)) {
+      seen.add(key)
+      others.push(item.back)
+    }
+    if (others.length === count - 1) break
+  }
+  return shuffled([card.back, ...others])
+}
+
+/** Passa pelos cartões uma vez. O que for errado volta no fim até ser acertado. */
+export class Round {
+  constructor(cardList) {
+    this.queue = shuffled(cardList)
+    this.total = cardList.length
+    this.missed = new Set()
+    this.done = 0
+  }
+
+  get card() {
+    return this.queue[0] ?? null
+  }
+
+  answer(remembered) {
+    const card = this.queue.shift()
+    if (remembered) this.done += 1
+    else {
+      this.missed.add(card.uid)
+      this.queue.push(card)
+    }
+  }
+}

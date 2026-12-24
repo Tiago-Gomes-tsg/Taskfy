@@ -1,0 +1,99 @@
+package app.taskfy.celular;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.HashMap;
+import java.util.Map;
+import javax.net.ssl.HttpsURLConnection;
+
+/** Usa no computador as classes do aplicativo que não dependem do Android. */
+class Prova {
+
+    public static void main(String[] args) throws Exception {
+        System.setOut(new java.io.PrintStream(System.out, true, StandardCharsets.UTF_8));
+        try {
+            System.out.print(fazer(args));
+        } catch (IOException error) {
+            System.out.print("ERRO " + error.getMessage());
+        }
+    }
+
+    private static String fazer(String[] args) throws Exception {
+        if (args[0].equals("cortado")) return cortado();
+        if (args[0].equals("site")) return site(args);
+        if (args[0].equals("zip")) {
+            File file = new File(args[1]);
+            Internet.tirarPdf(file);
+            return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        }
+        int port = Integer.parseInt(args[1]);
+        if (args[0].equals("ver")) return Conexao.ver("127.0.0.1", port);
+        String fingerprint = args[2];
+        Map<String, String> headers = new HashMap<>();
+        headers.put("X-Taskfy-Device", args[3]);
+        headers.put("Authorization", "Bearer " + args[4]);
+        if (args[0].equals("pedir")) {
+            byte[] body = args[6].isEmpty() ? null : args[6].getBytes(StandardCharsets.UTF_8);
+            HttpsURLConnection reply = Conexao.abrir("127.0.0.1", port, fingerprint, body == null ? "GET" : "POST", args[5], headers, body);
+            return reply.getResponseCode() + " " + new String(Conexao.corpo(reply).readAllBytes(), StandardCharsets.UTF_8);
+        }
+        if (args[0].equals("varios")) {
+            StringBuilder times = new StringBuilder();
+            for (int i = 0; i < 12; i++) {
+                long start = System.nanoTime();
+                HttpsURLConnection reply = Conexao.abrir("127.0.0.1", port, fingerprint, "POST", args[5], headers, args[6].getBytes(StandardCharsets.UTF_8));
+                times.append(reply.getResponseCode()).append(':');
+                Conexao.corpo(reply).readAllBytes();
+                times.append((System.nanoTime() - start) / 100_000 / 10.0).append(' ');
+            }
+            return times.toString();
+        }
+        long size = Long.parseLong(args[6]);
+        Fluxo stream = new Fluxo(size, (position) -> {
+            headers.put("Range", "bytes=" + position + "-");
+            HttpsURLConnection reply = Conexao.abrir("127.0.0.1", port, fingerprint, "GET", args[5], headers, null);
+            if (reply.getResponseCode() != 206) throw new IOException("sem o arquivo");
+            return reply.getInputStream();
+        });
+        if (args[0].equals("trecho")) {
+            long skipped = stream.skip(Long.parseLong(args[7]));
+            return skipped + " " + stream.available() + " " + Conexao.hex(stream.readAllBytes());
+        }
+        File target = new File(args[8]);
+        if (args[0].equals("enviar")) {
+            String path = "/files/" + args[7] + "?size=" + size + "&name=Do%20celular.bin&position=";
+            Enviar.enviar(target, (position, piece) -> {
+                HttpsURLConnection reply = Conexao.abrir("127.0.0.1", port, fingerprint, "POST", path + position, headers, piece);
+                String answer = new String(Conexao.corpo(reply).readAllBytes(), StandardCharsets.UTF_8);
+                if (reply.getResponseCode() >= 400) throw new IOException(answer);
+                return answer;
+            }, (bytes) -> System.out.print(bytes + " "));
+            return "enviado";
+        }
+        Baixar.salvar(stream, target, args[7], size, null);
+        return "baixado " + target.length();
+    }
+
+    private static String site(String[] args) throws IOException {
+        Internet.Acesso access = args[2].isEmpty() ? null : new Internet.Acesso(args[2], "eu", "segredo");
+        String range = args[4].isEmpty() ? null : args[4];
+        HttpURLConnection reply = Internet.abrir(args[1], access, args[3].isEmpty() ? null : args[3], null, range);
+        return Internet.tamanho(reply) + " " + new String(reply.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    }
+
+    /** A rede cai uma vez no meio. A leitura continua de onde parou. */
+    private static String cortado() throws IOException {
+        byte[] all = "0123456789".getBytes(StandardCharsets.US_ASCII);
+        int[] times = { 0 };
+        InputStream stream = new Fluxo(10, (position) -> {
+            int end = times[0]++ == 0 ? 6 : 10;
+            return new ByteArrayInputStream(all, (int) position, end - (int) position);
+        });
+        return new String(stream.readAllBytes(), StandardCharsets.US_ASCII) + " " + times[0];
+    }
+}

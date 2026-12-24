@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from sqlite3 import Row
 
 
@@ -212,6 +213,63 @@ class Book:
 
 
 @dataclass(slots=True)
+class ReadingRepository:
+    id: int
+    name: str
+    url: str
+    username: str
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> ReadingRepository:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class BookSource:
+    book_id: int
+    repository_id: int | None
+    entry_id: str
+    page_index: int
+    page_count: int
+
+    @classmethod
+    def from_row(cls, row: Row) -> BookSource:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class AnimeSeries:
+    id: int
+    title: str
+    kind: str  # folder, youtube, service or jellyfin
+    url: str
+    cover_url: str
+    created_at: str
+    episode_count: int = 0
+    watched_count: int = 0
+
+    @classmethod
+    def from_row(cls, row: Row) -> AnimeSeries:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class AnimeEpisode:
+    id: int
+    series_id: int
+    number: int
+    title: str
+    address: str
+    watched_at: str | None
+    position_ms: int
+
+    @classmethod
+    def from_row(cls, row: Row) -> AnimeEpisode:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
 class FlashcardDeck:
     id: int
     name: str
@@ -220,6 +278,7 @@ class FlashcardDeck:
     updated_at: str
     card_count: int = 0
     due_count: int = 0
+    learned_count: int = 0
 
     @classmethod
     def from_row(cls, row: Row) -> FlashcardDeck:
@@ -241,4 +300,174 @@ class Flashcard:
 
     @classmethod
     def from_row(cls, row: Row) -> Flashcard:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class Notebook:
+    id: int
+    name: str
+    created_at: str
+    updated_at: str
+    source_count: int = 0
+
+    @classmethod
+    def from_row(cls, row: Row) -> Notebook:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class NotebookSource:
+    id: int
+    notebook_id: int
+    title: str
+    kind: str
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> NotebookSource:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class Citation:
+    """A passage of a source. Entries keep a copy, so an answer survives the removal of its source."""
+
+    id: int
+    text: str
+    place: str
+    title: str
+    source_id: int
+
+    @classmethod
+    def from_row(cls, row: Row) -> Citation:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class NotebookEntry:
+    id: int
+    notebook_id: int
+    kind: str  # answer, search, summary or note
+    title: str
+    body: str
+    created_at: str
+    citations: list[Citation] = field(default_factory=list)
+
+    @classmethod
+    def from_row(cls, row: Row) -> NotebookEntry:
+        data = dict(row)
+        data["citations"] = [Citation(**item) for item in json.loads(data["citations"])]
+        return cls(**data)
+
+
+@dataclass(frozen=True)
+class AgentProject:
+    id: int
+    name: str
+    folder: str
+    instructions: str
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> AgentProject:
+        return cls(**dict(row))
+
+
+@dataclass(frozen=True)
+class AgentThread:
+    id: int
+    project_id: int | None
+    engine: str
+    title: str
+    session_id: str
+    model: str
+    mode: str
+    usage_total: str
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> AgentThread:
+        return cls(**dict(row))
+
+
+@dataclass(frozen=True)
+class AgentMessage:
+    id: int
+    thread_id: int
+    role: str  # user, agent, tool or error
+    text: str
+    detail: str
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> AgentMessage:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class GymExercise:
+    id: int
+    name: str
+    muscle: str
+    kind: str  # weight, reps or time
+    rest_seconds: int
+    archived_at: str | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> GymExercise:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class GymWorkout:
+    id: int
+    name: str
+    weekdays: str
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> GymWorkout:
+        return cls(**dict(row))
+
+    @property
+    def days(self) -> list[int]:
+        return sorted({int(day) for day in self.weekdays.split(",") if day in set("0123456")})
+
+
+@dataclass(slots=True)
+class GymItem:
+    """An exercise inside a workout, and how much of it is planned."""
+
+    id: int
+    workout_id: int
+    exercise_id: int
+    position: int
+    sets: int
+    reps: int
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> GymItem:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class GymSet:
+    id: int
+    exercise_id: int
+    workout_id: int | None
+    weight: float
+    reps: int
+    done_at: str
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> GymSet:
         return cls(**dict(row))

@@ -36,6 +36,11 @@ class AppConfig:
     seed_sample_data: bool = True
     log_level: str = "INFO"
 
+    @property
+    def camera_dir(self) -> Path:
+        """Photos and videos. They stay out of the backup and are not shared with other devices."""
+        return self.data_dir / "camera"
+
     @classmethod
     def load(cls) -> AppConfig:
         data_dir = _default_data_dir()

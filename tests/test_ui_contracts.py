@@ -61,8 +61,8 @@ def test_main_window_keeps_views_in_task_tab_and_sidebar_static(qt_app, services
         assert "kanban" not in window.sidebar.buttons
         assert "table" not in window.sidebar.buttons
         assert "gamification" not in window.sidebar.buttons
-        assert "quiz" in window.sidebar.buttons
-        assert "quiz" in window.pages
+        assert "study" in window.sidebar.buttons
+        assert "study" in window.pages
         assert not hasattr(window.sidebar, "toggle")
         assert window.sidebar.ambient_player.controller is window.audio_controller
         assert window.pages["music"].player.controller is window.audio_controller
@@ -83,7 +83,7 @@ def test_theme_preference_applies_immediately(qt_app, services):
         qt_app.processEvents()
 
         assert services.profile_service.get_profile().theme_preference == "light"
-        assert "#FFF8E7" in window.styleSheet()
+        assert "#FFF8E7" in window.sidebar.styleSheet()
     finally:
         window.close()
 

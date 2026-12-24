@@ -1,0 +1,468 @@
+"""The tools Taskfy lends to the agents: tasks, notes, study, files, music and the computer.
+
+It is a Model Context Protocol server over stdio. The agent starts it as `Taskfy --agent-tools`. What needs the open
+window, such as music, is asked to it through `bridge`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+
+from taskfy import __version__
+from taskfy.app.config import AppConfig
+from taskfy.core.errors import TaskfyError, ValidationError
+from taskfy.core.quick_add import parse_quick_task
+from taskfy.core.time_utils import format_moment
+from taskfy.core.tools import health
+from taskfy.core.vault import Vault
+from taskfy.integrations.agents import bridge
+from taskfy.integrations.agents.tools_format import flag, number, text, tool
+from taskfy.integrations.agents.tools_more import TOOLS as MORE
+from taskfy.integrations.agents.tools_more import MoreTools
+from taskfy.integrations.system import probe
+
+FLAG = "--agent-tools"
+VAULT_SETTING = "agent.vault"
+PART = 12_000  # Characters of a book or notebook given at a time.
+SCREENS = {
+    "hoje": "dashboard", "tarefas": "tasks", "calendario": "calendar", "foco": "focus", "relatorios": "reports",
+    "estudar": "study", "cadernos": "notebooks", "estante": "bookshelf", "musica": "music", "anime": "anime",
+    "mundo": "world", "academia": "gym", "agente": "agent", "conta": "account", "backup": "backup", "lixeira": "trash",
+    "arquivos": "files", "aparelhos": "devices", "oficina": "workshop", "ferramentas": "tools", "camera": "camera",
+    "seguranca": "security", "jogos": "games", "papeis de parede": "wallpapers", "spotify": "spotify", "configuracoes": "settings",
+}  # fmt: skip
+# Privacy, permissions and the locks of the self-improvement are not here: only the person changes them.
+ADJUSTMENTS = {
+    "avisar_sobre_prazos": "runtime.background_notifications",
+    "continuar_na_bandeja": "runtime.keep_running_on_close",
+    "iniciar_minimizado": "runtime.start_minimized",
+    "ler_respostas_em_voz_alta": "agent.voice_answer",
+}
+POWER_ACTIONS = {"bloquear": "lock", "suspender": "sleep", "reiniciar": "restart", "desligar": "shutdown"}
+KINDS = {"livro": "book", "musica": "music", "video": "video", "imagem": "image", "documento": "document"}
+
+
+def _part(text: str, start: int) -> str:
+    start = max(0, int(start))
+    end = start + PART
+    more = f"\n\n[Continua. Para a próxima parte, use inicio={end}.]" if len(text) > end else ""
+    return (text[start:end] or "Não há mais texto.") + more
+
+
+TOOLS = [
+    tool(
+        "listar_tarefas",
+        "Lista as tarefas do Taskfy, com id, título, situação e prazo.",
+        True,
+        busca=text("Texto para filtrar"),
+        situacao=text("Situação", "abertas", "concluidas", "todas"),
+    ),
+    tool(
+        "criar_tarefa",
+        "Cria uma tarefa no Taskfy a partir de uma linha, como 'Pagar luz amanhã 18h #casa !alta todo mês'. "
+        "Prazo, categoria (#), prioridade (!) e repetição são reconhecidos no texto.",
+        False,
+        ("texto",),
+        texto=text("A tarefa em uma linha"),
+        descricao=text("Detalhes, opcional"),
+    ),
+    tool(
+        "concluir_tarefa",
+        "Marca uma tarefa do Taskfy como concluída.",
+        False,
+        ("id",),
+        id={"type": "integer", "description": "Id mostrado por listar_tarefas"},
+    ),
+    tool(
+        "buscar_notas",
+        "Procura notas no Obsidian. Sem texto, mostra as mais recentes.",
+        True,
+        texto=text("Palavras que a nota deve ter"),
+    ),
+    tool("ler_nota", "Lê uma nota do Obsidian.", True, ("nota",), nota=text("Caminho da nota no cofre")),
+    tool(
+        "escrever_nota",
+        "Cria, completa ou substitui uma nota do Obsidian em Markdown, com links [[assim]].",
+        False,
+        ("nota", "texto"),
+        nota=text("Caminho da nota no cofre, como Ideias/App"),
+        texto=text("Conteúdo"),
+        modo=text("O que fazer se a nota existir", "criar", "acrescentar", "substituir"),
+    ),
+    tool(
+        "reagendar_tarefa",
+        "Muda o dia de uma tarefa do Taskfy.",
+        False,
+        ("id", "dia"),
+        id=number("Id mostrado por listar_tarefas"),
+        dia=text("Dia no formato AAAA-MM-DD, ou vazio para tirar o prazo"),
+    ),
+    tool("listar_cadernos", "Lista os Cadernos de estudo do Taskfy, com as fontes de cada um.", True),
+    tool(
+        "ler_caderno",
+        "Lê o texto das fontes e as notas de um Caderno, em partes.",
+        True,
+        ("id",),
+        id=number("Id mostrado por listar_cadernos"),
+        inicio=number("Posição em que a leitura começa, dita no fim da parte anterior"),
+    ),
+    tool(
+        "anotar_no_caderno",
+        "Salva uma nota em um Caderno do Taskfy. O Caderno é criado se não existir.",
+        False,
+        ("caderno", "titulo", "texto"),
+        caderno=text("Nome do Caderno"),
+        titulo=text("Título da nota"),
+        texto=text("Conteúdo em Markdown"),
+    ),
+    tool("listar_baralhos", "Lista os baralhos de cartões de estudo e quantos há para revisar hoje.", True),
+    tool(
+        "criar_cartoes",
+        "Adiciona cartões de estudo a um baralho do Taskfy, criado se não existir. Cartões repetidos são ignorados.",
+        False,
+        ("baralho", "cartoes"),
+        baralho=text("Nome do baralho"),
+        cartoes={
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+                "type": "object",
+                "properties": {"frente": text("Pergunta"), "verso": text("Resposta")},
+                "required": ["frente", "verso"],
+            },
+        },
+    ),
+    tool("listar_livros", "Lista os livros da Estante, com id e progresso.", True, busca=text("Título ou autor")),
+    tool(
+        "ler_livro",
+        "Lê o texto de um livro da Estante, em partes.",
+        True,
+        ("id",),
+        id=number("Id mostrado por listar_livros"),
+        inicio=number("Posição em que a leitura começa, dita no fim da parte anterior"),
+    ),
+    tool(
+        "buscar_arquivos",
+        "Procura arquivos nas pastas compartilhadas de todos os aparelhos do usuário e diz em qual aparelho cada um está.",
+        True,
+        busca=text("Palavras do nome"),
+        tipo=text("Tipo de arquivo", *KINDS),
+    ),
+    tool("saude_do_computador", "Analisa este computador: disco, memória, bateria, temperatura e avisos.", True),
+    # Below, what the open window does.
+    tool("listar_musicas", "Lista as músicas da fila do Taskfy.", True, busca=text("Palavras do nome")),
+    tool(
+        "tocar_musica",
+        "Toca uma música da fila do Taskfy pelo nome, ou continua a atual se nada for dito.",
+        False,
+        busca=text("Palavras do nome"),
+    ),
+    tool(
+        "controlar_musica",
+        "Pausa, troca ou muda o volume da música do Taskfy.",
+        False,
+        ("acao",),
+        acao=text("O que fazer", "pausar", "proxima", "anterior", "volume"),
+        volume=number("De 0 a 100, para a ação volume"),
+    ),
+    tool(
+        "ajustar_som",
+        "Muda o volume geral do computador ou deixa o som mudo.",
+        False,
+        volume=number("De 0 a 100"),
+        mudo={"type": "boolean", "description": "Liga ou desliga o mudo"},
+    ),
+    tool("listar_programas", "Lista os programas do menu Iniciar.", True, busca=text("Palavras do nome")),
+    tool(
+        "abrir_programa",
+        "Abre um programa do menu Iniciar pelo nome.",
+        False,
+        ("nome",),
+        nome=text("Nome do programa, como em listar_programas"),
+    ),
+    tool("listar_janelas", "Lista as janelas abertas neste computador.", True),
+    tool(
+        "mostrar_janela",
+        "Traz uma janela aberta para a frente, ou a minimiza.",
+        False,
+        ("nome",),
+        nome=text("Palavras do título ou do programa, como em listar_janelas"),
+        minimizar={"type": "boolean", "description": "Minimiza em vez de trazer para a frente"},
+    ),
+    tool(
+        "fechar_janela",
+        "Pede para uma janela aberta fechar. O programa ainda pode perguntar se deve salvar.",
+        False,
+        ("nome",),
+        True,
+        nome=text("Palavras do título ou do programa, como em listar_janelas"),
+    ),
+    tool("listar_jogos", "Lista os jogos da Steam e diz quais estão instalados.", True, busca=text("Palavras do nome")),
+    tool(
+        "abrir_jogo",
+        "Abre um jogo da Steam instalado neste computador.",
+        False,
+        ("nome",),
+        nome=text("Nome do jogo, como em listar_jogos"),
+    ),
+    tool("listar_papeis_de_parede", "Lista os papéis de parede do Wallpaper Engine.", True, busca=text("Palavras do nome")),
+    tool(
+        "trocar_papel_de_parede",
+        "Troca o papel de parede pelo Wallpaper Engine. Sem nome, sorteia um.",
+        False,
+        nome=text("Nome, como em listar_papeis_de_parede"),
+    ),
+    tool(
+        "foco",
+        "Controla o cronômetro de foco do Taskfy.",
+        False,
+        ("acao",),
+        acao=text("O que fazer", "iniciar", "pausar", "continuar", "parar"),
+        minutos=number("Duração, ao iniciar"),
+        tarefa=number("Id da tarefa em que focar, ao iniciar"),
+    ),
+    tool("abrir_tela", "Mostra uma tela do Taskfy no computador.", False, ("tela",), tela=text("Tela", *SCREENS)),
+    tool("listar_aparelhos", "Lista os aparelhos do usuário e diz quais estão ligados agora.", True),
+    tool(
+        "baixar_arquivo",
+        "Copia para este computador um arquivo que está em outro aparelho do usuário.",
+        False,
+        ("nome",),
+        nome=text("Nome completo do arquivo, como em buscar_arquivos"),
+    ),
+    tool(
+        "abrir_arquivo",
+        "Abre no Windows um livro, música, vídeo, imagem ou documento das pastas compartilhadas deste computador.",
+        False,
+        ("nome",),
+        nome=text("Nome completo do arquivo, como em buscar_arquivos"),
+    ),
+    tool("abrir_site", "Abre um site no navegador do usuário.", False, ("endereco",), online=True,
+         endereco=text("Endereço completo, começando com https://")),
+    tool("abrir_livro", "Abre um livro da Estante para leitura no Taskfy.", False, ("id",),
+         id=number("Id mostrado por listar_livros")),
+    tool("assistir_anime", "Toca o próximo episódio de um anime, ou o episódio pedido.", False, ("anime",),
+         anime=number("Id mostrado por listar_animes"), episodio=number("Número do episódio")),
+    tool("mudar_aparencia", "Troca o tema e a cor de destaque do Taskfy. Sem nada, lista as opções.", False,
+         tema=text("Nome do tema"), cor=text("Nome da cor")),
+    tool("mudar_ajuste", "Liga ou desliga um ajuste do Taskfy.", False, ("ajuste", "ligado"),
+         ajuste=text("Ajuste", *ADJUSTMENTS), ligado=flag("Verdadeiro para ligar")),
+    tool(
+        "energia",
+        "Bloqueia, suspende, reinicia ou desliga o computador, ou cancela um desligamento em andamento. "
+        "Reiniciar e desligar esperam 30 segundos. Use só quando o usuário pedir.",
+        False,
+        ("acao",),
+        True,
+        acao=text("O que fazer", *POWER_ACTIONS, "cancelar"),
+    ),
+    *MORE,
+]  # fmt: skip
+IN_WINDOW = frozenset(
+    ("listar_musicas", "tocar_musica", "controlar_musica", "ajustar_som", "listar_programas", "abrir_programa")
+    + ("listar_janelas", "mostrar_janela", "fechar_janela", "listar_jogos", "abrir_jogo")
+    + ("listar_papeis_de_parede", "trocar_papel_de_parede", "foco", "abrir_tela", "energia")
+    + ("listar_aparelhos", "baixar_arquivo", "abrir_arquivo", "abrir_site", "abrir_livro", "assistir_anime")
+    + ("mudar_aparencia", "mudar_ajuste")
+)
+# These change nothing that is lost, so Claude Code does not stop to ask. The others wait for the user's yes.
+HARMLESS = (
+    "tocar_musica", "controlar_musica", "ajustar_som", "abrir_programa", "mostrar_janela", "abrir_jogo",
+    "trocar_papel_de_parede", "foco", "abrir_tela", "abrir_livro", "assistir_anime", "mudar_aparencia",
+)  # fmt: skip
+FREE = tuple(tool["name"] for tool in TOOLS if tool["annotations"]["readOnlyHint"]) + HARMLESS
+
+
+class ToolBox(MoreTools):
+    def __init__(self, services):
+        self.services = services
+
+    def call(self, name: str, arguments: dict) -> str:
+        if name not in {tool["name"] for tool in TOOLS}:
+            raise ValidationError(f"Ferramenta desconhecida: {name}")
+        if name in IN_WINDOW:
+            return bridge.ask(name, arguments)
+        return getattr(self, name)(**arguments)
+
+    def _vault(self) -> Vault:
+        folder = self.services.settings_service.get(VAULT_SETTING)
+        if not folder:
+            raise ValidationError("Nenhum cofre do Obsidian foi escolhido no Taskfy (Agente, Conexões).")
+        return Vault(Path(folder))
+
+    def listar_tarefas(self, busca: str = "", situacao: str = "abertas") -> str:
+        tasks = self.services.task_service.list_tasks(search=busca or None, sort_by="priority_smart")
+        closed = {"done", "archived"}
+        if situacao != "todas":
+            tasks = [task for task in tasks if (task.status in closed) == (situacao == "concluidas")]
+        lines = []
+        for task in tasks[:100]:
+            due = format_moment(task.due_datetime or task.end_datetime)
+            lines.append(f"{task.id}. {task.title} [{task.status}]" + (f", prazo {due}" if due else ""))
+        return "\n".join(lines) or "Nenhuma tarefa encontrada."
+
+    def criar_tarefa(self, texto: str, descricao: str = "") -> str:
+        parsed = parse_quick_task(
+            texto,
+            categories=self.services.category_service.list_categories(),
+            priorities=self.services.priority_service.list_priorities(),
+        )
+        task = self.services.task_service.create_task(parsed.payload() | {"description": descricao})
+        return f"Tarefa {task.id} criada: {task.title}" + (f" ({', '.join(parsed.chips)})" if parsed.chips else "")
+
+    def concluir_tarefa(self, id: int) -> str:  # noqa: A002
+        return f"Tarefa concluída: {self.services.task_service.complete_task(int(id)).title}"
+
+    def buscar_notas(self, texto: str = "") -> str:
+        found = self._vault().search(texto)
+        return "\n".join(f"{name}: {line}" for name, line in found) or "Nenhuma nota encontrada."
+
+    def ler_nota(self, nota: str) -> str:
+        return self._vault().read(nota)
+
+    def escrever_nota(self, nota: str, texto: str, modo: str = "criar") -> str:
+        return f"Nota salva: {self._vault().write(nota, texto, modo)}"
+
+    def reagendar_tarefa(self, id: int, dia: str) -> str:  # noqa: A002
+        task = self.services.task_service.reschedule(int(id), date.fromisoformat(dia) if dia.strip() else None)
+        due = format_moment(task.due_datetime or task.end_datetime)
+        return f"{task.title}: " + (f"prazo {due}" if due else "sem prazo")
+
+    # Study
+
+    def listar_cadernos(self) -> str:
+        service = self.services.notebook_service
+        lines = []
+        for item in service.list_notebooks():
+            sources = ", ".join(source.title for source in service.sources(item.id))
+            lines.append(f"{item.id}. {item.name}: {sources or 'sem fontes'}")
+        return "\n".join(lines) or "Nenhum Caderno ainda."
+
+    def ler_caderno(self, id: int, inicio: int = 0) -> str:  # noqa: A002
+        service = self.services.notebook_service
+        notebook = service.get(int(id))
+        parts = [f"[{item.title}{', ' + item.place if item.place else ''}] {item.text}" for item in service.passages(notebook.id)]
+        parts += [f"[Nota: {entry.title}] {entry.body}" for entry in service.entries(notebook.id)]
+        return _part("\n\n".join(parts) or "Este Caderno está vazio.", inicio)
+
+    def anotar_no_caderno(self, caderno: str, titulo: str, texto: str) -> str:
+        service = self.services.notebook_service
+        name = " ".join(caderno.split())
+        found = next((item for item in service.list_notebooks() if item.name.casefold() == name.casefold()), None)
+        notebook = found or service.create(name)
+        service.save_note(notebook.id, titulo, texto)
+        return f"Nota “{titulo}” salva no Caderno {notebook.name}" + ("." if found else ", que foi criado agora.")
+
+    def listar_baralhos(self) -> str:
+        decks = self.services.flashcard_service.list_decks()
+        lines = [f"{deck.name}: {deck.card_count} cartões, {deck.due_count} para revisar" for deck in decks]
+        return "\n".join(lines) or "Nenhum baralho ainda."
+
+    def criar_cartoes(self, baralho: str, cartoes: list[dict]) -> str:
+        pairs = [(str(item.get("frente", "")).strip(), str(item.get("verso", "")).strip()) for item in cartoes[:200]]
+        pairs = [pair for pair in pairs if all(pair)]
+        if not pairs:
+            raise ValidationError("Cada cartão precisa de frente e verso.")
+        deck, added = self.services.flashcard_service.import_cards(baralho.strip(), pairs)
+        return f"{added} cartões adicionados ao baralho {deck.name}."
+
+    def listar_livros(self, busca: str = "") -> str:
+        books = self.services.book_service.list_books(search=busca or None)
+        lines = [
+            f"{book.id}. {book.title}" + (f", de {book.author}" if book.author else "") + f" ({book.progress_percent}%)"
+            for book in books[:100]
+        ]
+        return "\n".join(lines) or "Nenhum livro encontrado."
+
+    def ler_livro(self, id: int, inicio: int = 0) -> str:  # noqa: A002
+        return _part(self.services.book_service.read_text(int(id), None), inicio)
+
+    # Files and computer
+
+    def buscar_arquivos(self, busca: str = "", tipo: str = "") -> str:
+        link = self.services.link
+        names = {device.device_id: device.name for device in link.devices()}
+        items = link.library.items(search=busca, kind=KINDS.get(tipo, ""))
+        lines = []
+        for item in items[:80]:
+            places = [f"este computador ({c.path})" if c.path else names.get(c.device_id, "outro aparelho") for c in item.copies]
+            lines.append(f"{item.name}, {item.size / 1e6:.1f} MB: {'; '.join(places)}")
+        if len(items) > 80:
+            lines.append(f"(e mais {len(items) - 80})")
+        return "\n".join(lines) or "Nenhum arquivo encontrado nas pastas compartilhadas."
+
+    def saude_do_computador(self) -> str:
+        checks = health.evaluate(probe.collect())
+        return "\n".join([health.summary(checks), *(f"- {check.title}: {check.value}. {check.advice}".rstrip(" .") for check in checks)])
+
+
+def respond(message: dict, call: Callable[[str, dict], str]) -> dict | None:
+    """Answer one JSON-RPC message. Notifications have no answer."""
+    if "id" not in message:
+        return None
+    method, params = message.get("method"), message.get("params") or {}
+    if method == "initialize":
+        result = {
+            "protocolVersion": params.get("protocolVersion") or "2025-06-18",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "taskfy", "version": __version__},
+        }
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/call":
+        failed = False
+        try:
+            text = call(str(params.get("name")), params.get("arguments") or {})
+        except (TaskfyError, TypeError, ValueError, OSError) as exc:
+            text, failed = str(exc), True
+        result = {"content": [{"type": "text", "text": text}], "isError": failed}
+    else:
+        error = {"code": -32601, "message": "Método não encontrado."}
+        return {"jsonrpc": "2.0", "id": message["id"], "error": error}
+    return {"jsonrpc": "2.0", "id": message["id"], "result": result}
+
+
+def _streams():
+    """The pipes of this process. The windowed executable has them, but leaves sys.stdin empty."""
+    if sys.stdin is not None and sys.stdout is not None:
+        return sys.stdin.buffer, sys.stdout.buffer
+    import ctypes
+    import msvcrt
+
+    kernel = ctypes.windll.kernel32
+    kernel.GetStdHandle.restype = ctypes.c_void_p
+    source = msvcrt.open_osfhandle(kernel.GetStdHandle(-10), os.O_RDONLY)
+    target = msvcrt.open_osfhandle(kernel.GetStdHandle(-11), os.O_WRONLY)
+    return os.fdopen(source, "rb"), os.fdopen(target, "wb")
+
+
+def main() -> int:
+    from taskfy.app.bootstrap import build_services
+
+    source, target = _streams()
+    toolbox: list[ToolBox] = []
+
+    def call(name: str, arguments: dict) -> str:
+        if not toolbox:
+            toolbox.append(ToolBox(build_services(AppConfig.load())))
+        if name not in FREE and os.environ.get(bridge.QUESTIONS):
+            bridge.ask(name, arguments, bridge.QUESTIONS)  # Refused, it raises, and nothing is done.
+        return toolbox[0].call(name, arguments)
+
+    for line in source:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        answer = respond(message, call) if isinstance(message, dict) else None
+        if answer is not None:
+            target.write(json.dumps(answer, ensure_ascii=False).encode() + b"\n")
+            target.flush()
+    return 0

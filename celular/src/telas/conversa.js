@@ -1,0 +1,285 @@
+import * as conexao from '../conexao.js'
+import { falar } from '../fala.js'
+import { marcacao } from '../marcacao.js'
+import { button, confirm, field, h, icon, iconButton, input, select, sheet, textarea, toast, warn } from '../tela.js'
+import { load, overview } from './agente.js'
+
+export const [tab, parent, full, still, compact] = ['mais', 'agente', true, true, true]
+const thread = (device, id) => overview(device)?.threads.find((item) => String(item.id) === id)
+export const title = (device, id) => (id === 'nova' ? 'Nova conversa' : thread(device, id)?.title ?? 'Conversa')
+export const actions = (device, id) => id !== 'nova' && iconButton('Opções da conversa', 'more', () => menu(device, id))
+// A conversa em que a última pergunta foi falada. A resposta dela também é.
+let aloud = ''
+const goBack = () => { location.hash = '#/agente' }
+
+export async function render(place, device, id, project) {
+  const about = overview(device) ?? await load(device)
+  const fresh = id === 'nova'
+  const messages = h('div', { class: 'conversa', role: 'log', 'aria-label': 'Conversa' })
+  const writing = h('div', { class: 'fala agente', hidden: true })
+  const asking = h('div', {})
+  const status = h('p', { class: 'situacao', role: 'status' })
+  const problem = h('p', { class: 'situacao atrasada', role: 'alert' })
+  const text = textarea({ rows: 1, 'aria-label': 'Mensagem', placeholder: 'Mensagem' })
+  const views = new Map()
+  let next = 0
+  let busy = false
+  let asked = ''
+  let waiting
+  let running = null
+  let open = true
+  let hearing = ''
+  let working = ''
+  let last = null
+  // Quem está lendo mais acima não é puxado de volta.
+  const app = document.getElementById('app')
+  const atEnd = () => app.scrollHeight - app.scrollTop - app.clientHeight < 80
+  const toEnd = () => { app.scrollTop = app.scrollHeight }
+
+  const engine = select(about.engines.map((item) => [item.key, item.name]), about.engine)
+  const model = select([], '')
+  const fillModels = () => {
+    const models = about.engines.find((item) => item.key === engine.value)?.models ?? []
+    const all = models.some(([value]) => value === 'default') ? models : [['', 'Modelo padrão'], ...models]
+    model.replaceChildren(...all.map(([value, name]) => h('option', { value }, name)))
+  }
+  engine.addEventListener('change', fillModels)
+  fillModels()
+  const mode = select(about.modes, 'ask')
+  if (fresh) {
+    const name = about.projects.find((item) => String(item.id) === project)?.name
+    messages.append(h('p', { class: 'text-secondary' }, `${name ? `Projeto ${name}. ` : ''}O agente trabalha no computador e pede a sua confirmação antes de apagar algo ou enviar para a internet.`),
+      field('IA', engine), field('Modelo', model), field('Permissões', mode))
+  }
+
+  const sendButton = button('Enviar', () => send(), { kind: 'primary', class: 'btn btn-primary' })
+  const stopButton = button('Parar', async () => {
+    await conexao.ask(device, 'POST', '/agente/parar', { thread: Number(id) })
+    await update()
+  }, { icon: 'stop', hidden: true })
+  const skills = iconButton('Skills e comandos', 'list', () => chooseSkill(device, thread(device, id)?.engine ?? engine.value, text))
+  const talk = falar({
+    before: () => text.value.trim(),
+    show: (content) => {
+      text.value = content
+      text.dispatchEvent(new Event('input'))
+    },
+    note: (content) => {
+      hearing = content
+      sendButton.hidden = busy || Boolean(content) // Um botão de enviar por vez.
+      showStatus()
+    },
+    // Com algo já escrito, ou com o agente trabalhando, a pessoa decide quando enviar.
+    done: (started) => (started || busy ? text.focus() : send(true)),
+  })
+  const foot = h('div', { class: 'escrever' }, problem, asking, status, talk.meter, text, h('div', { class: 'botoes' }, skills, h('span', {}), talk.button, stopButton, sendButton))
+  text.addEventListener('input', () => {
+    text.style.height = 'auto'
+    text.style.height = `${Math.min(160, text.scrollHeight + 2)}px`
+  })
+
+  async function send(spoken = false) {
+    aloud = ''
+    const content = text.value.trim()
+    if (!content) return text.focus()
+    let over = false
+    if (about.limit && (overview(device) ?? about).tokens >= about.limit) {
+      over = await confirm('Limite do mês atingido', 'Você já usou os tokens que definiu para este mês. Enviar mesmo assim?', 'Enviar')
+      if (!over) return
+    }
+    const message = fresh
+      ? { project: project ? Number(project) : null, engine: engine.value, model: model.value, mode: mode.value }
+      : { thread: Number(id) }
+    const answer = await conexao.ask(device, 'POST', '/agente/mensagem', { ...message, text: content, over_limit: over })
+    if (spoken) {
+      aloud = String(answer.thread ?? id)
+      last = null // O que já estava na tela não é a resposta.
+    }
+    if (text.value.trim() === content) text.value = ''
+    text.style.height = ''
+    if (fresh) {
+      await load(device).catch(() => {})
+      // O voltar vai para a lista, não para uma conversa nova vazia.
+      if (open) location.replace(`#/conversa/${device}/${answer.thread}`)
+      return
+    }
+    await update()
+    toEnd()
+  }
+
+  function draw(message) {
+    const view = messageView(message)
+    if (views.has(message.id)) {
+      const old = views.get(message.id)
+      if (old.open) view.open = true
+      old.replaceWith(view)
+    } else {
+      messages.append(view)
+    }
+    views.set(message.id, view)
+    if (message.role !== 'tool') last = message
+  }
+
+  function show(answer) {
+    const follow = atEnd()
+    if (!next && answer.earlier) messages.append(h('p', { class: 'text-secondary' }, `As ${answer.earlier} mensagens anteriores estão no computador.`))
+    answer.messages.forEach(draw)
+    next = answer.next
+    busy = answer.busy
+    writing.hidden = !answer.writing
+    if (answer.writing) writing.replaceChildren(...marcacao(answer.writing))
+    const request = answer.asked[0]
+    if ((request?.id ?? '') !== asked) {
+      asked = request?.id ?? ''
+      asking.replaceChildren(...(request ? [permission(request, reply)] : []))
+      if (request && aloud === id) talk.say(`Preciso da sua confirmação na tela: ${request.title}`)
+    }
+    working = !busy ? '' : request ? 'Esperando a sua resposta.' : answer.opening ? 'Abrindo o agente…' : 'Trabalhando…'
+    showStatus()
+    stopButton.hidden = !busy
+    sendButton.hidden = busy || Boolean(hearing)
+    if (follow) toEnd()
+    if (aloud === id && !busy && last && last.role !== 'user') {
+      aloud = ''
+      talk.say(last.role === 'agent' ? last.text : 'Não deu certo. O motivo está na tela.')
+    }
+  }
+
+  function showStatus() {
+    status.textContent = hearing || working
+  }
+
+  async function reply(request, option, answers) {
+    await conexao.ask(device, 'POST', '/agente/resposta', { thread: Number(id), request: request.id, option, answers })
+    await update()
+  }
+
+  /** Uma consulta por vez. Quem chama durante uma espera por ela e por mais uma. */
+  function update() {
+    const before = running ?? Promise.resolve()
+    const mine = before.then(ask)
+    running = mine
+    return mine.finally(() => { if (running === mine) running = null })
+  }
+
+  async function ask() {
+    clearTimeout(waiting)
+    if (!open) return
+    try {
+      const answer = await conexao.ask(device, 'GET', `/agente/conversa/${id}?desde=${next}`)
+      if (!open) return
+      problem.textContent = ''
+      show(answer)
+    } catch (error) {
+      if (!open) return
+      problem.textContent = error.message
+    }
+    if (!document.hidden) waiting = setTimeout(update, busy ? 1000 : 6000)
+  }
+
+  const seen = () => document.hidden || update()
+  place.classList.add('bate-papo')
+  place.append(messages, writing, foot)
+  if (!fresh) {
+    document.addEventListener('visibilitychange', seen)
+    status.textContent = 'Abrindo a conversa…'
+    await update()
+    setTimeout(toEnd)
+  }
+  return () => {
+    open = false
+    talk.close()
+    clearTimeout(waiting)
+    document.removeEventListener('visibilitychange', seen)
+  }
+}
+
+function messageView({ role, text, detail }) {
+  if (role === 'user') return h('div', { class: 'fala voce' }, text)
+  if (role === 'agent') return h('div', { class: 'fala agente' }, ...marcacao(text))
+  if (role === 'tool') {
+    return h('details', { class: 'passo' }, h('summary', {}, icon('right', 18), h('span', {}, text)), detail && h('pre', { tabindex: 0 }, detail))
+  }
+  return h('p', { class: 'fala erro' }, text)
+}
+
+function permission(request, reply) {
+  const box = h('section', { class: 'pedido', 'aria-label': 'O agente espera a sua resposta' }, h('h2', {}, request.title),
+    request.detail && h('pre', { tabindex: 0 }, request.detail))
+  if (!request.questions.length) {
+    const main = request.options.find((option) => option.allow)
+    const options = [...request.options].sort((a, b) => a.allow - b.allow)
+    box.append(h('div', { class: 'acoes' }, options.map((option) =>
+      button(option.text, () => reply(request, option.id), { kind: option === main ? 'primary' : 'secondary' }))))
+    return box
+  }
+  const fields = request.questions.map((question, index) => {
+    const boxes = question.choices.map((choice) => {
+      const check = h('input', { type: question.many ? 'checkbox' : 'radio', name: `pergunta-${index}`, class: 'form-check-input', value: choice })
+      return [check, h('label', { class: 'escolha' }, check, choice)]
+    })
+    const other = input({ placeholder: 'Outra resposta', 'aria-label': `Outra resposta: ${question.text}` })
+    // Escrever outra resposta desfaz a escolha única.
+    if (!question.many) other.addEventListener('input', () => other.value && boxes.forEach(([check]) => { check.checked = false }))
+    box.append(h('fieldset', {}, h('legend', {}, question.text), boxes.map(([, label]) => label), other))
+    return () => [...boxes.filter(([check]) => check.checked).map(([check]) => check.value), other.value.trim()].filter(Boolean).join(', ')
+  })
+  const answer = () => {
+    const answers = Object.fromEntries(request.questions.map((question, index) => [question.text, fields[index]()]))
+    if (Object.values(answers).some((value) => !value)) return toast('Responda todas as perguntas.')
+    return reply(request, 'allow', answers)
+  }
+  box.append(h('div', { class: 'acoes' }, button('Não responder', () => reply(request, 'deny')), button('Responder', answer, { kind: 'primary' })))
+  return box
+}
+
+async function chooseSkill(device, engine, text) {
+  const { commands } = await conexao.ask(device, 'GET', `/agente/skills/${engine}`)
+  if (!commands.length) return toast('As skills aparecem aqui depois da primeira mensagem.')
+  const search = input({ type: 'search', placeholder: 'Buscar', 'aria-label': 'Buscar skills' })
+  const list = h('div', { class: 'lista' })
+  const fill = () => {
+    const words = search.value.toLowerCase().split(/\s+/)
+    const found = commands.filter((item) => words.every((word) => `${item.name} ${item.description}`.toLowerCase().includes(word)))
+    list.replaceChildren(...found.slice(0, 60).map((item) => h('button', { type: 'button', class: 'linha', onclick: () => {
+      text.value = `/${item.name} ${text.value}`
+      panel.close()
+      text.focus()
+    } }, h('span', { class: 'linha-texto' }, h('span', { class: 'linha-titulo' }, `/${item.name}`), h('span', { class: 'linha-detalhe duas' }, item.description)))))
+    if (!found.length) list.append(h('p', { class: 'vazio' }, 'Nada encontrado.'))
+  }
+  search.addEventListener('input', fill)
+  fill()
+  const panel = sheet('Skills e comandos', h('div', { class: 'mb-3' }, search), list)
+}
+
+function menu(device, id) {
+  const now = thread(device, id)
+  if (!now) return toast('Esta conversa ainda não abriu.')
+  const about = overview(device)
+  const name = input({ value: now.title, maxlength: 120, required: true })
+  const mode = select(about.modes, now.mode)
+  const models = about.engines.find((item) => item.key === now.engine)?.models ?? []
+  const model = select([...(models.some(([value]) => value === now.model) ? [] : [[now.model, now.model || 'Modelo padrão']]), ...models], now.model)
+  const save = async () => {
+    if (!name.reportValidity()) return
+    const changes = Object.fromEntries(Object.entries({ title: name.value.trim(), mode: mode.value, model: model.value }).filter(([key, value]) => value !== now[key]))
+    if (Object.keys(changes).length) {
+      await conexao.ask(device, 'POST', `/agente/conversa/${id}`, changes)
+      await load(device)
+      document.querySelector('.topo h1').textContent = title(device, id)
+    }
+    panel.close()
+  }
+  const remove = async () => {
+    panel.close()
+    if (!(await confirm('Excluir conversa?', `“${now.title}” sai do Taskfy. O que o agente já fez nos arquivos continua feito.`, 'Excluir'))) return
+    try {
+      await conexao.ask(device, 'DELETE', `/agente/conversa/${id}`)
+      await load(device).catch(() => {})
+      goBack()
+    } catch (error) { warn(error.message) }
+  }
+  const panel = sheet('Opções da conversa', field('Nome', name), field('Modelo', model), field('Permissões', mode),
+    h('div', { class: 'acoes' }, button('Excluir', remove, { kind: 'danger', icon: 'delete' }), button('Salvar', save, { kind: 'primary' })))
+}

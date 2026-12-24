@@ -1,48 +1,165 @@
 # Taskfy
 
-Taskfy e um aplicativo desktop local-first para organizar tarefas, foco, estudos e rotinas pessoais. Ele funciona offline por padrao, salva os dados no computador do usuario e deixa Google/Gemini como integracoes opcionais.
+Aplicativo de computador para organizar tarefas, foco e estudos. Funciona offline, guarda tudo no seu computador e não pede cadastro. A conexão com o Google é opcional.
 
-![Taskfy dashboard](docs/screenshots/taskfy-dashboard.png)
+![Tela Hoje do Taskfy](docs/screenshots/taskfy-hoje.png)
 
-## Recursos
+## O que ele faz
 
-- Tarefas com categorias, prioridades, notas, imagens, subtarefas, recorrencia simples e timer.
-- Visualizacoes Lista, Kanban e Tabela dentro da area de tarefas.
-- Dashboard com indicadores locais, progresso, XP, streaks e flashcards pendentes.
-- Modo foco com tempo estimado e historico local.
-- Calendario Google opcional via OAuth do proprio usuario.
-- Chat Gemini opcional via API key do proprio usuario, com fallback local quando a IA nao esta configurada.
-- Estante local para EPUB/PDF, progresso de leitura e trechos que podem virar tarefas ou flashcards.
-- Flashcards, baralhos e modo quiz com revisao simples.
-- Player de musica local com fila reordenavel, volume sincronizado, shuffle e loop.
-- Backup local `.zip` sem segredos, tokens ou logs.
-- Lixeira para restaurar ou excluir tarefas permanentemente.
-- Bandeja do sistema opcional para manter notificacoes, foco e musica em segundo plano.
+**Tarefas**
+- Criação em uma linha: `Pagar luz amanhã 18h #casa !alta todo mês` já preenche prazo, categoria, prioridade e repetição.
+- Lista, Kanban com arrastar e soltar, Tabela e Calendário mensal.
+- Subtarefas, notas, imagens, modelos, repetição e lixeira. Concluir, arquivar e mover para a lixeira podem ser desfeitos.
+- Avisos de prazo.
 
-## Primeiro Uso
+**Foco e estudo**
+- Cronômetro de foco que sobrevive ao fechamento do app.
+- Estante de EPUB, PDF e quadrinhos em CBZ ou ZIP. Trechos do texto viram tarefas ou flashcards.
+- Repositórios de livros e mangás: navegue, busque, leia online ou baixe para a estante.
+- Estudar: baralhos com revisão espaçada, múltipla escolha e resposta escrita, tudo também pelo teclado.
+- Cadernos: junte PDF, EPUB, Word, texto e livros da Estante por assunto. A busca mostra o trecho e a página de origem. Com uma IA ligada, também responde perguntas, resume e cria cartões.
+- Importação de cartões em CSV ou TXT (`pergunta;resposta`), inclusive o texto exportado pelo Anki.
+- Player de músicas locais, com fila, ordem aleatória e pastas inteiras.
 
-Na primeira abertura, o Taskfy cria algumas tarefas de exemplo/tutorial. Elas mostram como abrir detalhes, concluir subtarefas, usar foco, configurar segundo plano e explorar integracoes opcionais.
+**Academia**
+- Exercícios de uma lista pronta ou criados por você, e treinos com dias da semana. O treino do dia já abre sozinho.
+- Registro de cada série com carga e repetições, só repetições ou tempo, ao lado do que você fez da última vez.
+- Evolução por exercício: maior carga, volume, estimativa da carga máxima e últimos treinos.
+- No celular, a mesma academia com botões grandes e contagem de descanso. Funciona sem internet e sincroniza com o computador depois.
 
-Essas tarefas sao comuns, locais e apagaveis. Depois que forem excluidas, o app nao recria o tutorial automaticamente.
+**Acompanhamento**
+- Página Hoje com atrasadas, em andamento e próximos dias.
+- Relatórios de tarefas e foco, nível, sequência e conquistas.
 
-## Download
+**Lazer**
+- Spotify: procure e toque músicas, playlists e curtidas, no programa do Spotify deste computador. Mostra o histórico e as mais ouvidas que o Spotify calcula. Pede conta Premium e um [cadastro gratuito](docs/spotify-steam-e-papel-de-parede.md).
+- Jogos: os seus jogos da Steam, com capa e horas jogadas. Um clique abre ou instala.
+- Papéis de parede: troque, sorteie, pause e silencie os do Wallpaper Engine.
 
-Para usuarios finais, baixe o executavel mais recente na pagina de Releases do GitHub.
+**Ferramentas**
+- Saúde do computador: espaço, discos, memória, bateria, antivírus, firewall, atualizações, quedas e drivers.
+- Medições de processador, memória, disco e internet, com o resultado anterior para comparar.
+- Testes de tela, teclado, som, microfone e câmera. Nada é gravado.
 
-No Windows, execute `Taskfy.exe`. O app salva dados em:
+**Câmera**
+- Foto e vídeo em MP4, com 13 filtros, 7 fundos prontos ou uma imagem sua, 9 máscaras e 6 avatares de desenho que acompanham os olhos e a boca.
+- Só liga quando você clica em Ligar câmera. Enquanto está ligada, a imagem fica com moldura e aviso vermelhos. Sair da página ou minimizar a janela desliga.
+- O microfone só é usado se você marcar **Gravar com som**, e só durante a gravação.
+- Tudo é processado no computador. As capturas ficam em `%APPDATA%\Taskfy\camera`, fora do backup e da conexão entre aparelhos.
 
-```text
-%APPDATA%\Taskfy
-```
+**Segurança**
+- Proteção: mostra o que está fraco neste PC, explica por que importa e abre a página certa do Windows. O Taskfy não muda nenhuma configuração.
+- Pentest: aparelhos da rede, portas, análise de site, Nmap, conexões do PC, senhas e arquivos. Cada resultado vem com uma explicação.
+- Laboratório: um site de treino com cinco falhas e a correção de cada uma, sem Docker; OWASP Juice Shop e WebGoat no Docker; e scripts de estudo para ler e mudar. Tudo aberto só para este PC.
+- Estudo: trilha de 8 etapas, com ideias principais, perguntas e prática dentro do Taskfy, e cartões prontos para a página Estudar.
+- OpenHack: o Taskfy abre e fecha o programa se ele já estiver no PC, montado com o Bun. É um projeto separado, com licença AGPL-3.0.
 
-Nenhuma chave de API, token Google, banco local, livro, musica, backup ou log deve ficar dentro do repositorio.
+Fora do próprio PC, toda varredura pede que você confirme que pode testar o alvo. São aceitos um alvo por vez e redes particulares de até 256 endereços.
 
-## Rodar pelo Codigo-Fonte
+**Aparelhos**
+- Conecte seus computadores e o celular com um código. Tarefas, estudos, leitura e anime continuam de onde você parou em qualquer um.
+- Controle um computador pelo celular ou por outro computador: música, volume, abrir programas, bloquear, suspender, reiniciar e desligar. Vem desligado e é liberado em cada computador.
+- Fora de casa, funciona com o Tailscale. Veja o [passo a passo](docs/usar-fora-de-casa.md).
 
-Requisitos:
+**Agente**
+- Converse com o Claude Code usando a sua assinatura, com as suas skills e plugins, ou com o Hermes e o modelo que você escolher. Codex (GPT) e Grok também se conectam.
+- Projetos com pasta e instruções, várias conversas ao mesmo tempo e pedido de confirmação antes de apagar ou enviar algo.
+- Peça em uma conversa, no computador ou no celular, e ele usa o próprio Taskfy: tarefas, foco, Cadernos, cartões, livros, música, som, programas, janelas, jogos da Steam, papel de parede, arquivos dos aparelhos, saúde do computador e notas do Obsidian.
+- Gastos em tokens por mês, por IA e por conversa, com limite.
 
-- Python 3.11 ou superior
-- Windows, Linux ou macOS com suporte ao PySide6
+**Autoevolução**
+- O Taskfy sugere e escreve melhorias no próprio código com o seu Claude Code, testa em uma cópia separada e passa a abrir a versão nova. Vem desligada, com aprovação, teto de uso e volta de versão. Veja [como funciona](docs/autoevolucao.md).
+
+**Aparência**
+- 16 temas, entre escuros, claros, alto contraste e o Holograma, feito de caracteres, em Configurações, Aparência.
+
+## Agente
+
+Em Agente, Conexões, clique em **Entrar** no Claude Code e termine a entrada na janela que abre. O Taskfy usa o programa oficial instalado no computador e não vê a sua senha. O uso sai dos limites do seu plano.
+
+- **Hermes**: agente aberto da [Nous Research](https://github.com/NousResearch/hermes-agent), licença MIT. O Taskfy baixa uma cópia só dele, separada de outra que exista no computador. Precisa de um modelo: OpenRouter, pago por uso, ou um servidor no próprio PC, como o Ollama.
+- **Codex e Grok**: copie o comando, instale pelo PowerShell e entre com a sua conta.
+- **Obsidian**: escolha a pasta das notas. Substituir uma nota guarda a versão antiga em `.trash`.
+- **Plugins e skills**: a aba Plugins busca, instala, desliga e remove os do Claude Code. Dá para instalar todos os da lista ou só os selecionados, com uma confirmação só, e ver o andamento de cada um. Os da sua conta Claude aparecem à parte. Uma skill removida vai para uma pasta guardada, não é apagada.
+- **Outros aparelhos**: ligue em Conexões para usar o agente deste computador pelo celular ou por outro computador do seu grupo. O Taskfy precisa estar aberto nele.
+- **O que ele faz no Taskfy**: usa quase tudo o que você usa: tarefas, foco, academia, globo, Estante, Cadernos, cartões, anime, música, jogos, janelas, programas, arquivos dos aparelhos, Oficina, segurança, backup e aparência. Ver, tocar, abrir telas e programas e mudar a aparência acontece na hora. Criar, mudar, apagar, abrir sites e arquivos, fechar janelas e desligar o computador sempre esperam a sua confirmação, com qualquer IA. O que mexe na janela precisa do Taskfy aberto. Senhas, contas, privacidade, permissões, restaurar backup e testes de invasão continuam só com você. O Spotify fica de fora, porque as regras dele não permitem controle por IA.
+- **Voz**: clique em Falar (ou Ctrl+Espaço), diga o que quer e clique de novo para enviar. A resposta é lida em voz alta. No computador, o [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (licença MIT) entende português sem internet, depois de baixar 199 MB uma vez, com a sua permissão. No celular, funciona o reconhecimento do próprio Android, que pode usar a internet se o português não estiver baixado nele. O microfone só liga quando você aperta, e as confirmações continuam na tela.
+- **Permissões**: "Perguntar antes de agir" é o padrão. "Aceitar edições de arquivos" dispensa a pergunta só para editar. Apagar e enviar para o GitHub sempre perguntam.
+
+Um olho feito de caracteres mostra o que o agente está fazendo: em repouso, ouvindo, pensando, falando, esperando a sua confirmação ou com erro. Cada IA tem uma variação. Fora da página Agente, ele aparece no canto quando a voz está em uso ou quando falta a sua resposta. No código, quem sabe o estado avisa por `window.agent_state.show(...)` (veja `taskfy/ui/agent_state.py`). Sem animações, ele fica parado.
+
+## Anime
+
+Em Anime, Colar link, cole o endereço e o Taskfy monta a lista de episódios, abre cada um e marca o que você já viu.
+
+- **YouTube**: playlists e vídeos, que abrem no próprio YouTube. As playlists do canal oficial Anime Sato já estão em Onde assistir. O YouTube informa só parte das playlists longas.
+- **Serviços oficiais** (Crunchyroll, Netflix, Prime Video, Pluto TV e outros): abrem no site deles, com a sua conta. Informe a quantidade de episódios para marcar os vistos.
+- **Seus vídeos**: escolha uma pasta. O player tem faixas de áudio, legendas embutidas, tela cheia, e continua de onde parou.
+- **Seu servidor Jellyfin**: cole o endereço com usuário e senha. A senha não é guardada. O acesso fica criptografado no computador.
+
+Outros sites não são aceitos.
+
+## Repositórios de leitura
+
+Em Estante, Repositórios, adicione o endereço de um catálogo OPDS 1.x. É o formato de servidores como Komga, Kavita e Calibre, e de bibliotecas públicas como o Project Gutenberg. Se o servidor pedir usuário e senha, a senha fica criptografada no computador, fora do backup, e só é enviada para esse servidor.
+
+- **Ler** abre as páginas direto do servidor, quando ele oferece leitura por página (OPDS-PSE).
+- **Baixar** guarda o EPUB, PDF ou CBZ na estante para ler sem internet.
+- No leitor: setas ou clique nas laterais viram a página, espaço rola, e **Direita para esquerda** segue a ordem dos mangás.
+
+A lista já vem com catálogos prontos. Você pode remover qualquer um e trazer de volta em **Catálogos prontos**:
+
+| Catálogo | Conteúdo | Idioma |
+| --- | --- | --- |
+| Project Gutenberg | Livros em domínio público, com uma lista só dos livros em português | Vários |
+| Give My Regards to Black Jack | Mangá completo, 13 volumes de cerca de 400 MB, distribuído pelo autor, Shuho Sato | Inglês e japonês |
+| Homem-Grilo | HQ de Cadu Simões, licença CC BY-SA | Português |
+| Aturá Camuirá | HQ de Evaristo Ramos, licença CC BY-NC-ND | Português |
+| Pepper&Carrot | HQ de David Revoy, licença CC BY | Português |
+| textos.info | Biblioteca digital aberta | Espanhol |
+| Unglue.it | Livros com licença livre | Principalmente inglês |
+
+Um PDF só de imagens, como um mangá, abre página por página. Nos outros, **Ver páginas** e **Ver texto** trocam o modo de leitura.
+
+O Taskfy não hospeda obras e só sugere catálogos livres. Repositórios de extensões do Mihon não funcionam, porque as extensões são aplicativos de Android.
+
+## Oficina
+
+Junta, separa e diminui PDF, tira páginas, transforma imagens em PDF e converte imagens e áudio. O resultado fica ao lado do arquivo escolhido, e o original não é alterado.
+
+O trabalho é feito pelos programas gratuitos do projeto [ArtCraft](https://github.com/storytold/artcraft) (licenças MIT e Apache 2.0), que também podem ser abertos pela aba Programas: PDF, textos, planilhas, slides, fotos, desenho, vídeo, som, animação e desenho técnico. Cada um é baixado só quando você clica em Instalar, direto da página oficial, e conferido com a soma SHA-256 publicada pelos autores. Eles ficam em `programs`, dentro da pasta de dados, fora do backup.
+
+## Atalhos
+
+| Tecla | Ação |
+| --- | --- |
+| `Ctrl+K` | Buscar tarefas, páginas e comandos |
+| `Ctrl+N` | Nova tarefa |
+| `Ctrl+F` | Buscar na página de tarefas |
+| `Esc` | Fechar a janela aberta |
+| `Espaço`, `1` a `4` | Em Estudar: mostrar a resposta e avaliar o cartão |
+
+## Baixar
+
+Baixe o executável na página de Releases do GitHub e abra. Na primeira vez, o Taskfy cria algumas tarefas de exemplo, que podem ser excluídas.
+
+Os dados ficam em `%APPDATA%\Taskfy` no Windows. Para usar outra pasta, defina a variável `TASKFY_DATA_DIR`.
+
+## Backup
+
+A página Backup cria um `.zip` com tarefas, livros, flashcards, músicas e fotos, e também restaura esse arquivo. Antes de restaurar, o Taskfy guarda uma cópia do que existe. Ele também faz uma cópia diária do banco de dados e mantém as sete mais recentes.
+
+Senhas, chaves, tokens e logs não entram no backup.
+
+## Google (opcional)
+
+**Google Calendar, Drive e Gmail.** Na página Conta, importe um OAuth Client JSON do tipo aplicativo para computador e conecte pelo navegador. O passo a passo está na própria página.
+
+O token é salvo criptografado no computador. O `keyring` do sistema só é usado com `TASKFY_USE_KEYRING=true`. O modo offline, em Configurações, bloqueia essas conexões, os repositórios de leitura e a instalação de programas da Oficina.
+
+## Rodar pelo código
+
+Precisa de Python 3.11 ou mais novo.
 
 ```powershell
 python -m venv venv
@@ -51,62 +168,30 @@ pip install -r requirements.txt
 python -m taskfy
 ```
 
-No Linux/macOS:
+No Linux e no macOS, ative com `source venv/bin/activate`.
 
-```bash
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-python -m taskfy
-```
-
-## Integracoes Opcionais
-
-### Gemini
-
-Abra `IA Gemini`, crie uma chave no Google AI Studio, cole no campo da tela e clique em validar.
-
-A chave e salva localmente em arquivo criptografado. O `keyring` do sistema e opcional e so e usado quando `TASKFY_USE_KEYRING=true`.
-
-### Google Calendar, Drive e Gmail
-
-Abra `Calendario` ou `Conta`, importe um OAuth Client JSON do tipo Desktop App e conecte pelo navegador.
-
-O Taskfy nao pede senha Google dentro do app. O arquivo OAuth e os tokens ficam na pasta local de dados e nao entram em backups.
-
-## Segundo Plano
-
-Por padrao, fechar a janela encerra o Taskfy.
-
-Em `Configuracoes > Segundo plano`, o usuario pode ativar:
-
-- manter rodando ao fechar;
-- iniciar minimizado na bandeja;
-- exibir notificacoes em segundo plano.
-
-Quando ativado, o app fica na bandeja do sistema para manter notificacoes, foco e musica ativos.
-
-## Privacidade
-
-- O app e local-first e funciona sem conta.
-- Dados ficam no computador do usuario.
-- Backups ignoram `secrets`, tokens e logs.
-- Logs mascaram padroes de chaves e tokens.
-- Modo offline bloqueia integracoes opcionais de rede.
-- Modo privacidade oculta dados pessoais na interface e reduz contexto enviado para IA.
-
-## Build do Executavel
-
-Para gerar `dist/Taskfy.exe` localmente:
+## Desenvolvimento
 
 ```powershell
-.\venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+ruff check .
+pytest
+```
+
+| Pasta | Conteúdo |
+| --- | --- |
+| `taskfy/core` | Regras, banco de dados e serviços, sem interface |
+| `taskfy/integrations` | Google e catálogos de leitura |
+| `taskfy/ui` | Janela, páginas, componentes e temas |
+| `tests` | Testes de regras e de interface |
+
+Para gerar `dist/Taskfy.exe`:
+
+```powershell
 pip install -e ".[build]"
 pyinstaller packaging\pyinstaller_taskfy.spec --clean --noconfirm
 ```
 
-O icone do executavel fica em `packaging/taskfy.ico`.
-
-## Licenca
+## Licença
 
 Veja [LICENSE](LICENSE).

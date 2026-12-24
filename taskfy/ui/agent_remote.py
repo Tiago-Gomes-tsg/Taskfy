@@ -1,0 +1,547 @@
+"""The agent of one computer, used from the other devices of the group.
+
+`AgentDoor` answers the other devices. `RemoteComputer` is the other side: the agent of another computer,
+with the methods and signals the Agente page uses.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import asdict, dataclass, field
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from taskfy.core.errors import NotFoundError, TaskfyError, ValidationError
+from taskfy.core.models.entities import AgentMessage, AgentProject, AgentThread
+from taskfy.core.services.agent_service import MODES
+from taskfy.integrations.agents.engines import ENGINES
+from taskfy.integrations.agents.events import Command, Option, PermissionAsked, Question
+from taskfy.integrations.agents.plugins import Plugin
+from taskfy.link.errors import LinkError
+from taskfy.ui.agent_runner import AgentRunner, Live
+from taskfy.ui.door import Door, number
+from taskfy.ui.utils.worker import run_in_background
+
+ALLOWED = "agent.remote"
+SHOWN = 200  # Messages sent when a device opens a conversation.
+TEXT_LIMIT = 100_000
+DETAIL_LIMIT = 20_000
+
+
+class AgentDoor(Door):
+    """Answers `/agente` for the other devices. The conversations live in the interface thread."""
+
+    allowed_key = ALLOWED
+    refusal = (
+        "O agente deste computador não está liberado. No computador, abra Agente, Conexões, e ligue o uso"
+        " pelos seus aparelhos."
+    )
+
+    def __init__(self, services, runner: AgentRunner, parent=None):
+        super().__init__(services.settings_service, parent)
+        self.service = services.agent_service
+        self.runner = runner
+        here, away = self._here, self._away
+        for method, path, handler in (
+            ("GET", "/agente", here(lambda request: self._overview())),
+            ("GET", "/agente/conversa/<id>", here(self._conversation)),
+            ("POST", "/agente/conversa/<id>", here(self._edit)),
+            ("DELETE", "/agente/conversa/<id>", here(self._delete)),
+            ("POST", "/agente/mensagem", here(self._send)),
+            ("POST", "/agente/parar", here(self._stop)),
+            ("POST", "/agente/resposta", here(self._answer)),
+            ("POST", "/agente/projeto", here(self._save_project)),
+            ("DELETE", "/agente/projeto/<id>", here(self._delete_project)),
+            ("GET", "/agente/skills/<ia>", here(self._commands)),
+            ("GET", "/agente/plugins", away(self._plugins)),
+            ("POST", "/agente/plugins", away(self._change_plugin)),
+            ("GET", "/agente/plugins/instalacao", away(self._installation)),
+            ("POST", "/agente/plugins/instalacao", away(self._install)),
+            ("DELETE", "/agente/plugins/instalacao", away(self._stop_installing)),
+        ):
+            services.link.routes.add(method, path, handler)
+
+    # What is seen
+
+    def _state(self, thread_id: int) -> str:
+        if self.runner.waiting(thread_id):
+            return "waiting"
+        return "busy" if self.runner.busy(thread_id) else ""
+
+    def _overview(self) -> dict:
+        service = self.service
+        engines = [
+            {"key": key, "name": ENGINES[key].name, "models": service.offer(key)[0]}
+            for key in service.installed_engines()
+        ]
+        return {
+            "engines": engines,
+            "engine": service.default_engine() if engines else "",
+            "modes": list(MODES.items()),
+            "projects": [asdict(item) for item in service.list_projects()],
+            "threads": [self._thread(item) for item in service.list_threads()],
+            "tokens": service.month_tokens(),
+            "limit": service.monthly_limit(),
+        }
+
+    def _thread(self, thread: AgentThread) -> dict:
+        shown = ("id", "project_id", "engine", "title", "model", "mode", "created_at", "updated_at")
+        return {key: getattr(thread, key) for key in shown} | {"state": self._state(thread.id)}
+
+    def _conversation(self, request) -> dict:
+        """Messages from `desde` on. `next` is where the following request should start."""
+        thread = self.service.get_thread(number(request.params["id"], "conversa"))
+        since = number(request.query.get("desde") or 0, "desde")
+        limit = max(1, number(request.query.get("limite") or SHOWN, "limite"))
+        everything = self.service.list_messages(thread.id)
+        messages = [item for item in everything if item.id >= since]
+        earlier = 0 if since else max(0, len(messages) - limit)
+        live = self.runner.get(thread.id)
+        busy = bool(live and live.busy)
+        # A tool in use still changes its message.
+        pending = [step.id for step in live.steps.values()] if live else []
+        last = everything[-1].id + 1 if everything else 0
+        return {
+            "thread": self._thread(thread),
+            "messages": [
+                {"id": item.id, "role": item.role, "text": item.text, "detail": item.detail[:DETAIL_LIMIT],
+                 "created_at": item.created_at}
+                for item in messages[earlier:]
+            ],
+            "earlier": earlier,
+            "next": min([last, *pending]),
+            "busy": busy,
+            "opening": bool(busy and live.opening),
+            "writing": live.text if live else "",
+            "asked": [asdict(item) for item in live.asked[:1]] if live else [],
+        }  # fmt: skip
+
+    def _commands(self, request) -> dict:
+        return {"commands": [asdict(item) for item in self.runner.commands(request.params["ia"])]}
+
+    # What is done
+
+    def _send(self, request) -> dict:
+        data = request.json()
+        text = str(data.get("text") or "").strip()
+        if not text or len(text) > TEXT_LIMIT:
+            raise ValidationError("Escreva uma mensagem.")
+        if self.service.limit_reached() and not data.get("over_limit"):
+            raise LinkError("O limite de tokens deste mês foi atingido.", 409)
+        if data.get("thread"):
+            thread = self.service.get_thread(number(data["thread"], "conversa"))
+            if self.runner.busy(thread.id):
+                raise ValidationError("O agente ainda está trabalhando nesta conversa.")
+            self.runner.send(thread, text)
+            return {"thread": thread.id}
+        engine, mode = str(data.get("engine") or ""), str(data.get("mode") or "ask")
+        if engine not in self.service.installed_engines() or mode not in MODES:
+            raise ValidationError("Escolha uma IA que esteja conectada neste computador.")
+        project = number(data["project"], "projeto") if data.get("project") else None
+        if project and project not in {item.id for item in self.service.list_projects()}:
+            raise NotFoundError("Este projeto não existe mais.")
+        thread = self.service.create_thread(project, engine, text, str(data.get("model") or "")[:200], mode)
+        try:
+            self.runner.send(thread, text)
+        except TaskfyError:
+            self.service.delete_thread(thread.id)
+            raise
+        return {"thread": thread.id}
+
+    def _stop(self, request) -> dict:
+        self.runner.stop(number(request.json().get("thread"), "conversa"))
+        return {}
+
+    def _answer(self, request) -> dict:
+        data = request.json()
+        thread_id = number(data.get("thread"), "conversa")
+        live = self.runner.get(thread_id)
+        asked = next((item for item in live.asked if item.id == data.get("request")), None) if live else None
+        if not asked:
+            raise NotFoundError("O agente não espera mais esta resposta.")
+        option, answers = str(data.get("option") or ""), data.get("answers")
+        if option not in {item.id for item in asked.options} | ({"allow", "deny"} if asked.questions else set()):
+            raise ValidationError("Resposta inválida.")
+        if answers is not None:
+            answers = {str(key): str(value) for key, value in dict(answers).items()}
+        self.runner.answer(thread_id, asked, option, answers)
+        return {}
+
+    def _edit(self, request) -> dict:
+        thread = self.service.get_thread(number(request.params["id"], "conversa"))
+        data = request.json()
+        if "title" in data:
+            self.service.rename_thread(thread.id, str(data["title"]))
+        if data.get("mode") in MODES:
+            self.runner.set_mode(thread.id, data["mode"])
+        if "model" in data:
+            self.runner.set_model(thread.id, str(data["model"])[:200])
+        self.runner.state_changed.emit(thread.id)
+        return {}
+
+    def _delete(self, request) -> dict:
+        thread = self.service.get_thread(number(request.params["id"], "conversa"))
+        self.runner.close(thread.id)
+        self.service.delete_thread(thread.id)
+        self.runner.removed.emit()
+        return {}
+
+    def _save_project(self, request) -> dict:
+        data = request.json()
+        project = number(data["id"], "projeto") if data.get("id") else None
+        texts = [str(data.get(key) or "") for key in ("name", "folder", "instructions")]
+        saved = self.service.save_project(project, *texts)
+        self.runner.close_idle(project=saved.id)
+        self.runner.removed.emit()
+        return {"id": saved.id}
+
+    def _delete_project(self, request) -> dict:
+        project = number(request.params["id"], "projeto")
+        self.runner.close_project(project)
+        self.service.delete_project(project)
+        self.runner.removed.emit()
+        return {}
+
+    # Plugins
+
+    def _plugins(self, request) -> dict:
+        plugins, text = self.service.plugins, request.query.get("busca", "").strip()
+        if text:
+            return {"found": [asdict(item) for item in plugins.find(text)]}
+        installed: list[Plugin] = [item for item in plugins.list(fresh=True) if item.installed]
+        return {
+            "installed": [asdict(item) for item in installed if not item.managed],
+            "managed": sum(item.managed for item in installed),
+            "account": [asdict(item) for item in installed if item.managed],
+            "offered": [asdict(item) for item in plugins.find("", 20)],
+            "skills": [asdict(item) for item in plugins.skills()],
+        }
+
+    def _change_plugin(self, request) -> dict:
+        data = request.json()
+        self.service.plugins.change(str(data.get("action")), str(data.get("id")))
+        self._use_new_plugins()
+        return {}
+
+    def _use_new_plugins(self) -> None:
+        self._in_interface(lambda: self.runner.close_idle(engine="claude") or {})
+
+    def _installation(self, _request=None) -> dict:
+        active, steps = self.service.plugins.progress()
+        return {"active": active, "steps": [asdict(step) for step in steps]}
+
+    def _install(self, request) -> dict:
+        wanted = request.json().get("ids")
+        self.service.plugins.install_all(map(str, wanted if isinstance(wanted, list) else ()), self._use_new_plugins)
+        return self._installation()
+
+    def _stop_installing(self, _request) -> dict:
+        self.service.plugins.stop_installing()
+        self.service.plugins.forget_progress()
+        return self._installation()
+
+
+@dataclass
+class _Conversation:
+    live: Live
+    messages: dict[int, AgentMessage] = field(default_factory=dict)
+    next: int = 0
+
+
+class RemoteComputer(QObject):
+    """The agent of another computer. Shows what was last heard from it and asks again by itself."""
+
+    message_added = Signal(object)
+    message_changed = Signal(object)
+    text_changed = Signal(int, str)
+    state_changed = Signal(int)
+    finished = Signal(int, bool)
+    loaded = Signal()  # The first answer arrived, or the reason why there is none changed.
+    failed = Signal(str)
+
+    def __init__(self, link, device_id: str, name: str, active: Callable[[], bool], parent=None):
+        super().__init__(parent)
+        self.link = link
+        self.device_id = device_id
+        self.name = name
+        self.problem = ""
+        self._active = active
+        self._data: dict = {}
+        self._conversations: dict[int, _Conversation] = {}
+        self._commands: dict[str, list[Command]] = {}
+        self._watched: int | None = None
+        self._answered: set[tuple[int, str]] = set()
+        self._asking = self._again = self._closed = False
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._tick)
+
+    def open(self) -> None:
+        self._closed = False
+        self.poll()
+
+    def close_all(self) -> None:
+        """Stop asking. The conversations go on in the other computer."""
+        self._closed = True
+        self._timer.stop()
+
+    def watch(self, thread_id: int | None) -> None:
+        self._watched = thread_id
+        if thread_id:
+            self.poll()
+
+    # Asking
+
+    def _tick(self) -> None:
+        if self._active():
+            self.poll()
+        else:
+            self._timer.start(2000)
+
+    def poll(self) -> None:
+        if self._closed:
+            return
+        if self._asking:
+            self._again = True
+            return
+        self._asking, self._again = True, False
+        self._timer.stop()
+        watched = self._watched
+        since = self._conversations[watched].next if watched in self._conversations else 0
+
+        def ask() -> tuple[dict, dict | None]:
+            overview = self.link.ask(self.device_id, "GET", "/agente")
+            if not watched or watched not in {item["id"] for item in overview["threads"]}:
+                return overview, None
+            path = f"/agente/conversa/{watched}?desde={since}"
+            return overview, self.link.ask(self.device_id, "GET", path)
+
+        def done(answer: tuple[dict, dict | None]) -> None:
+            first = not self._data or bool(self.problem)
+            self.problem = ""
+            before, self._data = self._data.get("threads"), answer[0]
+            if first:
+                self.loaded.emit()
+            if answer[1] and watched == self._watched:
+                self._hear(watched, answer[1])
+            elif watched or before != self._data["threads"]:
+                self.state_changed.emit(watched or 0)
+            self._next()
+
+        def fail(error: str) -> None:
+            if error != self.problem:
+                self.problem = error
+                self.loaded.emit()
+            self._next()
+
+        run_in_background(self, ask, done, fail)
+
+    def _next(self) -> None:
+        self._asking = False
+        if self._closed:
+            return
+        if self._again:
+            self.poll()
+            return
+        self._timer.start(900 if self._watched and self.busy(self._watched) else 5000)
+
+    def _hear(self, thread_id: int, answer: dict) -> None:
+        known = self._conversations.get(thread_id)
+        engine = answer["thread"]["engine"]
+        found = known or _Conversation(Live(0, engine, None))
+        self._conversations[thread_id] = found
+        live, was_busy = found.live, found.live.busy
+        for item in answer["messages"]:
+            message = AgentMessage(
+                item["id"], thread_id, item["role"], item["text"], item["detail"], item["created_at"]
+            )
+            before = found.messages.get(message.id)
+            found.messages[message.id] = message
+            if not before:
+                self.message_added.emit(message)
+            elif before != message:
+                self.message_changed.emit(message)
+        found.next = answer["next"]
+        live.busy, live.opening, live.text = answer["busy"], answer["opening"], answer["writing"]
+        asked = [_permission(item) for item in answer["asked"]]
+        live.asked = [item for item in asked if (thread_id, item.id) not in self._answered]
+        self.text_changed.emit(thread_id, live.text)
+        self.state_changed.emit(thread_id)
+        if was_busy and not live.busy:
+            self.finished.emit(thread_id, True)
+
+    def _do(
+        self, method: str, path: str, data: dict | None = None, done: Callable[[dict], object] | None = None
+    ) -> None:
+        def finished(answer: dict) -> None:
+            if done:
+                done(answer)
+            self.poll()
+
+        def fail(error: str) -> None:
+            self.failed.emit(error)
+            self.poll()
+
+        run_in_background(self, lambda: self.link.ask(self.device_id, method, path, data), finished, fail)
+
+    # What the page reads
+
+    @property
+    def ready(self) -> bool:
+        return bool(self._data) and not self.problem
+
+    def installed_engines(self) -> list[str]:
+        return [item["key"] for item in self._data.get("engines", []) if item["key"] in ENGINES]
+
+    def default_engine(self) -> str:
+        chosen, known = self._data.get("engine", ""), self.installed_engines()
+        return chosen if chosen in known else next(iter(known), "")
+
+    def offer(self, engine: str) -> tuple[list[tuple[str, str]], list[Command]]:
+        found = next((item for item in self._data.get("engines", []) if item["key"] == engine), {})
+        return [(value, name) for value, name in found.get("models", [])], self.commands(engine)
+
+    def commands(self, engine: str) -> list[Command]:
+        return self._commands.get(engine, [])
+
+    def load_commands(self, engine: str, done: Callable[[], object]) -> None:
+        def keep(answer: dict) -> None:
+            self._commands[engine] = [Command(item["name"], item["description"]) for item in answer["commands"]]
+            done()
+
+        self._do("GET", f"/agente/skills/{engine}", done=keep)
+
+    def list_projects(self) -> list[AgentProject]:
+        return [AgentProject(**item) for item in self._data.get("projects", [])]
+
+    def list_threads(self) -> list[AgentThread]:
+        return [_thread(item) for item in self._data.get("threads", []) if item["engine"] in ENGINES]
+
+    def get_thread(self, thread_id: int) -> AgentThread:
+        found = next((item for item in self.list_threads() if item.id == thread_id), None)
+        if not found:
+            raise NotFoundError("Esta conversa não existe mais.")
+        return found
+
+    def list_messages(self, thread_id: int) -> list[AgentMessage]:
+        found = self._conversations.get(thread_id)
+        return [found.messages[key] for key in sorted(found.messages)] if found else []
+
+    def limit_reached(self) -> bool:
+        return bool(self._data.get("limit")) and self._data["tokens"] >= self._data["limit"]
+
+    def get(self, thread_id: int) -> Live | None:
+        found = self._conversations.get(thread_id)
+        return found.live if found else None
+
+    def _state(self, thread_id: int) -> str:
+        return next((item["state"] for item in self._data.get("threads", []) if item["id"] == thread_id), "")
+
+    def busy(self, thread_id: int) -> bool:
+        if thread_id == self._watched and (live := self.get(thread_id)):
+            return live.busy
+        return self._state(thread_id) != ""
+
+    def waiting(self, thread_id: int) -> bool:
+        return self._state(thread_id) == "waiting"
+
+    # What the page does
+
+    def send(self, message: dict, done: Callable[[int], object], fail: Callable[[str], object]) -> None:
+        def sent(answer: dict) -> None:
+            done(int(answer["thread"]))
+            self.poll()
+
+        run_in_background(
+            self,
+            lambda: self.link.ask(
+                self.device_id, "POST", "/agente/mensagem", message | {"over_limit": self.limit_reached()}
+            ),
+            sent,
+            fail,
+        )
+
+    def stop(self, thread_id: int) -> None:
+        self._do("POST", "/agente/parar", {"thread": thread_id})
+
+    def answer(self, thread_id: int, request: PermissionAsked, option_id: str, answers: dict | None = None) -> None:
+        self._answered.add((thread_id, request.id))
+        if live := self.get(thread_id):
+            live.asked = [item for item in live.asked if item != request]
+        self.state_changed.emit(thread_id)
+        data = {"thread": thread_id, "request": request.id, "option": option_id, "answers": answers}
+
+        def fail(error: str) -> None:
+            # Without this the question would never be shown again.
+            self._answered.discard((thread_id, request.id))
+            self.failed.emit(error)
+            self.poll()
+
+        run_in_background(
+            self,
+            lambda: self.link.ask(self.device_id, "POST", "/agente/resposta", data),
+            lambda _answer: self.poll(),
+            fail,
+        )
+
+    def _edit(self, thread_id: int, **changes: str) -> None:
+        for item in self._data.get("threads", []):
+            if item["id"] == thread_id:
+                item.update(changes)
+        self._do("POST", f"/agente/conversa/{thread_id}", changes)
+
+    def rename_thread(self, thread_id: int, title: str) -> None:
+        if not title.strip():
+            raise ValidationError("Informe um nome para a conversa.")
+        self._edit(thread_id, title=title.strip())
+
+    def set_mode(self, thread_id: int, mode: str) -> None:
+        self._edit(thread_id, mode=mode)
+
+    def set_model(self, thread_id: int, model: str) -> None:
+        self._edit(thread_id, model=model)
+
+    def delete_thread(self, thread_id: int) -> None:
+        with suppress(KeyError):
+            self._data["threads"] = [item for item in self._data["threads"] if item["id"] != thread_id]
+        self._do("DELETE", f"/agente/conversa/{thread_id}")
+
+    def save_project(self, project_id: int | None, name: str, folder: str, instructions: str) -> None:
+        if not name.strip():
+            raise ValidationError("Informe um nome para o projeto.")
+        self._do(
+            "POST",
+            "/agente/projeto",
+            {"id": project_id, "name": name, "folder": folder, "instructions": instructions},
+        )
+
+    def delete_project(self, project_id: int) -> None:
+        self._do("DELETE", f"/agente/projeto/{project_id}")
+
+    def close(self, thread_id: int) -> None:
+        """The other computer closes its own programs."""
+
+    def close_project(self, project_id: int) -> None:
+        pass
+
+    def close_idle(self, **_which) -> None:
+        pass
+
+
+def _thread(item: dict) -> AgentThread:
+    known = {key: item[key] for key in item if key in AgentThread.__dataclass_fields__}
+    return AgentThread(session_id="", usage_total="", **known)
+
+
+def _permission(item: dict) -> PermissionAsked:
+    return PermissionAsked(
+        item["id"],
+        item["title"],
+        item["detail"],
+        tuple(Option(**option) for option in item["options"]),
+        tuple(
+            Question(question["text"], tuple(question["choices"]), question["many"])
+            for question in item["questions"]
+        ),
+    )

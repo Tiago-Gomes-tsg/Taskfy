@@ -1,0 +1,1 @@
+"""Holograms made of characters."""

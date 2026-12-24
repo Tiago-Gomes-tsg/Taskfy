@@ -5,7 +5,10 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot
+from shiboken6 import isValid
+
+from taskfy.ui.motion import track_work
 
 
 class WorkerSignals(QObject):
@@ -37,3 +40,32 @@ class Worker(QRunnable):
     def _emit_failed(self, message: str) -> None:
         with suppress(RuntimeError):
             self.signals.failed.emit(message)
+
+
+_running: set[Worker] = set()
+
+
+def run_in_background(
+    owner: QObject,
+    callback: Callable[[], Any],
+    done: Callable[[Any], object] | None = None,
+    failed: Callable[[str], object] | None = None,
+    pool: QThreadPool | None = None,
+) -> None:
+    """Run `callback` in a thread and report back in the interface thread.
+
+    Nothing is reported when `owner` was destroyed in the meantime.
+    """
+    worker = Worker(callback)
+    _running.add(worker)
+    ended = track_work()
+
+    def report(handler: Callable | None, value: object, good: bool) -> None:
+        _running.discard(worker)
+        ended(good)
+        if handler and isValid(owner):
+            handler(value)
+
+    worker.signals.finished.connect(lambda result: report(done, result, True))
+    worker.signals.failed.connect(lambda error: report(failed, error, False))
+    (pool or QThreadPool.globalInstance()).start(worker)

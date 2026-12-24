@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import atexit
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,31 +13,73 @@ from taskfy.core.database.schema import (
     DEFAULT_TEMPLATES,
     SCHEMA_SQL,
 )
+from taskfy.core.text import fold
 from taskfy.core.time_utils import utc_now_iso
 
 
 def connect(db_path: Path) -> sqlite3.Connection:
     if str(db_path) != ":memory:":
         db_path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(db_path)
+    # Only one thread uses it at a time, but not always the same one.
+    connection = sqlite3.connect(db_path, check_same_thread=False)
     connection.row_factory = sqlite3.Row
+    connection.create_function("fold", 1, fold, deterministic=True)
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA journal_mode = WAL")
     connection.execute("PRAGMA synchronous = NORMAL")
     return connection
 
 
+class _Idle:
+    """Open connections waiting for the next use.
+
+    Opening the file takes longer than most queries, and closing the last connection writes the whole log back
+    to the disk. One screen makes dozens of queries, so doing both every time stopped the interface.
+    """
+
+    KEEP = 4
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._found: dict[Path, list[sqlite3.Connection]] = {}
+
+    def take(self, db_path: Path) -> sqlite3.Connection | None:
+        with self._lock:
+            waiting = self._found.get(db_path)
+            return waiting.pop() if waiting else None
+
+    def give(self, db_path: Path, connection: sqlite3.Connection) -> None:
+        with self._lock:
+            waiting = self._found.setdefault(db_path, [])
+            if len(waiting) < self.KEEP:
+                waiting.append(connection)
+                return
+        connection.close()
+
+    def close(self, db_path: Path | None = None) -> None:
+        with self._lock:
+            paths = [db_path] if db_path else list(self._found)
+            closing = [connection for path in paths for connection in self._found.pop(path, [])]
+        for connection in closing:
+            connection.close()
+
+
+_idle = _Idle()
+close_connections = _idle.close  # For when the file itself will be replaced or removed.
+atexit.register(close_connections)
+
+
 @contextmanager
 def connection_scope(db_path: Path) -> Iterator[sqlite3.Connection]:
-    connection = connect(db_path)
+    connection = _idle.take(db_path) or connect(db_path)
     try:
         yield connection
         connection.commit()
-    except Exception:
+    except BaseException:
         connection.rollback()
-        raise
-    finally:
         connection.close()
+        raise
+    _idle.give(db_path, connection)
 
 
 def initialize_database(db_path: Path, *, seed_sample_data: bool = True) -> None:
@@ -129,18 +173,18 @@ def _seed_sample_tasks(connection: sqlite3.Connection, now: str) -> None:
             "notes": "Dica: use Ctrl+K para abrir a paleta de comandos.",
             "subtasks": [
                 "Abrir esta tarefa",
-                "Marcar uma subtarefa como concluida",
-                "Experimentar o botao de foco",
+                "Marcar uma subtarefa como concluída",
+                "Experimentar o botão de foco",
             ],
         },
         {
             "title": "Organize uma tarefa real",
-            "description": "Crie uma tarefa sua, escolha categoria/prioridade e teste as visoes Lista, Kanban e Tabela.",
+            "description": "Crie uma tarefa sua, escolha categoria e prioridade e teste as visões Lista, Kanban e Tabela.",
             "category": "Projetos",
             "priority": "Sem prioridade",
             "icon_name": "kanban",
             "estimated_minutes": 25,
-            "notes": "As tarefas de exemplo sao locais e apagaveis.",
+            "notes": "Atalho: na página Hoje, escreva \"Pagar luz amanhã 18h #casa\" e tecle Enter.",
             "subtasks": [
                 "Criar uma nova tarefa",
                 "Mover no Kanban",
@@ -148,31 +192,31 @@ def _seed_sample_tasks(connection: sqlite3.Connection, now: str) -> None:
             ],
         },
         {
-            "title": "Configure notificacoes e segundo plano",
-            "description": "Abra Configuracoes > Segundo plano para decidir se o Taskfy continua na bandeja quando fechado.",
+            "title": "Configure notificações e segundo plano",
+            "description": "Abra Configurações > Segundo plano para decidir se o Taskfy continua na bandeja quando fechado.",
             "category": "Casa",
             "priority": "Baixa",
             "icon_name": "notification",
             "estimated_minutes": 5,
-            "notes": "Por padrao o app fecha normalmente. Ative segundo plano apenas se quiser notificacoes mesmo com a janela fechada.",
+            "notes": "Por padrão o app fecha normalmente. Ative o segundo plano se quiser notificações com a janela fechada.",
             "subtasks": [
-                "Abrir Configuracoes",
+                "Abrir Configurações",
                 "Revisar Segundo plano",
-                "Ajustar antecedencia de notificacoes",
+                "Ajustar antecedência das notificações",
             ],
         },
         {
             "title": "Explore recursos opcionais",
-            "description": "Gemini e Google Calendar sao opcionais. Cada usuario pode colocar a propria chave ou OAuth JSON dentro do app.",
+            "description": "O Google Calendar, o Drive e o Gmail são opcionais. A conexão fica na página Conta.",
             "category": "Estudos",
             "priority": "Sem prioridade",
-            "icon_name": "ai",
+            "icon_name": "calendar",
             "estimated_minutes": 15,
-            "notes": "Nada disso e necessario para usar tarefas, foco, livros, musicas, flashcards e backups locais.",
+            "notes": "Nada disso é necessário para usar tarefas, foco, livros, músicas, flashcards e backups locais.",
             "subtasks": [
-                "Abrir IA Gemini para ver o tutorial de chave",
-                "Abrir Calendario para ver o tutorial OAuth",
-                "Usar Backup para criar uma copia local",
+                "Conhecer a Estante e a página Estudar",
+                "Abrir Conta para ver como conectar o Google",
+                "Usar Backup para criar uma cópia local",
             ],
         },
     ]

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from taskfy.core.errors import NotFoundError
+from taskfy.core.errors import NotFoundError, unique_name
 from taskfy.core.file_validation import (
     MAX_CATEGORY_NAME_LENGTH,
     clean_limited_text,
@@ -26,24 +26,26 @@ class CategoryService:
             "um nome para a categoria",
             required=True,
         )
-        category = self.categories.create(name, normalize_hex_color(color, "#EFA1B5"), icon_name)
+        with unique_name("uma categoria"):
+            category = self.categories.create(name, normalize_hex_color(color, "#EFA1B5"), icon_name)
         self.activity.record("created", "category", category.id, category.name)
         return category
 
     def update_category(
         self, category_id: int, name: str, color: str, icon_name: str | None = "category"
     ) -> Category:
-        category = self.categories.update(
-            category_id,
-            clean_limited_text(
-                name,
-                MAX_CATEGORY_NAME_LENGTH,
-                "um nome para a categoria",
-                required=True,
-            ),
-            normalize_hex_color(color, "#EFA1B5"),
-            icon_name,
-        )
+        with unique_name("uma categoria"):
+            category = self.categories.update(
+                category_id,
+                clean_limited_text(
+                    name,
+                    MAX_CATEGORY_NAME_LENGTH,
+                    "um nome para a categoria",
+                    required=True,
+                ),
+                normalize_hex_color(color, "#EFA1B5"),
+                icon_name,
+            )
         if not category:
             raise NotFoundError("Categoria não encontrada.")
         self.activity.record("updated", "category", category.id, category.name)

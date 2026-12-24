@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from taskfy.core.models.entities import Book
 from taskfy.core.repositories.base import BaseRepository
+from taskfy.core.text import fold
 from taskfy.core.time_utils import utc_now_iso
 
 
@@ -40,16 +41,20 @@ class BookRepository(BaseRepository):
             row = connection.execute("SELECT * FROM books WHERE file_path = ?", (file_path,)).fetchone()
         return Book.from_row(row) if row else None
 
-    def list_books(self, *, search: str | None = None, kind: str | None = None) -> list[Book]:
+    def known_paths(self) -> set[str]:
+        with self.scope() as connection:
+            return {row["file_path"] for row in connection.execute("SELECT file_path FROM books")}
+
+    def list_books(self, *, search: str | None = None, kinds: tuple[str, ...] = ()) -> list[Book]:
         clauses = ["archived_at IS NULL"]
         params: list[object] = []
         if search:
-            clauses.append("(LOWER(title) LIKE ? OR LOWER(author) LIKE ?)")
-            term = f"%{search.lower()}%"
+            clauses.append("(fold(title) LIKE ? OR fold(author) LIKE ?)")
+            term = f"%{fold(search)}%"
             params.extend([term, term])
-        if kind:
-            clauses.append("kind = ?")
-            params.append(kind)
+        if kinds:
+            clauses.append(f"kind IN ({', '.join('?' for _ in kinds)})")
+            params.extend(kinds)
         sql = "SELECT * FROM books WHERE " + " AND ".join(clauses)
         sql += " ORDER BY favorite DESC, updated_at DESC"
         with self.scope() as connection:

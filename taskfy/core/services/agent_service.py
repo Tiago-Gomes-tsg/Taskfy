@@ -1,0 +1,462 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC
+from pathlib import Path
+
+from taskfy.core.errors import (
+    IntegrationUnavailableError,
+    NotFoundError,
+    TaskfyError,
+    ValidationError,
+    unique_name,
+)
+from taskfy.core.file_validation import clean_limited_text
+from taskfy.core.models.entities import AgentMessage, AgentProject, AgentThread
+from taskfy.core.repositories.agent_repository import AgentRepository
+from taskfy.core.services.settings_service import SettingsService
+from taskfy.core.time_utils import local_now, utc_now_iso
+from taskfy.core.vault import Vault
+from taskfy.integrations.agents.acp import AcpAgent
+from taskfy.integrations.agents.claude_code import ClaudeAgent, needs_login
+from taskfy.integrations.agents.engines import (
+    ENGINES,
+    OPENROUTER,
+    HermesHome,
+    claude_signed_in,
+    find_program,
+    open_console,
+    tools_command,
+    tools_env,
+)
+from taskfy.integrations.agents.events import Command, Event, Launch, Tokens
+from taskfy.integrations.agents.plugins import ClaudePlugins
+from taskfy.integrations.agents.process import NO_WINDOW, clean_env, kill_tree
+from taskfy.integrations.agents.tools_server import VAULT_SETTING
+
+HERMES_KEY = "agent_hermes_key"
+CLAUDE_READY = "agent.claude_ready"
+MODES = {"ask": "Perguntar antes de agir", "edits": "Aceitar edições de arquivos", "plan": "Só planejar"}
+GUIDE = (
+    "Você é o assistente do Taskfy, a central de comando do usuário no computador e no celular. As ferramentas "
+    "'taskfy' controlam o próprio programa: tarefas, foco, Cadernos, cartões, livros, música, som, programas, janelas, jogos, arquivos "
+    "dos aparelhos, saúde do computador, energia e notas do Obsidian. Quando ele pedir algo que uma delas faz, use a "
+    "ferramenta em vez de comandos do sistema, e diga em uma frase o que aconteceu. Nunca diga que fez algo sem a "
+    "resposta da ferramenta. Responda em português do Brasil, a não ser que ele "
+    "escreva em outra língua."
+)
+
+
+@dataclass(frozen=True)
+class EngineState:
+    key: str
+    name: str
+    account: str
+    installed: bool
+    ready: bool
+    note: str
+
+
+class AgentService:
+    def __init__(self, agents: AgentRepository, settings: SettingsService, folder: Path, data_dir: Path):
+        self.agents = agents
+        self.settings = settings
+        self.folder = folder
+        self.data_dir = data_dir
+        self.hermes = HermesHome(folder)
+        # How the tools of a conversation reach the open window. Filled by it.
+        self.window_env: Callable[[], dict[str, str]] = dict
+        self.plugins = ClaudePlugins(lambda: self._program("claude"), folder)
+
+    # Projects and conversations
+
+    def list_projects(self) -> list[AgentProject]:
+        return self.agents.list_projects()
+
+    def save_project(self, project_id: int | None, name: str, folder: str, instructions: str) -> AgentProject:
+        name = clean_limited_text(name, 80, "um nome para o projeto", required=True)
+        folder = folder.strip()
+        if folder and not Path(folder).is_dir():
+            raise ValidationError("A pasta do projeto não existe.")
+        with unique_name("um projeto"):
+            saved = self.agents.save_project(project_id, name, folder, instructions.strip()[:20_000])
+        return self.agents.get_project(saved)
+
+    def delete_project(self, project_id: int) -> None:
+        self.agents.delete_project(project_id)
+
+    def list_threads(self) -> list[AgentThread]:
+        return self.agents.list_threads()
+
+    def get_thread(self, thread_id: int) -> AgentThread:
+        thread = self.agents.get_thread(thread_id)
+        if not thread:
+            raise NotFoundError("Esta conversa não existe mais.")
+        return thread
+
+    def create_thread(self, project_id: int | None, engine: str, first_message: str, model: str, mode: str):
+        if engine not in ENGINES:
+            raise ValidationError("Escolha uma IA.")
+        title = " ".join(first_message.split())
+        title = title if len(title) <= 60 else title[:59].rstrip() + "…"
+        thread_id = self.agents.create_thread(project_id, engine, title or "Nova conversa", model, mode)
+        return self.get_thread(thread_id)
+
+    def rename_thread(self, thread_id: int, title: str) -> None:
+        self.agents.update_thread(
+            thread_id, title=clean_limited_text(title, 120, "um nome para a conversa", required=True)
+        )
+
+    def update_thread(self, thread_id: int, **changes: str) -> None:
+        self.agents.update_thread(thread_id, **changes)
+
+    def delete_thread(self, thread_id: int) -> None:
+        self.agents.delete_thread(thread_id)
+
+    def list_messages(self, thread_id: int) -> list[AgentMessage]:
+        return self.agents.list_messages(thread_id)
+
+    def add_message(self, thread_id: int, role: str, text: str, detail: str = "") -> AgentMessage:
+        message_id = self.agents.add_message(thread_id, role, text, detail)
+        return AgentMessage(message_id, thread_id, role, text, detail, utc_now_iso())
+
+    def finish_step(self, step: AgentMessage, ok: bool, output: str) -> AgentMessage:
+        """Add to a tool message how the tool ended."""
+        text = step.text if ok else f"{step.text} (não concluído)"
+        detail = "\n\n".join(filter(None, (step.detail, f"Resultado:\n{output}" if output.strip() else "")))
+        self.agents.update_message(step.id, text, detail)
+        return replace(step, text=text, detail=detail)
+
+    # What each AI offers is kept, so the choices are there before the first message of the next conversation.
+
+    def remember_offer(self, engine: str, models: tuple[tuple[str, str], ...], commands: tuple[Command, ...]) -> None:
+        offer = json.dumps([models, [(item.name, item.description) for item in commands]])
+        if offer != self.settings.get(f"agent.offer.{engine}"):
+            self.settings.set(f"agent.offer.{engine}", offer)
+
+    def offer(self, engine: str) -> tuple[list[tuple[str, str]], list[Command]]:
+        try:
+            models, commands = json.loads(self.settings.get(f"agent.offer.{engine}") or "[[], []]")
+            return [(item[0], item[1]) for item in models], [Command(*item) for item in commands]
+        except (ValueError, TypeError, IndexError):
+            return [], []
+
+    # Running
+
+    def open_agent(self, thread: AgentThread, emit: Callable[[Event], None]) -> ClaudeAgent | AcpAgent:
+        """Start the program of a conversation. `emit` is called from another thread."""
+        self._require_online()
+        project = self.agents.get_project(thread.project_id) if thread.project_id else None
+        launch = Launch(
+            folder=self._work_folder(project),
+            session_id=thread.session_id,
+            model=thread.model,
+            mode=thread.mode,
+            instructions="\n\n".join(filter(None, (GUIDE, project.instructions if project else ""))),
+            tools_command=tools_command(),
+            tools_env=tools_env(self.data_dir) | self.window_env(),
+        )
+        engine = ENGINES[thread.engine]
+        program = self._program(thread.engine)
+        if not program:
+            raise IntegrationUnavailableError(f"{engine.name} ainda não está instalado. Veja em Conexões.")
+        try:
+            if thread.engine == "claude":
+                return ClaudeAgent(program, launch, emit)
+            if thread.engine == "hermes":
+                # It counts from zero each time it opens.
+                self.agents.update_thread(thread.id, usage_total="")
+                return AcpAgent(self.hermes.command, launch, emit, self._hermes_env())
+            return AcpAgent([program, *engine.arguments], launch, emit)
+        except OSError as exc:
+            raise IntegrationUnavailableError(f"Não foi possível abrir {engine.name}: {exc}") from exc
+
+    def _work_folder(self, project: AgentProject | None) -> str:
+        if project and project.folder:
+            if not Path(project.folder).is_dir():
+                raise ValidationError(f"A pasta do projeto não existe mais: {project.folder}")
+            return project.folder
+        folder = self.folder / "conversas"
+        folder.mkdir(parents=True, exist_ok=True)
+        return str(folder)
+
+    def _program(self, engine: str) -> str:
+        if engine == "hermes":
+            return self.hermes.program
+        return find_program(ENGINES[engine].programs[0])
+
+    def _require_online(self) -> None:
+        if self.settings.get_bool("privacy.offline_mode") or self.settings.get_bool("privacy.block_external"):
+            raise IntegrationUnavailableError(
+                "O modo offline está ligado. Desligue em Configurações, Privacidade, para usar a IA."
+            )
+
+    # Connections
+
+    def engine_state(self, key: str) -> EngineState:
+        """May take a few seconds: Claude Code answers itself whether it is signed in."""
+        engine = ENGINES[key]
+        program = self._program(key)
+        ready, note = bool(program), "Pronto para usar."
+        if not program:
+            note = "Não instalado."
+        elif key == "claude" and not self.note_claude(claude_signed_in(program)):
+            ready, note = False, "Instalado. Falta entrar com a sua conta Claude."
+        elif key == "hermes" and not self.hermes_settings()["model"]:
+            ready, note = False, "Instalado. Falta escolher o modelo."
+        elif key in {"codex", "grok"}:
+            note = "Instalado. Se ele pedir, entre com a sua conta."
+        return EngineState(key, engine.name, engine.account, bool(program), ready, note)
+
+    def note_claude(self, signed_in: bool) -> bool:
+        """Remember whether Claude Code is signed in: asking it is too slow for the screens."""
+        if signed_in != self.settings.get_bool(CLAUDE_READY):
+            self.settings.set(CLAUDE_READY, "true" if signed_in else "false")
+        return signed_in
+
+    def installed_engines(self) -> list[str]:
+        return [key for key in ENGINES if self._program(key)]
+
+    def default_engine(self) -> str:
+        chosen = self.settings.get("agent.engine") or ""
+        installed = self.installed_engines()
+        return chosen if chosen in installed else (installed[0] if installed else "claude")
+
+    def login(self, key: str) -> None:
+        program, *arguments = ENGINES[key].login
+        found = find_program(program)
+        if not found:
+            raise IntegrationUnavailableError(f"{ENGINES[key].name} ainda não está instalado.")
+        open_console(found, *arguments)
+
+    def install_hermes(self) -> None:
+        self._require_online()
+        try:
+            self.hermes.install()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise IntegrationUnavailableError(str(exc)) from exc
+
+    def hermes_settings(self) -> dict[str, str]:
+        return {
+            "address": self.settings.get("agent.hermes.address") or OPENROUTER,
+            "model": self.settings.get("agent.hermes.model") or "",
+            "has_key": "sim" if self.settings.get_secret(HERMES_KEY) else "",
+        }
+
+    def save_hermes(self, address: str, model: str, key: str) -> None:
+        address = address.strip().rstrip("/")
+        local = address.startswith(("http://localhost", "http://127.0.0.1"))
+        if not address.startswith("https://") and not local:
+            raise ValidationError("Use um endereço https, ou http://localhost para um modelo no seu PC.")
+        if not model.strip():
+            raise ValidationError("Informe o modelo.")
+        before = self.hermes_settings()
+        if key.strip():
+            self.settings.set_secret(HERMES_KEY, key.strip())
+        elif before["address"] != address:
+            # A key belongs to one server and must not be sent to another.
+            self.settings.delete_secret(HERMES_KEY)
+        if not local and not self.settings.get_secret(HERMES_KEY):
+            raise ValidationError("Informe a chave de API deste endereço.")
+        self.settings.set("agent.hermes.address", address)
+        self.settings.set("agent.hermes.model", model.strip())
+
+    def _hermes_env(self) -> dict[str, str]:
+        found = self.hermes_settings()
+        if not found["model"]:
+            raise IntegrationUnavailableError("Escolha o modelo do Hermes em Conexões.")
+        return self.hermes.prepare(
+            found["address"], found["model"], self.settings.get_secret(HERMES_KEY) or ""
+        )
+
+    # Obsidian
+
+    def vault(self) -> Vault | None:
+        folder = self.settings.get(VAULT_SETTING)
+        try:
+            return Vault(Path(folder)) if folder else None
+        except ValidationError:
+            return None
+
+    def use_vault(self, folder: Path | None, *, create: bool = False) -> None:
+        if folder:
+            folder = (Vault.create(folder) if create else Vault(folder)).folder
+        self.settings.set(VAULT_SETTING, str(folder or ""))
+
+    # Spending
+
+    def record_usage(self, thread: AgentThread, usage: tuple[Tokens, ...], cumulative: bool) -> None:
+        """Add up the tokens of a turn. Engines that report the whole conversation are subtracted first."""
+        if cumulative:
+            try:
+                before = {item[0]: item[1:] for item in json.loads(thread.usage_total or "[]")}
+            except ValueError:
+                before = {}
+            # Only Claude Code counts each model apart. In the others the count goes on when the model changes.
+            key = (lambda item: item.model) if thread.engine == "claude" else (lambda item: "")
+            totals = [[key(t), t.input, t.output, t.cached, t.cost_usd or 0] for t in usage]
+            self.agents.update_thread(thread.id, usage_total=json.dumps(totals))
+            usage = tuple(
+                self._difference(item, before.get(key(item))) for item in usage
+            )
+        for item in usage:
+            if item.input or item.output or item.cached:
+                self.agents.add_usage(
+                    thread.id, thread.engine, item.model, item.input, item.output, item.cached, item.cost_usd
+                )
+
+    @staticmethod
+    def _difference(now: Tokens, before: list | None) -> Tokens:
+        # A smaller count means that the program started counting again.
+        if not before or now.input < before[0] or now.output < before[1] or now.cached < before[2]:
+            return now
+        cost = None if now.cost_usd is None else max(0.0, now.cost_usd - before[3])
+        return Tokens(now.model, now.input - before[0], now.output - before[1], now.cached - before[2], cost)
+
+    def usage(self) -> list[dict]:
+        """Every use since the start of the month, oldest first."""
+        start = local_now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return self.agents.usage_since(start.astimezone(UTC).isoformat(timespec="seconds"))
+
+    def month_tokens(self) -> int:
+        """Tokens read and written this month. What came from the cache costs little and is left out."""
+        return sum(row["input_tokens"] + row["output_tokens"] for row in self.usage())
+
+    def monthly_limit(self) -> int:
+        try:
+            return max(0, int(self.settings.get("agent.monthly_limit") or 0))
+        except ValueError:
+            return 0
+
+    def set_monthly_limit(self, tokens: int) -> None:
+        self.settings.set("agent.monthly_limit", str(max(0, tokens)))
+
+    def limit_reached(self) -> bool:
+        limit = self.monthly_limit()
+        return bool(limit) and self.month_tokens() >= limit
+
+    # One question, for other parts of Taskfy
+
+    def can_ask(self) -> bool:
+        """Whether an AI is signed in or set up. Quick enough for the screens."""
+        return self._claude_ready() or bool(self.hermes_settings()["model"])
+
+    def _claude_ready(self) -> bool:
+        return self.settings.get_bool(CLAUDE_READY) and bool(self._program("claude"))
+
+    def claude_program(self) -> str:
+        """Path of Claude Code when the user is signed in to it."""
+        return self._program("claude") if self._claude_ready() else ""
+
+    def why_blocked(self) -> str:
+        """Why the internet or the AI may not be used now, or an empty text."""
+        try:
+            self._require_online()
+        except IntegrationUnavailableError as exc:
+            return str(exc)
+        return "O limite de tokens do mês foi atingido. Veja em Agente, Gastos." if self.limit_reached() else ""
+
+    def ask(self, system: str, prompt: str, stop: threading.Event) -> str:
+        """Answer one question with no tools, files or history. Blocks: call it from a background thread."""
+        self._require_online()
+        if self.limit_reached():
+            raise IntegrationUnavailableError("O limite de tokens deste mês foi atingido. Veja em Agente, Gastos.")
+        prefers_hermes = self.settings.get("agent.engine") == "hermes" or not self._claude_ready()
+        if prefers_hermes and self.hermes_settings()["model"]:
+            return self._ask_server(system, prompt, stop)
+        if not self._claude_ready():
+            raise IntegrationUnavailableError("Nenhuma IA está configurada. Veja em Agente, Conexões.")
+        return self._ask_claude(self._program("claude"), system, prompt, stop)
+
+    def _ask_claude(self, program: str, system: str, prompt: str, stop: threading.Event) -> str:
+        folder = self.folder / "perguntas"
+        folder.mkdir(parents=True, exist_ok=True)
+        # One file per question: several may run at the same time.
+        instructions = folder / f"sistema-{threading.get_ident()}.md"
+        instructions.write_text(system or "Responda em português do Brasil.", encoding="utf-8")
+        command = [program, "-p", "--output-format", "json", "--system-prompt-file", str(instructions)]
+        command += ["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands"]
+        command += ["--no-session-persistence"]
+        try:
+            process = subprocess.Popen(
+                command,
+                cwd=folder,
+                env=clean_env(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=NO_WINDOW,
+            )
+            sent: bytes | None = prompt.encode("utf-8")
+            while True:
+                try:
+                    output, errors = process.communicate(sent, timeout=0.3)
+                    break
+                except subprocess.TimeoutExpired:
+                    sent = None
+                    if stop.is_set():
+                        kill_tree(process)
+                        process.communicate()
+                        raise TaskfyError("Pergunta cancelada.") from None
+        except OSError as exc:
+            raise IntegrationUnavailableError(f"Não foi possível abrir o Claude Code: {exc}") from exc
+        finally:
+            instructions.unlink(missing_ok=True)
+        try:
+            answer = json.loads(output)
+        except ValueError:
+            reason = errors.decode("utf-8", "replace").strip().splitlines() or ["sem detalhes"]
+            raise TaskfyError(f"O Claude Code não respondeu: {reason[-1][:300]}") from None
+        for model, item in (answer.get("modelUsage") or {}).items():
+            self.agents.add_usage(
+                None,
+                "claude",
+                model,
+                int(item.get("inputTokens") or 0) + int(item.get("cacheCreationInputTokens") or 0),
+                int(item.get("outputTokens") or 0),
+                int(item.get("cacheReadInputTokens") or 0),
+                float(item.get("costUSD") or 0),
+            )
+        text = str(answer.get("result") or "").strip()
+        if answer.get("is_error") or not text:
+            if needs_login(text):
+                self.note_claude(False)
+                text = "Entre com a sua conta Claude em Agente, Conexões."
+            raise TaskfyError(text or "O Claude Code não concluiu a resposta.")
+        return text
+
+    def _ask_server(self, system: str, prompt: str, stop: threading.Event) -> str:
+        found = self.hermes_settings()
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+        request = urllib.request.Request(
+            f"{found['address']}/chat/completions",
+            data=json.dumps({"model": found["model"], "messages": messages}).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.settings.get_secret(HERMES_KEY) or 'sem-chave'}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=300) as response:
+                answer = json.load(response)
+            text = str(answer["choices"][0]["message"]["content"] or "").strip()
+        except urllib.error.HTTPError as exc:
+            reasons = {401: "a chave não foi aceita", 402: "faltam créditos", 429: "muitos pedidos seguidos"}
+            raise TaskfyError(f"A IA recusou o pedido: {reasons.get(exc.code, f'erro {exc.code}')}.") from exc
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+            raise TaskfyError("Não foi possível falar com o servidor da IA.") from exc
+        usage = answer.get("usage") or {}
+        tokens = (int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0))
+        self.agents.add_usage(None, "hermes", found["model"], *tokens, 0, None)
+        if stop.is_set():
+            raise TaskfyError("Pergunta cancelada.")
+        if not text:
+            raise TaskfyError("A IA não respondeu.")
+        return text
+

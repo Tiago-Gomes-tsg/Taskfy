@@ -1,176 +1,127 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QThreadPool, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QComboBox, QLineEdit, QStackedWidget, QWidget
 
-from taskfy.ui.components.modal_overlay import ModalOverlay
-from taskfy.ui.dialogs.task_detail_dialog import TaskDetailDialog
-from taskfy.ui.dialogs.task_dialog import TaskDialog
-from taskfy.ui.icons.icon_loader import icon
-from taskfy.ui.pages.kanban_page import KanbanPage
-from taskfy.ui.pages.table_page import TablePage
-from taskfy.ui.pages.tasks_page import TasksPage
-from taskfy.ui.utils.worker import Worker
+from taskfy.core.enums import TaskStatus
+from taskfy.core.file_validation import MAX_TASK_TITLE_LENGTH
+from taskfy.ui.components.empty_state import EmptyState
+from taskfy.ui.components.quick_add import QuickAdd
+from taskfy.ui.components.task_card import TaskList
+from taskfy.ui.components.widgets import (
+    button,
+    check_tab,
+    page_layout,
+    row,
+    tab_bar,
+)
+from taskfy.ui.pages.kanban_page import KanbanView
+from taskfy.ui.pages.table_page import TableView
+
+MODES = [("list", "Lista", "list"), ("kanban", "Kanban", "kanban"), ("table", "Tabela", "table")]
+OPEN = "open"
+SORTS = [
+    ("priority_smart", "Prioridade inteligente"),
+    ("due", "Prazo"),
+    ("priority", "Nível de prioridade"),
+    ("title", "Ordem alfabética"),
+    ("created", "Criação recente"),
+    ("created_oldest", "Criação antiga"),
+    ("updated", "Atualização"),
+]
 
 
 class TaskWorkspacePage(QWidget):
-    data_changed = Signal()
-    focus_requested = Signal(int)
+    """All tasks, as a list, a board or a table. The search and filters apply to the three."""
 
-    def __init__(self, services, parent=None):
+    def __init__(self, services, actions, parent=None):
         super().__init__(parent)
         self.services = services
-        self.mode_buttons: dict[str, QPushButton] = {}
-        self.thread_pool = QThreadPool.globalInstance()
+        self.actions = actions
+        self.mode = "list"
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.setInterval(200)
+        self._debounce.timeout.connect(self._show_tasks)
         self._build()
 
     def _build(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(14)
+        self.mode_buttons = tab_bar(MODES, self.set_mode)
+        new_task = button("Nova tarefa", self.actions.create, "plus", primary=True, tooltip="Nova tarefa (Ctrl+N)")
+        root = page_layout(self, "Tarefas", *self.mode_buttons.values(), new_task)
+        self.quick_add = QuickAdd(self.services, self.actions)
+        root.addWidget(self.quick_add)
 
-        header = QHBoxLayout()
-        title = QLabel("Tarefas")
-        title.setObjectName("PageTitle")
-        new_button = QPushButton("Nova tarefa")
-        new_button.setObjectName("PrimaryButton")
-        new_button.setProperty("buttonRole", "toolbar")
-        new_button.setIcon(icon("tasks"))
-        new_button.clicked.connect(self.create_task)
-        header.addWidget(title, 1)
-        header.addWidget(new_button)
-        root.addLayout(header)
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Buscar no título, na descrição e nas notas")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.setMaxLength(MAX_TASK_TITLE_LENGTH)
+        self.search_input.textChanged.connect(lambda _text: self._debounce.start())
+        self.status_filter = QComboBox()
+        self.status_filter.addItem("Em aberto", OPEN)
+        self.status_filter.addItem("Todos os status", None)
+        for status in TaskStatus:
+            self.status_filter.addItem(status.label, status.value)
+        self.category_filter = QComboBox()
+        self.category_filter.setMaximumWidth(190)
+        self.sort_filter = QComboBox()
+        for value, text in SORTS:
+            self.sort_filter.addItem(text, value)
+        for combo in (self.status_filter, self.category_filter, self.sort_filter):
+            combo.currentIndexChanged.connect(lambda _index: self._show_tasks())
+        filters = row(self.search_input, self.status_filter, self.category_filter, self.sort_filter)
+        filters.setStretch(0, 1)
+        root.addLayout(filters)
 
-        modes = QHBoxLayout()
-        for key, label, icon_name in [
-            ("list", "Lista", "list"),
-            ("kanban", "Kanban", "kanban"),
-            ("table", "Tabela", "table"),
-        ]:
-            button = QPushButton(label)
-            button.setProperty("buttonRole", "mode")
-            button.setCheckable(True)
-            button.setIcon(icon(icon_name))
-            button.clicked.connect(lambda checked=False, k=key: self.set_mode(k))
-            modes.addWidget(button)
-            self.mode_buttons[key] = button
-        modes.addStretch(1)
-        root.addLayout(modes)
-
-        hint = QLabel(
-            "Arrastável: cards no Kanban. Sublistas: grupos da sidebar e listas de categorias/prioridades."
-        )
-        hint.setText(
-            "Clique em uma tarefa para ver detalhes, subtarefas e documento vinculado. "
-            "No Kanban, arraste cards entre colunas para mudar o status."
-        )
-        hint.setObjectName("Muted")
-        hint.setWordWrap(True)
-        root.addWidget(hint)
-
+        self.list = TaskList(self.actions)
+        self.kanban = KanbanView(self.actions)
+        self.table = TableView(self.services, self.actions)
         self.stack = QStackedWidget()
-        self.list_page = TasksPage(self.services, "Lista", embedded=True)
-        self.list_page.task_editor = self._open_task_modal
-        self.list_page.task_viewer = self._open_task_detail
-        self.kanban_page = KanbanPage(self.services, embedded=True)
-        self.table_page = TablePage(self.services, embedded=True)
-        for page in (self.list_page, self.kanban_page, self.table_page):
-            page.data_changed.connect(self._child_changed)
-            focus_signal = getattr(page, "focus_requested", None)
-            if focus_signal:
-                focus_signal.connect(self.focus_requested.emit)
-            edit_signal = getattr(page, "edit_requested", None)
-            if edit_signal:
-                edit_signal.connect(self.edit_task)
-            detail_signal = getattr(page, "detail_requested", None)
-            if detail_signal:
-                detail_signal.connect(self._open_task_detail)
-            self.stack.addWidget(page)
+        for view in (self.list.widget, self.kanban, self.table):
+            self.stack.addWidget(view)
         root.addWidget(self.stack, 1)
-        self.set_mode("list")
-
-    def refresh(self) -> None:
-        for page in (self.list_page, self.kanban_page, self.table_page):
-            page.refresh()
+        self.mode_buttons["list"].setChecked(True)
 
     def set_mode(self, key: str) -> None:
-        index = {"list": 0, "kanban": 1, "table": 2}[key]
-        self.stack.setCurrentIndex(index)
-        for item_key, button in self.mode_buttons.items():
-            button.setChecked(item_key == key)
-        self._motion_button(self.mode_buttons[key])
-        self.refresh()
+        self.mode = key
+        self.stack.setCurrentIndex([mode[0] for mode in MODES].index(key))
+        check_tab(self.mode_buttons, key)
+        # The board has one column per status, and the table sorts by clicking its headers.
+        self.status_filter.setVisible(key != "kanban")
+        self.sort_filter.setVisible(key != "table")
+        self._show_tasks()
 
-    def create_task(self) -> None:
-        self._open_task_modal()
+    def refresh(self) -> None:
+        current = self.category_filter.currentData()
+        self.category_filter.blockSignals(True)
+        self.category_filter.clear()
+        self.category_filter.addItem("Todas as categorias", None)
+        for category in self.services.category_service.list_categories():
+            self.category_filter.addItem(category.name, category.id)
+        self.category_filter.setCurrentIndex(max(0, self.category_filter.findData(current)))
+        self.category_filter.blockSignals(False)
+        self._show_tasks()
 
-    def edit_task(self, task_id: int) -> None:
-        self._open_task_modal(task_id)
+    def _show_tasks(self) -> None:
+        status = self.status_filter.currentData() if self.mode != "kanban" else None
+        tasks = self.services.task_service.list_tasks(
+            search=self.search_input.text().strip() or None,
+            status=None if status == OPEN else status,
+            category_id=self.category_filter.currentData(),
+            sort_by=self.sort_filter.currentData(),
+        )
+        if status == OPEN:
+            tasks = [task for task in tasks if task.status not in {"done", "archived"}]
+        if self.mode == "list":
+            self.list.set_tasks(tasks, self._empty)
+        elif self.mode == "kanban":
+            self.kanban.set_tasks(tasks)
+        else:
+            self.table.set_tasks(tasks)
 
-    def _open_task_detail(self, task_id: int) -> None:
-        dialog = TaskDetailDialog(self.services, task_id, self)
-        overlay = ModalOverlay(dialog, self.window().centralWidget())
-        dialog.closed.connect(overlay.close)
-        dialog.data_changed.connect(self._child_changed)
-        dialog.edit_requested.connect(lambda selected_id: self._edit_from_detail(selected_id, overlay))
-        dialog.focus_requested.connect(lambda selected_id: self._focus_from_detail(selected_id, overlay))
-        overlay.show()
-
-    def _edit_from_detail(self, task_id: int, overlay: ModalOverlay) -> None:
-        overlay.close()
-        self.edit_task(task_id)
-
-    def _focus_from_detail(self, task_id: int, overlay: ModalOverlay) -> None:
-        overlay.close()
-        self.focus_requested.emit(task_id)
-
-    def _open_task_modal(self, task_id: int | None = None) -> None:
-        task = self.services.task_service.get(task_id) if task_id else None
-        dialog = TaskDialog(self.services, task, self)
-        overlay = ModalOverlay(dialog, self.window().centralWidget())
-
-        def save() -> None:
-            try:
-                if task_id:
-                    task = self.services.task_service.update_task(task_id, dialog.payload())
-                else:
-                    task = self.services.task_service.create_task(dialog.payload())
-            except Exception as exc:
-                self._modal_failed(dialog, str(exc))
-                return
-            self._sync_google_if_enabled(task.id)
-            self._modal_saved(overlay)
-
-        dialog.accepted.connect(save)
-        dialog.rejected.connect(overlay.close)
-        overlay.show()
-
-    def _modal_saved(self, overlay: ModalOverlay) -> None:
-        overlay.close()
-        self._child_changed()
-
-    def _modal_failed(self, dialog: TaskDialog, error: str) -> None:
-        dialog.setEnabled(True)
-        dialog.show_error(error.splitlines()[-1] if error else "Revise os dados da tarefa.")
-
-    def _child_changed(self) -> None:
-        self.refresh()
-        self.data_changed.emit()
-
-    def _sync_google_if_enabled(self, task_id: int) -> None:
-        task = self.services.task_service.get(task_id)
-        if not task.sync_enabled or not self.services.google_calendar.available():
-            return
-        worker = Worker(self.services.google_calendar.sync_task, task_id)
-        worker.signals.finished.connect(lambda _result: self.services.notification_service.google_sync_completed())
-        worker.signals.failed.connect(lambda _error: None)
-        self.thread_pool.start(worker)
-
-    def _motion_button(self, button: QPushButton) -> None:
-        animation = QPropertyAnimation(button, b"minimumWidth", self)
-        animation.setStartValue(max(button.minimumWidth(), button.width()))
-        animation.setEndValue(button.width() + 18)
-        animation.setDuration(120)
-        animation.setEasingCurve(QEasingCurve.Type.OutBack)
-        animation.finished.connect(lambda: button.setMinimumWidth(0))
-        animation.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+    def _empty(self) -> EmptyState:
+        if self.search_input.text().strip() or self.category_filter.currentData():
+            return EmptyState("Nenhuma tarefa encontrada", "Mude a busca ou os filtros para ver outras tarefas.")
+        empty = EmptyState("Sem tarefas por aqui", "Crie uma tarefa para organizar o seu dia.", "Nova tarefa")
+        empty.action_requested.connect(self.actions.create)
+        return empty

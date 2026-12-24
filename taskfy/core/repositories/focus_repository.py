@@ -62,7 +62,7 @@ class FocusRepository(BaseRepository):
         with self.scope() as connection:
             rows = connection.execute(
                 """
-                SELECT substr(started_at, 1, 10) AS day, SUM(elapsed_seconds) AS seconds
+                SELECT date(started_at, 'localtime') AS day, SUM(elapsed_seconds) AS seconds
                 FROM focus_sessions
                 WHERE state IN ('stopped', 'completed')
                 GROUP BY day

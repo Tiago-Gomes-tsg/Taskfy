@@ -1,0 +1,125 @@
+"""What an agent reports while it works. Every engine speaks its own protocol and answers with these."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Command:
+    """A skill or command that is called with '/name'."""
+
+    name: str
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class Started:
+    """The conversation is open. `session_id` is what reopens it later."""
+
+    session_id: str
+    model: str = ""
+    models: tuple[tuple[str, str], ...] = ()  # (id, name)
+    commands: tuple[Command, ...] = ()
+
+
+@dataclass(frozen=True)
+class TextDelta:
+    text: str
+
+
+@dataclass(frozen=True)
+class TextBlock:
+    """A finished piece of the answer. Replaces what the deltas showed."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class ToolStarted:
+    id: str
+    title: str
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class ToolFinished:
+    id: str
+    ok: bool = True
+    output: str = ""
+
+
+@dataclass(frozen=True)
+class Option:
+    id: str
+    text: str
+    allow: bool = True
+
+
+@dataclass(frozen=True)
+class Question:
+    text: str
+    choices: tuple[str, ...]
+    many: bool = False
+
+
+@dataclass(frozen=True)
+class PermissionAsked:
+    """The agent waits until `Agent.answer` is called with this id."""
+
+    id: str
+    title: str
+    detail: str = ""
+    options: tuple[Option, ...] = ()
+    questions: tuple[Question, ...] = ()
+
+
+@dataclass(frozen=True)
+class PermissionWithdrawn:
+    id: str
+
+
+@dataclass(frozen=True)
+class Tokens:
+    model: str = ""
+    input: int = 0
+    output: int = 0
+    cached: int = 0
+    cost_usd: float | None = None  # at the price list of the API, None when the engine does not say
+
+
+@dataclass(frozen=True)
+class TurnFinished:
+    usage: tuple[Tokens, ...] = ()
+    # True when `usage` counts the whole conversation, not only this turn.
+    cumulative: bool = False
+    error: str = ""
+    stopped: bool = False
+    needs_login: bool = False
+
+
+@dataclass(frozen=True)
+class Closed:
+    """The program ended. `error` is empty when that was asked for."""
+
+    error: str = ""
+
+
+Event = (
+    Started | TextDelta | TextBlock | ToolStarted | ToolFinished
+    | PermissionAsked | PermissionWithdrawn | TurnFinished | Closed
+)  # fmt: skip
+
+
+@dataclass
+class Launch:
+    """How to open a conversation."""
+
+    folder: str
+    session_id: str = ""
+    model: str = ""
+    mode: str = "ask"  # ask, edits or plan
+    instructions: str = ""
+    # Command that starts the Taskfy tools (MCP over stdio), and its environment.
+    tools_command: list[str] = field(default_factory=list)
+    tools_env: dict[str, str] = field(default_factory=dict)

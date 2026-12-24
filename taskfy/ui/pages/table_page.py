@@ -1,153 +1,125 @@
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
 
-from PySide6.QtCore import Qt, QThreadPool, Signal
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
+    QAbstractItemView,
+    QHeaderView,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from taskfy.ui.components.inline_notice import InlineNotice
-from taskfy.ui.icons.icon_loader import icon
-from taskfy.ui.utils.worker import Worker
+from taskfy.core.enums import TaskStatus
+from taskfy.core.time_utils import format_absolute, format_duration
+from taskfy.ui.components.widgets import button, label, row, run_busy
+
+HEADERS = ["Título", "Status", "Prioridade", "Categoria", "Prazo", "Estimado", "Foco", "Criada em", "Concluída em"]
 
 
-class TablePage(QWidget):
-    data_changed = Signal()
-    detail_requested = Signal(int)
+class _Cell(QTableWidgetItem):
+    """Shows readable text and sorts by the value behind it."""
 
-    HEADERS = [
-        "Título",
-        "Status",
-        "Prioridade",
-        "Categoria",
-        "Criada em",
-        "Prazo inicial",
-        "Prazo final",
-        "Estimado",
-        "Real",
-        "Concluída em",
-        "Google Calendar",
-    ]
+    def __init__(self, text: str, key, task_id: int):
+        super().__init__(text)
+        self.key = key
+        self.setData(Qt.ItemDataRole.UserRole, task_id)
+        self.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
 
-    def __init__(self, services, *, embedded: bool = False, parent=None):
+    def __lt__(self, other) -> bool:
+        return self.key < other.key
+
+
+class TableView(QWidget):
+    def __init__(self, services, actions, parent=None):
         super().__init__(parent)
         self.services = services
-        self.embedded = embedded
-        self.thread_pool = QThreadPool.globalInstance()
-        self.loading = None
-        self._build()
-
-    def _build(self) -> None:
+        self.actions = actions
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0) if self.embedded else root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(14)
-        header = QHBoxLayout()
-        if not self.embedded:
-            title = QLabel("Tabela")
-            title.setObjectName("PageTitle")
-            header.addWidget(title, 1)
-        else:
-            header.addStretch(1)
-        for text, callback in [
-            ("CSV", self.export_csv),
-            ("JSON", self.export_json),
-            ("Relatorio", self.export_report),
-        ]:
-            button = QPushButton(text)
-            button.setProperty("buttonRole", "toolbar")
-            button.setIcon(icon("download"))
-            button.clicked.connect(callback)
-            header.addWidget(button)
-        root.addLayout(header)
-
-        self.notice = InlineNotice()
-        root.addWidget(self.notice)
-
-        self.table = QTableWidget(0, len(self.HEADERS))
-        self.table.setHorizontalHeaderLabels(self.HEADERS)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(9)
+        self.count = label(wrap=False)
+        root.addLayout(
+            row(
+                self.count,
+                1,
+                label("Exportar todas:", wrap=False),
+                button("CSV", lambda: self._export("csv"), "download"),
+                button("JSON", lambda: self._export("json"), "download"),
+                button("Relatório", lambda: self._export("txt"), "download"),
+            )
+        )
+        self.table = QTableWidget(0, len(HEADERS))
+        self.table.setHorizontalHeaderLabels(HEADERS)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
+        self.table.itemActivated.connect(
+            lambda item: self.actions.run("open", item.data(Qt.ItemDataRole.UserRole))
+        )
+        header = self.table.horizontalHeader()
+        header.setDefaultSectionSize(118)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setMinimumSectionSize(60)
+        for column, width in ((1, 116), (2, 112), (3, 96), (4, 134), (5, 84), (6, 64), (7, 134), (8, 134)):
+            self.table.setColumnWidth(column, width)
+        header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         self.table.setSortingEnabled(True)
-        self.table.cellDoubleClicked.connect(self.open_row_detail)
         root.addWidget(self.table, 1)
 
-    def refresh(self) -> None:
+    def set_tasks(self, tasks) -> None:
+        self.count.setText(f"{len(tasks)} tarefa" if len(tasks) == 1 else f"{len(tasks)} tarefas")
         self.table.setSortingEnabled(False)
-        tasks = self.services.task_service.list_tasks(sort_by="updated")
         self.table.setRowCount(len(tasks))
-        for row, task in enumerate(tasks):
-            values = [
-                task.title,
-                task.status,
-                task.priority_name or "",
-                task.category_name or "",
-                task.created_at,
-                task.start_datetime or "",
-                task.end_datetime or task.due_datetime or "",
-                str(task.estimated_minutes or ""),
-                str(task.actual_minutes or 0),
-                task.completed_at or "",
-                "Sim" if task.google_calendar_event_id else "Não",
+        order = [status.value for status in TaskStatus]
+        for index, task in enumerate(tasks):
+            due = task.due_datetime or task.end_datetime or ""
+            minutes, focus = task.estimated_minutes or 0, task.actual_minutes or 0
+            cells = [
+                (task.title, task.title.casefold()),
+                (TaskStatus(task.status).label, order.index(task.status)),
+                (task.priority_name or "", task.priority_weight or 0),
+                (task.category_name or "", (task.category_name or "").casefold()),
+                (format_absolute(due), due),
+                (format_duration(minutes * 60) if minutes else "", minutes),
+                (format_duration(focus * 60) if focus else "", focus),
+                (format_absolute(task.created_at), task.created_at),
+                (format_absolute(task.completed_at), task.completed_at or ""),
             ]
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                if column == 0:
-                    item.setData(Qt.ItemDataRole.UserRole, task.id)
-                self.table.setItem(row, column, item)
-        self.table.resizeColumnsToContents()
+            for column, (text, key) in enumerate(cells):
+                self.table.setItem(index, column, _Cell(text, key, task.id))
         self.table.setSortingEnabled(True)
 
-    def open_row_detail(self, row: int, _column: int) -> None:
-        item = self.table.item(row, 0)
-        if not item:
-            return
-        task_id = item.data(Qt.ItemDataRole.UserRole)
-        if task_id:
-            self.detail_requested.emit(int(task_id))
-
-    def export_csv(self) -> None:
-        self._export("csv")
-
-    def export_json(self) -> None:
-        self._export("json")
-
-    def export_report(self) -> None:
-        self._export("txt")
+    def _menu(self, position) -> None:
+        if item := self.table.itemAt(position):
+            self.actions.show_menu(
+                item.data(Qt.ItemDataRole.UserRole), self.table.viewport().mapToGlobal(position)
+            )
 
     def _export(self, kind: str) -> None:
-        output = self._default_export_path(kind)
-        self.loading = self.window().show_loading("Exportando tarefas...")
-        worker = Worker(self._export_to_path, kind, output)
-        worker.signals.finished.connect(self._export_done)
-        worker.signals.failed.connect(self._export_failed)
-        self.thread_pool.start(worker)
+        folder = self.services.config.data_dir / "exports"
+        output = folder / f"taskfy-{datetime.now():%Y%m%d-%H%M%S}.{kind}"
+        service = self.services.export_service
+        export = {
+            "csv": service.export_csv,
+            "json": service.export_json,
+            "txt": service.export_simple_report,
+        }[kind]
 
-    def _default_export_path(self, kind: str) -> Path:
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        return self.services.config.data_dir / "exports" / f"taskfy-{stamp}.{kind}"
+        def done(path: object) -> None:
+            self.window().toast(
+                f"Arquivo criado: {path.name}",
+                "Abrir pasta",
+                lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))),
+            )
 
-    def _export_to_path(self, kind: str, output: Path) -> Path:
-        if kind == "csv":
-            return self.services.export_service.export_csv(output)
-        if kind == "json":
-            return self.services.export_service.export_json(output)
-        return self.services.export_service.export_simple_report(output)
-
-    def _export_done(self, output: object) -> None:
-        self._close_loading()
-        self.notice.show_message(f"Arquivo criado em: {output}")
-
-    def _export_failed(self, error: str) -> None:
-        self._close_loading()
-        self.notice.show_message(error.splitlines()[-1] if error else "Falha ao exportar.")
-
-    def _close_loading(self) -> None:
-        if self.loading:
-            self.loading.close()
-            self.loading = None
+        run_busy(self, "Exportando tarefas...", lambda: export(output), done, "Falha ao exportar.")

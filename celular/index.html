@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#19151F" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' blob: ws: http://127.0.0.1:* https://speed.cloudflare.com; worker-src 'self' blob:; font-src 'self' data:"
+    />
+    <link rel="icon" href="data:," />
+    <title>Taskfy</title>
+  </head>
+  <body>
+    <main id="app" tabindex="-1"></main>
+    <div id="player" hidden></div>
+    <nav id="nav" aria-label="Principal"></nav>
+    <div id="sheet"></div>
+    <div id="toast" popover="manual" role="status" aria-live="polite"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

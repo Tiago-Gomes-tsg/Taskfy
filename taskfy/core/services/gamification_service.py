@@ -7,7 +7,7 @@ from taskfy.core.repositories.book_repository import BookRepository
 from taskfy.core.repositories.flashcard_repository import FlashcardRepository
 from taskfy.core.repositories.focus_repository import FocusRepository
 from taskfy.core.repositories.task_repository import TaskRepository
-from taskfy.core.time_utils import utc_now
+from taskfy.core.time_utils import local_today
 
 
 class GamificationService:
@@ -25,21 +25,18 @@ class GamificationService:
         self.books = books
         self.flashcards = flashcards
 
-    def snapshot(self) -> dict:
-        dashboard = self.analytics.dashboard()
-        tasks = self.tasks.list_tasks(include_deleted=False, sort_by="updated")
+    def snapshot(self, dashboard: dict | None = None) -> dict:
+        """`dashboard` is what `analytics.dashboard()` answered, when the caller has just asked."""
+        dashboard = dashboard or self.analytics.dashboard()
         completed = dashboard["done"]
-        focus_seconds = sum(row["seconds"] for row in self.focus.seconds_by_day(365))
+        focus_rows = self.focus.seconds_by_day(365)
+        focus_seconds = sum(row["seconds"] for row in focus_rows)
         book_count = len(self.books.list_books())
         card_count = len(self.flashcards.list_cards())
         review_count = self.flashcards.review_count()
         due_cards = len(self.flashcards.list_cards(due_only=True))
-        completed_days = {
-            task.completed_at[:10]
-            for task in tasks
-            if task.completed_at and task.status == "done"
-        }
-        focus_days = {row["day"] for row in self.focus.seconds_by_day(365) if row["seconds"]}
+        completed_days = {day.isoformat() for day in dashboard["completed_days"]}
+        focus_days = {row["day"] for row in focus_rows if row["seconds"]}
         flashcard_days = set(self.flashcards.review_days())
         streaks = {
             "tasks": self._current_streak(completed_days),
@@ -58,8 +55,8 @@ class GamificationService:
         xp_into_level = xp % 100
         achievements = [
             self._achievement("Primeira tarefa criada", dashboard["total"] >= 1),
-            self._achievement("Primeira tarefa concluida", completed >= 1),
-            self._achievement("10 tarefas concluidas", completed >= 10),
+            self._achievement("Primeira tarefa concluída", completed >= 1),
+            self._achievement("10 tarefas concluídas", completed >= 10),
             self._achievement("Primeiro foco registrado", focus_seconds > 0),
             self._achievement("Primeiro foco de 25 minutos", self._has_focus_session(25 * 60)),
             self._achievement("1 hora de foco", focus_seconds >= 3600),
@@ -91,7 +88,7 @@ class GamificationService:
     def _current_streak(self, days: set[str]) -> int:
         if not days:
             return 0
-        current = utc_now().date()
+        current = local_today()
         if current.isoformat() not in days:
             current -= timedelta(days=1)
         streak = 0

@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QTimer
-from PySide6.QtGui import QCloseEvent, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QCloseEvent, QGuiApplication, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QMainWindow,
     QStackedWidget,
@@ -14,211 +13,420 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from taskfy.core.time_utils import local_today
+from taskfy.ui import motion
+from taskfy.ui.agent_hands import AgentHands
+from taskfy.ui.agent_state import AgentState, follow
 from taskfy.ui.audio_controller import AudioController
+from taskfy.ui.components.agent_eye import EyeCorner
 from taskfy.ui.components.command_palette import CommandPalette
+from taskfy.ui.components.empty_state import ICON
 from taskfy.ui.components.loading_overlay import LoadingOverlay
 from taskfy.ui.components.modal_overlay import ModalOverlay
-from taskfy.ui.components.sidebar import Sidebar
+from taskfy.ui.components.sidebar import NAVIGATION, Sidebar
+from taskfy.ui.components.toast import Toast
+from taskfy.ui.components.widgets import open_modal, run_busy
+from taskfy.ui.control_remote import WAIT_SECONDS, ControlDoor
+from taskfy.ui.dialogs.confirm_dialog import ConfirmDialog
+from taskfy.ui.dialogs.knock_dialog import KnockDialog
+from taskfy.ui.evolution_watch import EvolutionWatch
+from taskfy.ui.holo.shell import Shell
 from taskfy.ui.icons.icon_loader import svg_path
-from taskfy.ui.motion import ButtonMotionFilter
-from taskfy.ui.pages.account_page import AccountPage
-from taskfy.ui.pages.backup_page import BackupPage
-from taskfy.ui.pages.bookshelf_page import BookshelfPage
-from taskfy.ui.pages.conversation_page import ConversationPage
-from taskfy.ui.pages.dashboard_page import DashboardPage
-from taskfy.ui.pages.flashcards_page import FlashcardsPage
-from taskfy.ui.pages.focus_page import FocusPage
-from taskfy.ui.pages.gemini_page import GeminiPage
-from taskfy.ui.pages.integrations_page import CalendarPage
-from taskfy.ui.pages.music_page import MusicPage
-from taskfy.ui.pages.quiz_page import QuizPage
-from taskfy.ui.pages.reports_page import ReportsPage
-from taskfy.ui.pages.settings_page import SettingsPage
-from taskfy.ui.pages.task_workspace_page import TaskWorkspacePage
-from taskfy.ui.pages.trash_page import TrashPage
-from taskfy.ui.themes.theme import DARK_TOKENS, LIGHT_TOKENS, qss
+from taskfy.ui.leisure_remote import LeisureDoor
+from taskfy.ui.task_actions import TaskActions
+from taskfy.ui.themes import theme
 from taskfy.ui.tray.system_tray import SystemTray
+from taskfy.ui.utils.worker import run_in_background
+from taskfy.ui.windows.pages import PageMap, load_modules
+from taskfy.ui.world_remote import WorldAnswers
 
 logger = logging.getLogger(__name__)
+PAGE_ICONS = {key: icon_name for _title, entries in NAVIGATION for key, _text, icon_name in entries}
 
 
 class MainWindow(QMainWindow):
+    link_changed = Signal(str)  # Sent from the threads of the connection.
+
     def __init__(self, services, parent=None):
         super().__init__(parent)
         self.services = services
-        self.pages: dict[str, QWidget] = {}
-        self.audio_controller = AudioController(self.services, self)
-        self.motion_filter = ButtonMotionFilter(self)
+        self.pages: PageMap | None = None
         self.force_quit = False
         self.tray: SystemTray | None = None
-        self.notification_timer = QTimer(self)
-        self.notification_timer.setInterval(60_000)
-        self.notification_timer.timeout.connect(self.scan_local_notifications)
+        self._today = local_today()
+        self._stylesheet = ""
+        self._hologram = False
         self.setWindowTitle("Taskfy")
         self.setWindowIcon(QIcon(str(svg_path("app_icon"))))
         self.resize(1366, 768)
         self.setMinimumSize(1024, 640)
-        self._build()
-        self._build_system_tray()
-        self.notification_timer.start()
         self.apply_theme()
-        QApplication.instance().installEventFilter(self.motion_filter)
-        self._install_button_motion()
+
+        self.services.focus_service.recover()
+        self.audio_controller = AudioController(self.services, self)
+        self.audio_controller.failed.connect(self.toast)
+        self.actions = TaskActions(services, self)
+        self.actions.data_changed.connect(self._tasks_changed)
+        self.actions.focus_requested.connect(self.open_focus_for_task)
+        self._sidebar_timer = QTimer(self)
+        self._sidebar_timer.setSingleShot(True)
+        self._sidebar_timer.setInterval(0)
+        self._build()
+        self._sidebar_timer.timeout.connect(self.sidebar.refresh_profile)
+        self._build_system_tray()
+        self.control_door = ControlDoor(services, self.audio_controller, self)
+        self.control_door.warned.connect(self.warn_power)
+        self.leisure_door = LeisureDoor(services, self)
+        WorldAnswers(services)
+        self.agent_hands = AgentHands(self)
+        services.agent_service.window_env = self.agent_hands.env
+        self.evolution_watch = EvolutionWatch(services, self)
+        self.link_changed.connect(self._link_changed)
+        self.services.link.listen(self.link_changed.emit)
+
+        self.notification_timer = QTimer(self)
+        self.notification_timer.setInterval(60_000)
+        self.notification_timer.timeout.connect(self._every_minute)
+        self.notification_timer.start()
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self.apply_theme)
+        for keys, callback in (
+            ("Ctrl+K", self.quick_command),
+            ("Ctrl+N", self.create_task),
+            ("Ctrl+F", self.search_tasks),
+        ):
+            QShortcut(QKeySequence(keys), self).activated.connect(callback)
         self.show_page("dashboard")
-        QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(self.quick_command)
 
     def _build(self) -> None:
-        shell = QWidget()
+        shell = Shell()
         layout = QHBoxLayout(shell)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.sidebar = Sidebar(self.services, self.audio_controller)
+        # Voice and conversations tell this what the agent is doing, and the eyes show it.
+        self.agent_state = AgentState(self)
+        self.sidebar = Sidebar(self.services, self.audio_controller, self.agent_state)
         self.sidebar.navigation_requested.connect(self.show_page)
+        self.sidebar.task_requested.connect(self.actions.open)
+        self.sidebar.book_requested.connect(self.open_book)
+        self.sidebar.review_requested.connect(self.review_cards)
+        self.sidebar.data_changed.connect(self._tasks_changed)
         layout.addWidget(self.sidebar)
-
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(shell)
+        self._toast = Toast(shell)
+        self.eye_corner = EyeCorner(shell, self.agent_state, self._agent_out_of_sight)
+        self.eye_corner.clicked.connect(lambda: self.show_page("agent"))
 
-        self._add_page("dashboard", DashboardPage(self.services))
-        tasks = TaskWorkspacePage(self.services)
-        tasks.focus_requested.connect(self.open_focus_for_task)
-        self._add_page("tasks", tasks)
-        self._add_page("conversation", ConversationPage(self.services))
-        self._add_page("calendar", CalendarPage(self.services))
-        self._add_page("focus", FocusPage(self.services))
-        self._add_page("music", MusicPage(self.services, self.audio_controller))
-        self._add_page("bookshelf", BookshelfPage(self.services))
-        self._add_page("flashcards", FlashcardsPage(self.services))
-        self._add_page("quiz", QuizPage(self.services))
-        self._add_page("reports", ReportsPage(self.services))
-        self._add_page("account", AccountPage(self.services))
-        self._add_page("gemini", GeminiPage(self.services))
-        self._add_page("backup", BackupPage(self.services))
-        self._add_page("trash", TrashPage(self.services))
-        self._add_page("settings", SettingsPage(self.services))
+        self.pages = PageMap(
+            self.services,
+            {
+                "dashboard": (self.actions,),
+                "tasks": (self.actions,),
+                "agent": (self.agent_state,),
+                "calendar": (self.actions,),
+                "music": (self.audio_controller,),
+                "anime": (self.audio_controller,),
+                "files": (self.audio_controller,),
+            },
+            self._page_built,
+        )
+        self._dress()
 
-        for page in self.pages.values():
-            signal = getattr(page, "data_changed", None)
-            if signal:
-                signal.connect(self.refresh_all)
-
-    def _add_page(self, key: str, page: QWidget) -> None:
-        self.pages[key] = page
+    def _page_built(self, key: str, page: QWidget) -> None:
+        page.setProperty(ICON, PAGE_ICONS.get(key, "app_icon"))
         self.stack.addWidget(page)
+        # A page redraws itself after its own changes; other pages do it when they are opened.
+        if signal := getattr(page, "data_changed", None):
+            signal.connect(self._page_changed)
+        if signal := getattr(page, "navigate_requested", None):
+            signal.connect(self.show_page)
+        if key == "focus":
+            page.time_up.connect(lambda text: self.notify("Tempo de foco", text))
+        elif key == "dashboard":
+            page.review_requested.connect(self.review_cards)
+        elif key == "backup":
+            page.restore_requested.connect(self.restore_backup)
+        elif key == "agent":
+            follow(self.agent_state, page.local_runner)
+            page.local_runner.asked.connect(lambda thread: self._agent_news(thread, "O agente espera a sua resposta"))
+            page.local_runner.finished.connect(self._agent_finished)
 
-    def apply_theme(self) -> None:
-        preference = self.services.profile_service.get_profile().theme_preference
-        if preference == "system":
-            palette = QApplication.instance().palette()
-            is_light = palette.window().color().lightness() >= 128
-            tokens = dict(LIGHT_TOKENS if is_light else DARK_TOKENS)
-        else:
-            tokens = dict(LIGHT_TOKENS if preference == "light" else DARK_TOKENS)
-        accent = self.services.settings_service.get("ui.accent")
-        if accent:
-            tokens["primary"] = accent
-        self.setStyleSheet(qss(tokens))
-        self._repolish()
+    def _agent_out_of_sight(self) -> bool:
+        return self.stack.currentWidget() is not self.pages.open("agent")
+
+    def prepare_agent(self) -> None:
+        """Build the agent page, which also answers the other devices, before anyone opens it."""
+        self.pages["agent"]
+
+    def prepare_pages(self) -> None:
+        """Read the code of the pages from the disk before anyone opens them. None is built yet."""
+        run_in_background(self, load_modules)
+
+    def _close_agents(self) -> None:
+        self.agent_hands.close()
+        if agent := self.pages.open("agent"):
+            agent.local_runner.close_all()
+
+    def apply_theme(self, *_args) -> None:
+        motion.use(self.services.settings_service.get_bool(motion.SETTING, True))
+        hints = QGuiApplication.styleHints()
+        stylesheet = theme.use(
+            self.services.profile_service.get_profile().theme_preference,
+            system_is_light=hints.colorScheme().name != "Dark",
+            accent=self.services.settings_service.get("ui.accent"),
+        )
+        if stylesheet != self._stylesheet:
+            turning_on = theme.is_hologram() and self._stylesheet and not self._hologram
+            before = motion.picture_of(self.centralWidget()) if turning_on else None
+            self._stylesheet, self._hologram = stylesheet, theme.is_hologram()
+            self._dress()
+            if self.pages and self.stack.count():
+                self.refresh_all()
+            motion.turn_on(self.centralWidget(), before)
+
+    def _dress(self) -> None:
+        """Give the theme to what is on screen.
+
+        Qt takes about half a second to do it to every page at once, so each of the others gets it when it opens.
+        """
+        if not self.centralWidget():
+            return
+        direct = Qt.FindChildOption.FindDirectChildrenOnly
+        for part in self.centralWidget().findChildren(QWidget, options=direct):
+            if part is not self.stack:
+                part.setStyleSheet(self._stylesheet)
+        if self.tray:
+            self.tray.menu.setStyleSheet(self._stylesheet)
+        if page := self.stack.currentWidget():
+            self._dress_page(page)
+
+    def _dress_page(self, page: QWidget) -> None:
+        if page.styleSheet() != self._stylesheet:
+            page.setStyleSheet(self._stylesheet)
 
     def show_page(self, key: str) -> None:
         if key not in self.pages:
             return
         page = self.pages[key]
+        self._dress_page(page)
+        page.refresh()
+        changed = self.stack.currentWidget() is not page
         self.stack.setCurrentWidget(page)
         self.sidebar.set_active(key)
-        refresh = getattr(page, "refresh", None)
-        if refresh:
-            refresh()
-        self._fade(page)
+        self.eye_corner.review()
+        if changed:
+            motion.enter_page(page)
 
     def refresh_all(self) -> None:
-        self.sidebar.refresh_profile()
-        self.apply_theme()
-        for page in self.pages.values():
-            refresh = getattr(page, "refresh", None)
-            if refresh:
-                refresh()
-        self._install_button_motion()
-        self._sync_runtime_preferences()
+        """Redraw what is on screen. Hidden pages are refreshed when they are opened."""
+        self.stack.currentWidget().refresh()
+        self._sidebar_timer.start()
 
-    def _fade(self, page: QWidget) -> None:
-        effect = QGraphicsOpacityEffect(page)
-        page.setGraphicsEffect(effect)
-        animation = QPropertyAnimation(effect, b"opacity", page)
-        animation.setStartValue(0.65)
-        animation.setEndValue(1.0)
-        animation.setDuration(220)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        animation.finished.connect(lambda: page.setGraphicsEffect(None))
-        animation.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+    def _tasks_changed(self) -> None:
+        self.refresh_all()
+        self.services.link.refresh_soon()
+
+    def _link_changed(self, subject: str) -> None:
+        """Another device brought news. An open form keeps what is being typed."""
+        if subject == "knock":
+            self.answer_knock()
+        elif subject == "data":
+            if not self._modal_open():
+                self.refresh_all()
+        elif self.stack.currentWidget() in (self.pages.open("devices"), self.pages.open("files")):
+            self.stack.currentWidget().refresh()
+
+    def answer_knock(self) -> None:
+        """A device on the network asked to enter. Only a click on this computer lets it in."""
+        link = self.services.link
+        if not (knock := link.door.waiting()):
+            return
+        self.open_from_tray()
+        name = str(knock.about["name"])[:60]
+        self.notify("Um aparelho quer se conectar", f"{name} pediu para entrar no seu grupo.")
+        dialog = KnockDialog(name, knock.number)
+        overlay = open_modal(self, dialog)
+
+        def answer(allowed: bool) -> None:
+            watch.stop()
+            overlay.close()
+            if not link.answer_knock(knock.ticket, allowed):
+                self.toast("O pedido não vale mais. Peça de novo no outro aparelho.")
+            elif allowed:
+                self.toast(f"{name} foi conectado.")
+
+        def look() -> None:
+            now = link.door.waiting()
+            if not now or now.ticket != knock.ticket:
+                watch.stop()
+                overlay.close()
+
+        dialog.cancelled.connect(lambda: answer(False))
+        dialog.confirmed.connect(lambda: answer(True))
+        watch = QTimer(dialog)
+        watch.timeout.connect(look)
+        watch.start(500)
+
+    def _page_changed(self) -> None:
+        self.apply_theme()
+        self._sync_runtime_preferences()
+        self._sidebar_timer.start()
+        self.services.link.refresh_soon()
+
+    def toast(self, message: str, action: str = "", callback=None) -> None:
+        self._toast.show_message(message, action, callback)
+
+    def notify(self, title: str, message: str) -> None:
+        """Tell the user something, in the tray when it is on and in the window otherwise."""
+        if self.tray and self.tray.available() and self.tray.isVisible():
+            self.tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 6000)
+        else:
+            self.toast(f"{title}: {message}")
+        QApplication.alert(self)
+
+    def warn_power(self, action: str, device: str) -> None:
+        """Another device asked to turn this computer off. Whoever is here can stop it."""
+        text = f"{device} pediu para {action} este computador. Salve o que estiver aberto."
+        self.open_from_tray()
+        self.notify(f"O computador vai {action} em {WAIT_SECONDS} segundos", text)
+        dialog = ConfirmDialog(
+            f"O computador vai {action} em {WAIT_SECONDS} segundos", text, confirm_text="Não " + action, cancel_text="Fechar aviso"
+        )
+        overlay = open_modal(self, dialog)
+        dialog.cancelled.connect(overlay.close)
+        dialog.confirmed.connect(self.control_door.cancel)
+        self.control_door.calmed.connect(overlay.close)
+
+    def _agent_finished(self, thread_id: int, by_itself: bool) -> None:
+        if by_itself:
+            self._agent_news(thread_id, "O agente terminou")
+
+    def _agent_news(self, thread_id: int, title: str) -> None:
+        if not self.pages["agent"].on_screen(thread_id):
+            self.notify(title, self.services.agent_service.get_thread(thread_id).title)
+
+    def create_task(self) -> None:
+        if not self._modal_open():
+            self.actions.create()
+
+    def search_tasks(self) -> None:
+        if not self._modal_open():
+            self.show_page("tasks")
+            self.pages["tasks"].search_input.setFocus()
+
+    def _modal_open(self) -> bool:
+        return any(modal.isVisible() for modal in self.centralWidget().findChildren(ModalOverlay))
 
     def open_focus_for_task(self, task_id: int) -> None:
-        focus_page = self.pages["focus"]
-        focus_page.refresh()
-        focus_page.focus_task(task_id)
         self.show_page("focus")
+        self.pages["focus"].focus_task(task_id)
+
+    def open_book(self, book_id: int) -> None:
+        self.show_page("bookshelf")
+        self.pages["bookshelf"].open_book(book_id)
+
+    def review_cards(self) -> None:
+        self.show_page("study")
+        self.pages["study"].start_review()
 
     def quick_command(self) -> None:
-        actions = [
-            ("create_task", "Criar tarefa"),
-            ("dashboard", "Ir para Dashboard"),
-            ("tasks", "Ir para Tarefas"),
-            ("focus", "Ir para Foco"),
-            ("music", "Abrir Musica"),
-            ("bookshelf", "Abrir Estante"),
-            ("flashcards", "Abrir Flashcards"),
-            ("quiz", "Abrir Quizzes"),
-            ("google", "Conectar Google"),
-            ("backup", "Fazer backup"),
-            ("settings", "Abrir configuracoes"),
-        ]
-        palette = CommandPalette(actions, self)
-        overlay = ModalOverlay(palette, self.centralWidget())
-        palette.command_requested.connect(lambda command: self._run_command(command, overlay))
-        overlay.show()
+        if self._modal_open():
+            return
+        commands = [("create_task", "Criar tarefa", "plus"), ("create_backup", "Criar backup", "backup")]
+        commands.append(("review_cards", "Revisar cartões", "cards"))
+        for _title, entries in NAVIGATION:
+            commands += [(f"page:{key}", text, icon_name) for key, text, icon_name in entries]
 
-    def _run_command(self, command: str, overlay: ModalOverlay) -> None:
-        overlay.close()
-        if command == "create_task":
-            self.show_page("tasks")
-            self.pages["tasks"].create_task()
-        elif command in {
-            "dashboard",
-            "tasks",
-            "focus",
-            "settings",
-            "music",
-            "bookshelf",
-            "flashcards",
-            "quiz",
-        }:
-            self.show_page(command)
-        elif command == "google":
-            self.show_page("account")
-        elif command == "backup":
+        def find_tasks(text: str) -> list[tuple[str, str, str]]:
+            found = self.services.task_service.list_tasks(search=text, sort_by="priority_smart", limit=20)
+            return [(f"task:{task.id}", task.title, "tasks") for task in found]
+
+        palette = CommandPalette(commands, find_tasks)
+        overlay = open_modal(self, palette)
+        palette.cancelled.connect(overlay.close)
+
+        def run(command: str) -> None:
+            overlay.close()
+            self._run_command(command)
+
+        palette.command_requested.connect(run)
+
+    def _run_command(self, command: str) -> None:
+        kind, _separator, value = command.partition(":")
+        if kind == "page":
+            self.show_page(value)
+        elif kind == "task":
+            self.actions.open(int(value))
+        elif kind == "create_task":
+            self.actions.create()
+        elif kind == "review_cards":
+            self.review_cards()
+        elif kind == "create_backup":
             self.show_page("backup")
             self.pages["backup"].create_backup()
+
+    def restore_backup(self, path) -> None:
+        # Windows does not replace a file that is open.
+        self.audio_controller.release()
+        self._close_agents()
+        self.services.focus_service.suspend()
+
+        def done(_copy: object) -> None:
+            self.audio_controller.reload_playlist()
+            self.apply_theme()
+            self._sync_runtime_preferences()
+            self.show_page("dashboard")
+            self._sidebar_timer.start()
+            self.services.link.refresh_soon()
+            self.toast("Backup restaurado. Os dados anteriores estão em Backup, nas cópias automáticas.")
+
+        run_busy(
+            self,
+            "Restaurando backup...",
+            lambda: self.services.backup_service.restore_backup(path),
+            done,
+            "Não foi possível restaurar. Seus dados não foram alterados.",
+        )
+
+    def make_daily_copy(self) -> None:
+        run_in_background(
+            self,
+            self.services.backup_service.create_daily_copy,
+            failed=lambda error: logger.warning("Falha na cópia diária: %s", error),
+        )
 
     def _build_system_tray(self) -> None:
         self.tray = SystemTray(
             self,
             open_window=self.open_from_tray,
             create_task=self.create_task_from_tray,
-            toggle_focus=self.toggle_focus_from_tray,
-            toggle_music=self.toggle_music_from_tray,
-            next_music=self.next_music_from_tray,
+            toggle_focus=lambda: self.pages["focus"].toggle(),
+            toggle_music=self.audio_controller.toggle_playback,
+            next_music=self.audio_controller.next_track,
             create_backup=self.backup_from_tray,
             quit_app=self.quit_from_tray,
         )
+        self.tray.menu.setStyleSheet(self._stylesheet)
         self._sync_runtime_preferences()
 
+    def _keeps_running(self) -> bool:
+        enabled = self.services.settings_service.get_bool("runtime.keep_running_on_close", False)
+        return enabled and bool(self.tray and self.tray.available())
+
     def _sync_runtime_preferences(self) -> None:
-        keep_running = self.services.settings_service.get_bool("runtime.keep_running_on_close", False)
-        app = QApplication.instance()
-        app.setQuitOnLastWindowClosed(not keep_running)
-        if self.tray and self.tray.available():
-            self.tray.setVisible(keep_running)
+        keep_running = self._keeps_running()
+        QApplication.instance().setQuitOnLastWindowClosed(not keep_running)
+        self.tray.setVisible(keep_running)
+
+    def _every_minute(self) -> None:
+        self.scan_local_notifications()
+        self.evolution_watch.every_minute()
+        if self._today != local_today():
+            self._today = local_today()
+            self.make_daily_copy()
+            if not self._modal_open():
+                self.refresh_all()
 
     def scan_local_notifications(self) -> None:
         if not self.services.settings_service.get_bool("runtime.background_notifications", True):
@@ -226,71 +434,46 @@ class MainWindow(QMainWindow):
         try:
             created = self.services.notification_service.scan_deadlines()
         except Exception:
-            logger.warning("Falha ao verificar notificacoes locais.", exc_info=True)
+            logger.warning("Falha ao verificar notificações locais.", exc_info=True)
             return
-        if not created or not self.tray or not self.tray.available() or not self.tray.isVisible():
-            return
-        first = created[0]
-        self.tray.showMessage(first.title, first.body, QSystemTrayIcon.MessageIcon.Information, 5000)
+        if len(created) == 1:
+            self.notify(created[0].title, created[0].body)
+        elif created:
+            late = sum(item.title == "Tarefa atrasada" for item in created)
+            parts = [f"{late} atrasada(s)"] if late else []
+            if len(created) > late:
+                parts.append(f"{len(created) - late} com prazo próximo")
+            self.notify("Tarefas", " e ".join(parts) + ".")
 
     def should_start_minimized(self) -> bool:
-        return (
-            self.services.settings_service.get_bool("runtime.keep_running_on_close", False)
-            and self.services.settings_service.get_bool("runtime.start_minimized", False)
-            and bool(self.tray and self.tray.available())
+        return self._keeps_running() and self.services.settings_service.get_bool(
+            "runtime.start_minimized", False
         )
 
     def start_minimized_to_tray(self) -> None:
         self.hide()
-        if self.tray:
-            self.tray.show_background_message()
+        self.tray.show_background_message()
 
     def open_from_tray(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
         self.show()
         self.raise_()
         self.activateWindow()
 
     def create_task_from_tray(self) -> None:
         self.open_from_tray()
-        self.show_page("tasks")
-        self.pages["tasks"].create_task()
-
-    def toggle_focus_from_tray(self) -> None:
-        focus_page = self.pages["focus"]
-        focus_page.refresh()
-        active = self.services.focus_service.active_session()
-        if active and active.state == "running":
-            focus_page.pause()
-        elif active and active.state == "paused":
-            focus_page.resume()
-        else:
-            focus_page.start()
-        if self.tray and self.services.settings_service.get_bool("runtime.background_notifications", True):
-            self.tray.showMessage(
-                "Foco",
-                "Estado do foco atualizado.",
-                QSystemTrayIcon.MessageIcon.Information,
-                2500,
-            )
-
-    def toggle_music_from_tray(self) -> None:
-        playing = self.audio_controller.toggle_playback()
-        if self.tray and self.services.settings_service.get_bool("runtime.background_notifications", True):
-            message = "Musica tocando." if playing else "Musica pausada ou sem playlist."
-            self.tray.showMessage("Musica", message, QSystemTrayIcon.MessageIcon.Information, 2500)
-
-    def next_music_from_tray(self) -> None:
-        self.audio_controller.next_track()
+        self.create_task()
 
     def backup_from_tray(self) -> None:
         self.open_from_tray()
-        self.show_page("backup")
-        self.pages["backup"].create_backup()
+        self._run_command("create_backup")
 
     def quit_from_tray(self) -> None:
         self.force_quit = True
-        if self.tray:
-            self.tray.hide()
+        self.tray.hide()
+        self.services.focus_service.suspend()
+        self.services.link.stop()
         QApplication.instance().quit()
 
     def show_loading(self, message: str = "Carregando...") -> LoadingOverlay:
@@ -299,21 +482,14 @@ class MainWindow(QMainWindow):
         return overlay
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
-        keep_running = self.services.settings_service.get_bool("runtime.keep_running_on_close", False)
-        if keep_running and not self.force_quit and self.tray and self.tray.available():
+        if self._keeps_running() and not self.force_quit:
             event.ignore()
             self.hide()
             if self.services.settings_service.get_bool("runtime.background_notifications", True):
                 self.tray.show_background_message()
             return
+        self.services.focus_service.suspend()
+        self.services.link.stop()
+        self.services.security_service.practice.stop()
+        self._close_agents()
         event.accept()
-
-    def _install_button_motion(self) -> None:
-        self.motion_filter.enabled = self.services.settings_service.get_bool("ui.motion", True)
-
-    def _repolish(self) -> None:
-        style = self.style()
-        for widget in [self, *self.findChildren(QWidget)]:
-            style.unpolish(widget)
-            style.polish(widget)
-            widget.update()

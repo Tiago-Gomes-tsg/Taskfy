@@ -1,83 +1,204 @@
 from __future__ import annotations
 
-import matplotlib.patheffects as path_effects
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-from matplotlib.figure import Figure
-from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
+
+from taskfy.ui import motion
+from taskfy.ui.themes import theme
+
+Row = tuple[str, float, str]
 
 
-class BarChartWidget(QWidget):
-    def __init__(self, parent=None):
+class _BarChart(QWidget):
+    """Bars in one colour: length is the only thing they encode. Hovering shows the exact value."""
+
+    def __init__(self, description: str, parent=None):
         super().__init__(parent)
-        self.data: dict[str, int | float] = {}
-        self.figure = Figure(figsize=(5, 2.3), dpi=100)
-        self.figure.patch.set_alpha(0)
-        self.canvas = FigureCanvasQTAgg(self.figure)
-        self.canvas.setMinimumWidth(0)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.canvas)
-        self.setMinimumHeight(190)
-        self._draw()
+        self.rows: list[Row] = []
+        self._areas: list[QRectF] = []
+        self._hovered = -1
+        self._grown = 1.0
+        self.setAccessibleName(description)
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
-    def set_data(self, data: dict[str, int | float]) -> None:
-        self.data = data
-        self._draw()
+    def set_rows(self, rows: list[Row]) -> None:
+        """Rows are (label, value, text shown for the value)."""
+        if rows != self.rows and motion.on():
+            motion.tween(self, 420, self._grow)
+        self.rows = rows
+        self.setAccessibleDescription("; ".join(f"{name}: {text}" for name, _value, text in rows))
+        self.setFixedHeight(self._height())
+        self.update()
 
-    def _draw(self) -> None:
-        colors = self._theme_colors()
-        self.figure.clear()
-        axes = self.figure.add_subplot(111)
-        axes.set_facecolor(colors["surface"])
-        for spine in axes.spines.values():
-            spine.set_color("#050407")
-            spine.set_linewidth(3)
+    def _grow(self, value: float) -> None:
+        self._grown = value
+        self.update()
 
-        if not self.data:
-            axes.text(
-                0.5,
-                0.5,
-                "Sem dados",
-                ha="center",
-                va="center",
-                color=colors["text"],
-                fontsize=12,
-                fontweight="bold",
-                transform=axes.transAxes,
+    def _height(self) -> int:
+        raise NotImplementedError
+
+    def _draw(self, painter: QPainter) -> None:
+        raise NotImplementedError
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self._areas = []
+        if any(value for _name, value, _text in self.rows):
+            self._draw(painter)
+        else:
+            painter.setPen(QColor(theme.color("muted")))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Ainda sem dados")
+
+    def _bar_color(self, index: int) -> QColor:
+        color = QColor(theme.color("primary"))
+        return color.lighter(115) if index == self._hovered else color
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        position = event.position()
+        self._hover(next((i for i, area in enumerate(self._areas) if area.contains(position)), -1))
+        if self._hovered >= 0:
+            name, _value, text = self.rows[self._hovered]
+            QToolTip.showText(event.globalPosition().toPoint(), f"{name}: {text}", self)
+        else:
+            QToolTip.hideText()
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.Leave:
+            self._hover(-1)
+        return super().event(event)
+
+    def _hover(self, index: int) -> None:
+        if index != self._hovered:
+            self._hovered = index
+            self.update()
+
+
+class BarList(_BarChart):
+    """Horizontal bars, for comparing named things."""
+
+    ROW = 26
+
+    def _height(self) -> int:
+        return max(3, len(self.rows)) * self.ROW
+
+    def _draw(self, painter: QPainter) -> None:
+        metrics = self.fontMetrics()
+        names = min(int(self.width() * 0.38), max(metrics.horizontalAdvance(row[0]) for row in self.rows) + 12)
+        values = max(metrics.horizontalAdvance(row[2]) for row in self.rows) + 10
+        space = max(20, self.width() - names - values)
+        largest = max(value for _name, value, _text in self.rows)
+        for index, (name, value, text) in enumerate(self.rows):
+            top = index * self.ROW
+            self._areas.append(QRectF(0, top, self.width(), self.ROW))
+            painter.setPen(QColor(theme.color("text")))
+            elided = metrics.elidedText(name, Qt.TextElideMode.ElideRight, names - 10)
+            painter.drawText(QRectF(0, top, names, self.ROW), Qt.AlignmentFlag.AlignVCenter, elided)
+            width = space * value / largest * self._grown
+            if value:
+                bar = QRectF(names, top + 6, max(3.0, width), self.ROW - 12)
+                painter.fillPath(_rounded_end(bar, right=True), self._bar_color(index))
+            painter.setPen(QColor(theme.color("muted")))
+            painter.drawText(
+                QRectF(names + width + 7, top, values, self.ROW), Qt.AlignmentFlag.AlignVCenter, text
             )
-            axes.set_xticks([])
-            axes.set_yticks([])
-            self.canvas.draw_idle()
-            return
 
-        values = list(self.data.items())[:8]
-        labels = [label[:10] for label, _value in values]
-        heights = [float(value) for _label, value in values]
-        bar_colors = ["#FF79A8", "#FFC170", "#55D48B", "#7FD7FF", "#D7A4FF", "#FF8F70"]
-        bars = axes.bar(
-            labels,
-            heights,
-            color=[bar_colors[index % len(bar_colors)] for index in range(len(values))],
-            edgecolor="#050407",
-            linewidth=3,
-        )
-        for bar in bars:
-            bar.set_path_effects(
-                [
-                    path_effects.SimplePatchShadow(offset=(4, -4), shadow_rgbFace="#050407", alpha=1),
-                    path_effects.Normal(),
-                ]
+
+class DayBars(_BarChart):
+    """Vertical bars, one per day. The largest day carries its value."""
+
+    LABEL = 20
+
+    def _height(self) -> int:
+        return 150
+
+    def _draw(self, painter: QPainter) -> None:
+        slot = self.width() / len(self.rows)
+        floor = self.height() - self.LABEL
+        largest = max(value for _name, value, _text in self.rows)
+        peak = next(index for index, row in enumerate(self.rows) if row[1] == largest)
+        painter.setPen(QColor(theme.color("line")))
+        painter.drawLine(QPointF(0, floor + 0.5), QPointF(self.width(), floor + 0.5))
+        widest = max(self.fontMetrics().horizontalAdvance(row[0]) for row in self.rows) + 12
+        every = max(1, -(-widest // max(1, int(slot))))
+        for index, (name, value, text) in enumerate(self.rows):
+            left = index * slot
+            self._areas.append(QRectF(left, 0, slot, self.height()))
+            width = min(26.0, slot - 4)
+            height = (floor - 22) * value / largest * self._grown
+            if value:
+                bar = QRectF(left + (slot - width) / 2, floor - max(3.0, height), width, max(3.0, height))
+                painter.fillPath(_rounded_end(bar, right=False), self._bar_color(index))
+            if index == peak:
+                painter.setPen(QColor(theme.color("text")))
+                box = QRectF(left + slot / 2 - 40, floor - height - 20, 80, 18)
+                box.moveLeft(min(max(0.0, box.left()), self.width() - 80))
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+            # Counting from the end keeps the label of the last day, which is today.
+            if (len(self.rows) - 1 - index) % every == 0:
+                painter.setPen(QColor(theme.color("muted")))
+                box = QRectF(left + (slot - widest) / 2, floor + 3, widest, self.LABEL - 3)
+                box.moveLeft(min(max(0.0, box.left()), self.width() - widest))
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, name)
+
+
+class LineChart(_BarChart):
+    """One line over time. It does not start at zero, so that small gains can be seen."""
+
+    LABEL = 20
+
+    def _height(self) -> int:
+        return 190
+
+    def _draw(self, painter: QPainter) -> None:
+        values = [value for _name, value, _text in self.rows]
+        low, high = min(values), max(values)
+        top, floor, side = 24.0, self.height() - self.LABEL - 10.0, 26.0
+        step = (self.width() - 2 * side) / max(1, len(values) - 1)
+        points = [
+            QPointF(
+                side + index * step if len(values) > 1 else self.width() / 2,
+                floor - (floor - top) * ((value - low) / (high - low) if high > low else 0.5),
             )
+            for index, value in enumerate(values)
+        ]
+        painter.setPen(QColor(theme.color("line")))
+        painter.drawLine(QPointF(0, floor + 9.5), QPointF(self.width(), floor + 9.5))
+        painter.setPen(QPen(QColor(theme.color("primary")), 2))
+        painter.drawPolyline(points)
+        shown = {0, len(points) - 1, values.index(high)}
+        every = max(1, -(-70 // max(1, int(step))))
+        for index, (point, (name, _value, text)) in enumerate(zip(points, self.rows, strict=True)):
+            self._areas.append(QRectF(point.x() - max(4.0, step / 2), 0, max(8.0, step), self.height()))
+            size = 5 if index == self._hovered else 3.5
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self._bar_color(index))
+            painter.drawEllipse(point, size, size)
+            if index in shown:
+                self._text(painter, point.x(), point.y() - 23, text, "text")
+            if (len(points) - 1 - index) % every == 0:
+                self._text(painter, point.x(), floor + 12, name, "muted")
 
-        axes.tick_params(colors=colors["text"], width=3)
-        axes.grid(axis="y", color=colors["grid"], linewidth=1.2, alpha=0.65)
-        axes.set_axisbelow(True)
-        axes.margins(x=0.08)
-        self.figure.tight_layout(pad=1.2)
-        self.canvas.draw_idle()
+    def _text(self, painter: QPainter, center: float, top: float, text: str, color: str) -> None:
+        width = self.fontMetrics().horizontalAdvance(text) + 6
+        left = min(max(0.0, center - width / 2), self.width() - width)
+        area = QRectF(left, top, width, 18)
+        painter.fillRect(area, QColor(theme.color("surface")))  # The line may pass behind it.
+        painter.setPen(QColor(theme.color(color)))
+        painter.drawText(area, Qt.AlignmentFlag.AlignCenter, text)
 
-    def _theme_colors(self) -> dict[str, str]:
-        stylesheet = QApplication.instance().styleSheet() if QApplication.instance() else ""
-        if "#FFF8E7" in stylesheet:
-            return {"surface": "#FFFDF2", "text": "#181218", "grid": "#B88CA0"}
-        return {"surface": "#2A2233", "text": "#FFF7EC", "grid": "#4E3F4B"}
+
+def _rounded_end(bar: QRectF, *, right: bool, radius: float = 4) -> QPainterPath:
+    """A bar that is square where it starts and rounded where its value ends."""
+    path = QPainterPath()
+    path.addRoundedRect(bar, radius, radius)
+    start = QRectF(bar)
+    if right:
+        start.setWidth(bar.width() / 2)
+    else:
+        start.setTop(bar.center().y())
+    square = QPainterPath()
+    square.addRect(start)
+    return path.united(square)

@@ -1,0 +1,10 @@
+/* Academia: os campos de uma série e o botão que fica à vista no fim de uma lista longa. */
+.passos { display: flex; gap: 8px; }
+.passo { flex: 1; min-width: 0; }
+.passo:first-child { flex: 1.25; } /* Cabe 102,5. */
+.passo .btn-icone { width: 44px; background: var(--surface-2); }
+.passo .form-control { min-width: 0; margin: 0 2px; font-size: 1.125rem; }
+.acoes-fixas { position: sticky; bottom: 0; padding: 8px 0; background: var(--surface); }
+.partes { gap: 6px; }
+.partes .opcao { flex: 1 0 auto; padding: 0 10px; }
+.recordes strong { font-size: 1.25rem; white-space: nowrap; }

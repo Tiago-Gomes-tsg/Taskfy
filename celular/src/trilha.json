@@ -1,0 +1,445 @@
+{
+ "rules": "Teste só o que é seu, o que o dono autorizou por escrito ou o que foi feito para treino. No Brasil, invadir aparelho dos outros é crime, pelo artigo 154-A do Código Penal, mesmo sem causar dano.",
+ "lessons": [
+  {
+   "key": "network",
+   "title": "1. Como a rede funciona",
+   "about": "Endereços, portas, TCP, UDP e DNS. Quase tudo em segurança é entender uma conversa entre dois computadores e achar onde ela confia demais.",
+   "practice": [
+    "Em Pentest, use Descobrir aparelhos na sua rede e ache cada aparelho da sua casa.",
+    "Veja Conexões deste PC e escolha três programas para descobrir com quem conversam."
+   ],
+   "links": [
+    [
+     "Livro do Nmap",
+     "https://nmap.org/book/toc.html"
+    ]
+   ],
+   "ideas": [
+    "IP é o endereço do aparelho na rede. A porta diz com qual programa dele você quer falar.",
+    "TCP confirma a entrega e a ordem. UDP só envia, por isso serve para chamadas, jogos e DNS.",
+    "DNS troca um nome, como exemplo.com, pelo endereço IP. O ARP troca o IP pelo endereço físico dentro da rede.",
+    "127.0.0.1 é sempre o próprio computador. O que só escuta ali não é alcançado pela rede."
+   ],
+   "questions": [
+    {
+     "text": "Um programa escuta em 127.0.0.1:8080. Quem consegue abrir?",
+     "options": [
+      "Qualquer aparelho do Wi-Fi",
+      "Só este computador",
+      "Qualquer pessoa na internet"
+     ],
+     "right": 1,
+     "why": "127.0.0.1 é o próprio aparelho. Para a rede alcançar, ele precisaria escutar em 0.0.0.0 ou no IP da rede."
+    },
+    {
+     "text": "O que o DNS faz?",
+     "options": [
+      "Cifra a conexão",
+      "Distribui endereços IP aos aparelhos",
+      "Descobre o IP de um nome"
+     ],
+     "right": 2,
+     "why": "Quem distribui endereços é o DHCP, e quem cifra é o TLS."
+    }
+   ],
+   "place": "discover"
+  },
+  {
+   "key": "traffic",
+   "title": "2. Olhar o tráfego",
+   "about": "Capturar pacotes mostra a diferença entre o que você acha que o programa envia e o que ele envia mesmo.",
+   "practice": [
+    "Instale o Wireshark, capture a sua própria conexão e use o filtro dns.",
+    "Abra um site em HTTP e outro em HTTPS e compare o que dá para ler com o filtro http ou tls.",
+    "Sem instalar nada: ligue o Site de treino em Laboratório, rode curl.exe -v http://127.0.0.1:3100 no terminal e separe o que foi pedido do que foi respondido."
+   ],
+   "links": [
+    [
+     "Manual do Wireshark",
+     "https://www.wireshark.org/docs/wsug_html_chunked/"
+    ]
+   ],
+   "ideas": [
+    "Cada pacote tem camadas: endereço físico, IP, TCP ou UDP e, por dentro, o conteúdo do programa.",
+    "Em HTTP o conteúdo passa aberto: quem está no caminho lê páginas, senhas e cookies.",
+    "Em HTTPS o conteúdo vai cifrado, mas quem está no caminho ainda vê o IP e costuma ver o nome do site.",
+    "Capture só a sua conexão. Ler o tráfego dos outros sem autorização é interceptação, e é crime."
+   ],
+   "questions": [
+    {
+     "text": "Num site HTTPS, o que quem está no mesmo caminho ainda costuma ver?",
+     "options": [
+      "O nome do site",
+      "A senha digitada",
+      "O texto da página"
+     ],
+     "right": 0,
+     "why": "O nome costuma aparecer no DNS e no início do TLS. Senha e página vão cifradas."
+    }
+   ],
+   "place": "connections"
+  },
+  {
+   "key": "scan",
+   "title": "3. Reconhecimento e varredura",
+   "about": "Antes de testar, o profissional descobre o que existe: aparelhos, portas, serviços e versões. Essa lista é a superfície de ataque.",
+   "practice": [
+    "Verifique as portas do seu roteador e explique para que serve cada uma.",
+    "Repita com o Nmap e compare. Veja o que a opção -sV acrescenta."
+   ],
+   "links": [
+    [
+     "Livro do Nmap",
+     "https://nmap.org/book/toc.html"
+    ],
+    [
+     "MITRE ATT&CK",
+     "https://attack.mitre.org/"
+    ]
+   ],
+   "ideas": [
+    "Aberta: um programa aceitou. Fechada: o aparelho respondeu que não há ninguém. Filtrada: ninguém respondeu.",
+    "Porta aberta não é falha. É um programa a mais para conhecer, atualizar ou desligar.",
+    "A versão importa porque falhas conhecidas, os CVEs, valem para versões certas.",
+    "Varredura faz barulho: aparece em registros e pode derrubar aparelho frágil. Por isso se combina antes."
+   ],
+   "questions": [
+    {
+     "text": "Você achou a porta 445 aberta num PC. O que isso prova?",
+     "options": [
+      "Que ele foi invadido",
+      "Que há um serviço de compartilhamento respondendo",
+      "Que o firewall está desligado"
+     ],
+     "right": 1,
+     "why": "A 445 é o compartilhamento de arquivos do Windows. Falta saber quem alcança, a versão e a configuração."
+    },
+    {
+     "text": "Uma porta não respondeu nada. O mais provável é:",
+     "options": [
+      "Um firewall descartou o pedido",
+      "O programa está aberto e ocupado",
+      "A porta não existe"
+     ],
+     "right": 0,
+     "why": "Uma porta fechada costuma responder com RST. O silêncio indica filtro ou pacote perdido."
+    }
+   ],
+   "place": "ports"
+  },
+  {
+   "key": "web",
+   "title": "4. Como a web funciona",
+   "about": "Pedidos, respostas, cabeçalhos, cookies e sessões. Sem isso as falhas web parecem mágica.",
+   "practice": [
+    "Use Analisar site num site seu ou no Site de treino, em http://127.0.0.1:3100, e leia cada cabeçalho.",
+    "Rode o script cabecalhos.py e mude uma linha para mostrar outro cabeçalho."
+   ],
+   "links": [
+    [
+     "HTTP na MDN",
+     "https://developer.mozilla.org/pt-BR/docs/Web/HTTP"
+    ]
+   ],
+   "ideas": [
+    "O navegador pede (GET, POST) e o servidor responde com um código: 200 certo, 302 vá para outro lugar, 403 proibido, 404 não existe.",
+    "O HTTP não tem memória. O cookie é o crachá que o navegador mostra a cada pedido.",
+    "Tudo o que sai do navegador pode ser mudado por quem o usa: endereço, campo escondido, cookie e cabeçalho.",
+    "Cabeçalhos de segurança são ordens ao navegador. Eles reduzem o estrago, mas não consertam a falha do site."
+   ],
+   "questions": [
+    {
+     "text": "Um site guarda papel=cliente num cookie e confia nele. Qual é o problema?",
+     "options": [
+      "Cookies expiram",
+      "O usuário pode trocar o valor",
+      "O cookie ocupa espaço"
+     ],
+     "right": 1,
+     "why": "O que está no navegador pertence a quem o usa. O papel deve ficar no servidor, ligado à sessão."
+    }
+   ],
+   "place": "site"
+  },
+  {
+   "key": "owasp",
+   "title": "5. Falhas web mais comuns",
+   "about": "Injeção de SQL, XSS, controle de acesso quebrado e as outras do OWASP Top 10. Aqui começa a prática de ataque, sempre em laboratório.",
+   "practice": [
+    "Resolva os cinco desafios do Site de treino, em Laboratório. Depois troque para a versão corrigida e repita.",
+    "Ligue o Juice Shop no Laboratório e ache a página de pontuação, que está escondida.",
+    "Faça as lições de injeção do WebGoat, que explicam antes de pedir."
+   ],
+   "links": [
+    [
+     "OWASP Top 10",
+     "https://owasp.org/www-project-top-ten/"
+    ],
+    [
+     "Academia da PortSwigger",
+     "https://portswigger.net/web-security"
+    ]
+   ],
+   "ideas": [
+    "Injeção: o texto do usuário vira comando. A defesa é separar dado de comando, com consultas parametrizadas.",
+    "XSS: o texto do usuário vira código na página de outra pessoa. A defesa é escapar na hora de mostrar.",
+    "Controle de acesso quebrado: o site mostra um dado sem conferir se é seu. A defesa é conferir o dono em cada pedido.",
+    "O método é sempre o mesmo: ache onde você controla um valor, mude, observe a resposta e explique por que mudou."
+   ],
+   "questions": [
+    {
+     "text": "Trocar /pedido?id=3 por /pedido?id=1 mostrou o pedido de outra pessoa. Que falha é essa?",
+     "options": [
+      "Injeção de SQL",
+      "XSS",
+      "Controle de acesso quebrado"
+     ],
+     "right": 2,
+     "why": "O comando do banco funcionou como previsto. Faltou conferir se o pedido é de quem pediu. O nome comum é IDOR."
+    },
+    {
+     "text": "Qual é a melhor defesa contra injeção de SQL?",
+     "options": [
+      "Bloquear a palavra SELECT",
+      "Consultas parametrizadas",
+      "Esconder a mensagem de erro"
+     ],
+     "right": 1,
+     "why": "Listas de palavras proibidas são contornadas. Com parâmetros, o texto nunca vira comando."
+    }
+   ],
+   "place": "lab"
+  },
+  {
+   "key": "secrets",
+   "title": "6. Senhas, hashes e criptografia",
+   "about": "Como senhas são guardadas, por que sal e lentidão importam e o que muda entre codificar, cifrar e gerar hash.",
+   "practice": [
+    "Teste senhas inventadas em Testar senha e veja o que mais aumenta a força: tamanho ou símbolo.",
+    "Rode o script hashes.py e compare o tempo do SHA-256 com o do PBKDF2."
+   ],
+   "links": [
+    [
+     "CyberChef",
+     "https://gchq.github.io/CyberChef/"
+    ],
+    [
+     "Guias da OWASP",
+     "https://cheatsheetseries.owasp.org/"
+    ]
+   ],
+   "ideas": [
+    "Codificar, como Base64, só muda o formato: qualquer um desfaz. Não protege nada.",
+    "Cifrar esconde e volta com a chave. O problema vira guardar a chave.",
+    "Hash não volta. Para conferir uma senha, calcula-se de novo e compara.",
+    "Senha pede hash lento e com sal. SHA-256 sozinho é rápido demais: uma placa de vídeo testa bilhões por segundo."
+   ],
+   "questions": [
+    {
+     "text": "Um banco vazado traz c3VjbzEyMw==. O que é o mais provável?",
+     "options": [
+      "Um hash SHA-256",
+      "Texto em Base64",
+      "Texto cifrado com AES"
+     ],
+     "right": 1,
+     "why": "O == no fim é típico do Base64. Decodificado, dá suco123. Um SHA-256 teria 64 caracteres hexadecimais."
+    },
+    {
+     "text": "Para que serve o sal?",
+     "options": [
+      "Deixar o hash secreto",
+      "Fazer senhas iguais terem hashes diferentes",
+      "Permitir recuperar a senha"
+     ],
+     "right": 1,
+     "why": "O sal nem precisa ser secreto. Ele obriga a atacar uma conta por vez."
+    }
+   ],
+   "place": "password"
+  },
+  {
+   "key": "defense",
+   "title": "7. Defesa e registros",
+   "about": "Quem defende reduz o que está exposto, registra o que acontece e percebe o que foge do normal.",
+   "practice": [
+    "Resolva um ponto de atenção da aba Proteção e analise de novo.",
+    "Rode o script logons_falhos.ps1 como administrador e explique cada tentativa."
+   ],
+   "links": [
+    [
+     "Cartilha do CERT.br",
+     "https://cartilha.cert.br/"
+    ],
+    [
+     "Sysinternals",
+     "https://learn.microsoft.com/sysinternals/"
+    ]
+   ],
+   "ideas": [
+    "Menos exposto é mais seguro: desligue o serviço que não usa antes de pensar em protegê-lo.",
+    "Defesa em camadas: atualização, privilégio mínimo, segundo fator e backup. Uma falha sozinha não basta.",
+    "Sem registro não há como saber o que aconteceu. No Windows, 4624 é logon que deu certo e 4625 é o que falhou.",
+    "Um incidente tem ordem: conter, entender, limpar, recuperar e aprender. Guarde as provas antes de apagar."
+   ],
+   "questions": [
+    {
+     "text": "Há 300 eventos 4625 em dez minutos, do mesmo endereço, em contas diferentes. O que sugere?",
+     "options": [
+      "Alguém testando senhas",
+      "Alguém que esqueceu a senha",
+      "Um disco com defeito"
+     ],
+     "right": 0,
+     "why": "Quem esquece a senha erra poucas vezes e na própria conta. Muitas contas em pouco tempo indica ataque."
+    }
+   ],
+   "place": "protection"
+  },
+  {
+   "key": "report",
+   "title": "8. Relatório",
+   "about": "O que o cliente recebe de um pentest é o relatório: o que foi achado, como repetir, o impacto e como corrigir.",
+   "practice": [
+    "Escolha uma falha que você explorou no Site de treino e escreva: descrição, passos, impacto e correção.",
+    "Peça a alguém para repetir a falha só com o seu texto."
+   ],
+   "links": [
+    [
+     "OWASP Top 10",
+     "https://owasp.org/www-project-top-ten/"
+    ]
+   ],
+   "ideas": [
+    "Cada achado precisa de título, onde está, passos para repetir, prova, impacto, gravidade e correção.",
+    "Gravidade junta facilidade e estrago. O CVSS dá uma nota de 0 a 10 para comparar.",
+    "Mostre o mínimo que prova a falha. Não copie dados de pessoas, e cubra o que aparecer.",
+    "Comece com um resumo que alguém sem formação técnica entenda, porque é essa pessoa que decide o conserto."
+   ],
+   "questions": [
+    {
+     "text": "Você achou uma lista de clientes exposta. O que põe no relatório?",
+     "options": [
+      "A lista inteira, como prova",
+      "Uma linha com os dados cobertos e os passos",
+      "Só a frase: o site é inseguro"
+     ],
+     "right": 1,
+     "why": "Basta provar e permitir repetir. Copiar todos os dados cria um segundo vazamento."
+    }
+   ],
+   "place": "history"
+  }
+ ],
+ "training": [
+  [
+   "OverTheWire",
+   "Jogos por terminal, do zero. Comece pelo Bandit.",
+   "https://overthewire.org/wargames/"
+  ],
+  [
+   "Academia da PortSwigger",
+   "Aulas e laboratórios de falhas web, de graça.",
+   "https://portswigger.net/web-security"
+  ],
+  [
+   "TryHackMe",
+   "Trilhas guiadas no navegador. Parte é paga.",
+   "https://tryhackme.com"
+  ],
+  [
+   "picoCTF",
+   "Competição para iniciantes, com desafios abertos o ano todo.",
+   "https://picoctf.org"
+  ],
+  [
+   "Hack The Box Academy",
+   "Mais avançado. Parte é paga.",
+   "https://academy.hackthebox.com"
+  ]
+ ],
+ "deck": "Segurança",
+ "cards": [
+  [
+   "O que é superfície de ataque?",
+   "Tudo o que alguém de fora consegue alcançar: portas, páginas, contas e programas expostos."
+  ],
+  [
+   "Quais são os três passos para abrir uma conexão TCP?",
+   "SYN, SYN-ACK e ACK."
+  ],
+  [
+   "Qual a diferença entre porta fechada e filtrada?",
+   "A fechada responde RST. A filtrada não responde, porque um firewall costuma descartar o pacote."
+  ],
+  [
+   "O que o ARP faz?",
+   "Descobre o endereço físico (MAC) de quem tem um endereço IP na mesma rede."
+  ],
+  [
+   "O que é XSS?",
+   "Quando um site mostra texto de um usuário como código, e esse script roda no navegador de outra pessoa."
+  ],
+  [
+   "O que é injeção de SQL?",
+   "Quando o texto digitado vira parte do comando do banco de dados. Evita-se com consultas parametrizadas."
+  ],
+  [
+   "O que é CSRF?",
+   "Um site malicioso faz o seu navegador enviar um pedido a outro site onde você está logado."
+  ],
+  [
+   "O que é clickjacking?",
+   "Uma página invisível por cima de outra, para você clicar no que não vê."
+  ],
+  [
+   "Para que serve o HSTS?",
+   "Obriga o navegador a usar sempre HTTPS naquele site."
+  ],
+  [
+   "O que faz HttpOnly num cookie?",
+   "Impede que scripts da página leiam o cookie."
+  ],
+  [
+   "Codificar, cifrar e gerar hash: qual a diferença?",
+   "Codificar só muda o formato. Cifrar esconde e volta com a chave. O hash não volta."
+  ],
+  [
+   "Para que serve o sal numa senha guardada?",
+   "Faz senhas iguais terem hashes diferentes e inutiliza tabelas prontas."
+  ],
+  [
+   "Por que o hash de senha deve ser lento?",
+   "Para que cada tentativa de adivinhar custe caro. Argon2 e bcrypt fazem isso."
+  ],
+  [
+   "O que é um CVE?",
+   "O número público de uma falha conhecida num programa."
+  ],
+  [
+   "O que é escalar privilégios?",
+   "Passar de um acesso limitado para um maior, como administrador."
+  ],
+  [
+   "O que é movimento lateral?",
+   "Usar um computador invadido para chegar a outros da mesma rede."
+  ],
+  [
+   "O que é phishing?",
+   "Enganar alguém para entregar senha ou abrir um arquivo, fingindo ser de confiança."
+  ],
+  [
+   "O que é o princípio do menor privilégio?",
+   "Cada pessoa ou programa recebe só o acesso de que precisa."
+  ],
+  [
+   "O que precisa existir antes de um pentest?",
+   "Autorização do dono, com o escopo e o período combinados por escrito."
+  ],
+  [
+   "O que vai num relatório de pentest?",
+   "O que foi achado, como repetir, o impacto e como corrigir."
+  ]
+ ]
+}

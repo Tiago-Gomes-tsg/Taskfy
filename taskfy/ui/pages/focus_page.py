@@ -1,244 +1,210 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import (
-    QComboBox,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QSpinBox,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSizePolicy, QSpinBox, QVBoxLayout, QWidget
 
-from taskfy.core.errors import TaskfyError
+from taskfy.core.errors import TaskfyError, ValidationError
+from taskfy.core.time_utils import format_duration, format_moment
 from taskfy.ui.components.focus_ring import FocusRing
-from taskfy.ui.components.inline_notice import InlineNotice
-from taskfy.ui.icons.icon_loader import icon
+from taskfy.ui.components.widgets import button, card, clear_layout, label, page_layout, row, toast
+
+ACTIVE = {"running", "paused"}
 
 
 class FocusPage(QWidget):
     data_changed = Signal()
+    time_up = Signal(str)
 
     def __init__(self, services, parent=None):
         super().__init__(parent)
         self.services = services
         self.active_session = None
+        self._announced: int | None = None
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self._tick)
         self._build()
 
     def _build(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(16)
-        title = QLabel("Foco")
-        title.setObjectName("PageTitle")
-        root.addWidget(title)
-        self.notice = InlineNotice()
-        root.addWidget(self.notice)
-
-        panel = QFrame()
-        panel.setObjectName("FocusPanel")
-        panel_layout = QHBoxLayout(panel)
-        panel_layout.setContentsMargins(20, 20, 20, 20)
-        panel_layout.setSpacing(22)
+        root = page_layout(self, "Foco")
         self.ring = FocusRing()
-        panel_layout.addWidget(self.ring, 1)
-
-        controls = QVBoxLayout()
-        controls.setSpacing(12)
-        self.status_label = QLabel("Escolha uma tarefa ou inicie um foco livre.")
-        self.status_label.setObjectName("Muted")
-        self.status_label.setWordWrap(True)
-        controls.addWidget(self.status_label)
-
-        row = QHBoxLayout()
         self.task_combo = QComboBox()
+        self.task_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.task_combo.setAccessibleName("Tarefa do foco")
+        self.task_combo.currentIndexChanged.connect(lambda _index: self._use_task_estimate())
         self.estimate = QSpinBox()
         self.estimate.setRange(1, 24 * 60)
         self.estimate.setValue(25)
         self.estimate.setSuffix(" min")
+        self.estimate.setAccessibleName("Duração do foco")
         self.estimate.valueChanged.connect(lambda _value: self._tick())
-        row.addWidget(self.task_combo, 2)
-        row.addWidget(self.estimate)
-        controls.addLayout(row)
+        self.presets = [
+            button(f"{minutes} min", lambda value=minutes: self.estimate.setValue(value))
+            for minutes in (15, 25, 50)
+        ]
+        self.play_button = button("Iniciar", self.start, "play", primary=True)
+        self.pause_button = button("Pausar", self.pause, "pause", primary=True)
+        self.resume_button = button("Continuar", self.resume, "play", primary=True)
+        self.stop_button = button("Parar", self.stop, "stop")
+        self.finish_button = button("Concluir tarefa", lambda: self.stop(complete=True), "check")
+        self.status_label = label()
 
-        presets = QHBoxLayout()
-        for minutes in (15, 25, 50):
-            preset = QPushButton(f"{minutes} min")
-            preset.setProperty("buttonRole", "mode")
-            preset.clicked.connect(lambda checked=False, value=minutes: self.set_estimate(value))
-            presets.addWidget(preset)
-        controls.addLayout(presets)
-
-        buttons = QHBoxLayout()
-        self.play_button = QPushButton("Iniciar")
-        self.pause_button = QPushButton("Pausar")
-        self.resume_button = QPushButton("Continuar")
-        self.stop_button = QPushButton("Parar")
-        self.finish_button = QPushButton("Concluir tarefa")
-        self.play_button.setObjectName("PrimaryButton")
-        self.play_button.setIcon(icon("play"))
-        self.pause_button.setIcon(icon("pause"))
-        self.resume_button.setIcon(icon("play"))
-        self.stop_button.setIcon(icon("stop"))
-        self.finish_button.setIcon(icon("check"))
-        self.play_button.clicked.connect(self.start)
-        self.pause_button.clicked.connect(self.pause)
-        self.resume_button.clicked.connect(self.resume)
-        self.stop_button.clicked.connect(self.stop)
-        self.finish_button.clicked.connect(lambda: self.stop(complete=True))
-        for button in (
-            self.play_button,
-            self.pause_button,
-            self.resume_button,
-            self.stop_button,
-            self.finish_button,
-        ):
-            buttons.addWidget(button)
-        controls.addLayout(buttons)
-        controls.addStretch(1)
-        panel_layout.addLayout(controls, 2)
-        root.addWidget(panel, 1)
-        root.addStretch(1)
+        panel, panel_layout = card(name="FocusPanel")
+        panel_layout.setSpacing(12)
+        panel_layout.addWidget(self.ring, 1)
+        self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        panel_layout.addWidget(self.status_label)
+        panel_layout.addWidget(self.task_combo)
+        panel_layout.addLayout(row(1, self.estimate, *self.presets, 1))
+        panel_layout.addLayout(
+            row(
+                1,
+                self.play_button,
+                self.pause_button,
+                self.resume_button,
+                self.stop_button,
+                self.finish_button,
+                1,
+            )
+        )
+        side, side_layout = card("Últimas sessões")
+        side.setFixedWidth(300)
+        self.history = QVBoxLayout()
+        self.history.setSpacing(8)
+        side_layout.addLayout(self.history)
+        side_layout.addStretch(1)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        body.addWidget(panel, 1)
+        body.addWidget(side)
+        root.addLayout(body, 1)
 
     def refresh(self) -> None:
+        tasks = self.services.task_service.list_tasks(sort_by="priority_smart")
+        titles = {task.id: task.title for task in tasks}
         selected = self.task_combo.currentData()
+        self.task_combo.blockSignals(True)
         self.task_combo.clear()
         self.task_combo.addItem("Foco livre", None)
-        for task in self.services.task_service.list_tasks(sort_by="priority"):
+        for task in tasks:
             if task.status not in {"done", "archived"}:
                 self.task_combo.addItem(task.title, task.id)
-        if selected is not None:
-            self.focus_task(selected)
-        self.active_session = self.services.focus_service.active_session()
-        if self.active_session:
-            if self.active_session.state == "running":
-                self.timer.start()
-            else:
-                self.timer.stop()
-            self._set_status("Sessão de foco ativa recuperada.")
+        self.task_combo.setCurrentIndex(max(0, self.task_combo.findData(selected)))
+        self.task_combo.blockSignals(False)
+        self._refresh_history(titles)
+        self._reload()
+        if self._state() in ACTIVE:
+            self.focus_task(self.active_session.task_id)
         self._tick()
 
-    def focus_task(self, task_id: int) -> None:
-        for index in range(self.task_combo.count()):
-            if self.task_combo.itemData(index) == task_id:
-                self.task_combo.setCurrentIndex(index)
-                break
+    def _refresh_history(self, titles: dict[int, str]) -> None:
+        clear_layout(self.history)
+        recent = [s for s in self.services.focus_service.list_recent(12) if s.state not in ACTIVE][:7]
+        for session in recent:
+            title = titles.get(session.task_id, "Tarefa removida") if session.task_id else "Foco livre"
+            entry = label(title, "", wrap=False)
+            entry.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            entry.setToolTip(title)
+            self.history.addWidget(entry)
+            detail = f"{format_duration(session.elapsed_seconds)}, {format_moment(session.started_at)}"
+            self.history.addWidget(label(detail))
+        if not recent:
+            self.history.addWidget(label("As sessões que você terminar aparecem aqui."))
+
+    def focus_task(self, task_id: int | None) -> None:
+        index = self.task_combo.findData(task_id)
+        if index >= 0:
+            self.task_combo.setCurrentIndex(index)
+
+    def _use_task_estimate(self) -> None:
+        task_id = self.task_combo.currentData()
+        if task_id is None or self._state() in ACTIVE:
+            return
+        if minutes := self.services.task_service.get(task_id).estimated_minutes:
+            self.estimate.setValue(minutes)
 
     def start(self) -> None:
-        self._reload_active_session()
-        if self.active_session and self.active_session.state in {"running", "paused"}:
-            self._set_status("Já existe uma sessão ativa. Pause, continue ou pare antes de iniciar outra.", True)
-            return
-        try:
+        def begin() -> None:
             self.active_session = self.services.focus_service.start(
                 self.task_combo.currentData(), self.estimate.value()
             )
-            self.timer.start()
-            self._set_status("Foco iniciado.")
-            self._tick()
-            self.data_changed.emit()
-        except TaskfyError as exc:
-            self._set_status(str(exc), True)
+
+        self._change(begin)
 
     def pause(self) -> None:
-        self._reload_active_session()
-        if not self.active_session:
-            self._set_status("Nenhuma sessão ativa para pausar.", True)
-            return
-        if self.active_session.state != "running":
-            self._set_status("A sessao precisa estar em execucao para pausar.", True)
-            self._sync_buttons()
-            return
-        try:
-            self.active_session = self.services.focus_service.pause(self.active_session.id)
-            self.timer.stop()
-            self._tick()
-            self._set_status("Foco pausado.")
-        except TaskfyError as exc:
-            self._set_status(str(exc), True)
+        self._change(lambda: self.services.focus_service.pause(self._session_id()))
 
     def resume(self) -> None:
-        self._reload_active_session()
-        if not self.active_session:
-            self._set_status("Nenhuma sessão pausada para continuar.", True)
-            return
-        if self.active_session.state != "paused":
-            self._set_status("A sessao precisa estar pausada para continuar.", True)
-            self._sync_buttons()
-            return
-        try:
-            self.active_session = self.services.focus_service.resume(self.active_session.id)
-            self.timer.start()
-            self._tick()
-            self._set_status("Foco retomado.")
-        except TaskfyError as exc:
-            self._set_status(str(exc), True)
+        self._change(lambda: self.services.focus_service.resume(self._session_id()))
 
     def stop(self, complete: bool = False) -> None:
-        self._reload_active_session()
-        if not self.active_session:
-            self._set_status("Nenhuma sessão ativa para parar.", True)
-            return
-        if self.active_session.state not in {"running", "paused"}:
-            self._set_status("Nenhuma sessao em execucao para parar.", True)
-            self._sync_buttons()
-            return
+        self._change(
+            lambda: self.services.focus_service.stop(self._session_id(), complete_task=complete),
+            "Foco registrado e tarefa concluída." if complete else "Foco registrado.",
+        )
+
+    def toggle(self) -> None:
+        """Start, pause or continue, whichever applies."""
+        self._reload()
+        {"running": self.pause, "paused": self.resume}.get(self._state(), self.start)()
+
+    def _change(self, action, message: str = "") -> None:
+        # The tray may have changed the session since this page last looked.
+        self._reload()
         try:
-            self.active_session = self.services.focus_service.stop(
-                self.active_session.id, complete_task=complete
-            )
-            self.timer.stop()
-            self._tick()
-            self._set_status("Tarefa finalizada." if complete else "Foco parado.")
-            self.data_changed.emit()
+            action()
         except TaskfyError as exc:
-            self._set_status(str(exc), True)
+            message = str(exc)
+        if message:
+            toast(self, message)
+        self.refresh()
+        self.data_changed.emit()
+
+    def _session_id(self) -> int:
+        if not self.active_session:
+            raise ValidationError("Nenhuma sessão de foco ativa.")
+        return self.active_session.id
+
+    def _reload(self) -> None:
+        self.active_session = self.services.focus_service.active_session()
+        if self._state() == "running":
+            self.timer.start()
+        else:
+            self.timer.stop()
+
+    def _state(self) -> str:
+        return self.active_session.state if self.active_session else "idle"
 
     def _tick(self) -> None:
-        if not self.active_session:
-            self.ring.set_values(0, self.estimate.value(), "idle")
-            self._sync_buttons()
-            return
-        elapsed = self.services.focus_service.elapsed_seconds(self.active_session)
-        self.ring.set_values(elapsed, self.active_session.estimated_minutes, self.active_session.state)
-        if self.active_session.state in {"stopped", "completed"}:
-            self.timer.stop()
-        self._sync_buttons()
+        state = self._state()
+        session = self.active_session
+        if session:
+            elapsed = self.services.focus_service.elapsed_seconds(session)
+            minutes = session.estimated_minutes or 25
+            if state == "running":
+                if elapsed % 30 == 0:
+                    self.services.focus_service.heartbeat(session)
+                self._check_time(session, elapsed, minutes)
+        else:
+            elapsed, minutes = 0, self.estimate.value()
+        self.ring.set_values(elapsed, minutes, state)
+        over = elapsed >= minutes * 60
+        self.status_label.setText(
+            {
+                "running": "O tempo planejado terminou. Pare quando quiser." if over else "Você está em foco.",
+                "paused": "Foco pausado.",
+            }.get(state, "Escolha uma tarefa ou comece um foco livre.")
+        )
+        active = state in ACTIVE
+        self.play_button.setVisible(not active)
+        self.pause_button.setVisible(state == "running")
+        self.resume_button.setVisible(state == "paused")
+        self.stop_button.setVisible(active)
+        self.finish_button.setVisible(active and session.task_id is not None)
+        for widget in (self.task_combo, self.estimate, *self.presets):
+            widget.setEnabled(not active)
 
-    def set_estimate(self, minutes: int) -> None:
-        self.estimate.setValue(minutes)
-        self._tick()
-
-    def _set_status(self, message: str, notice: bool = False) -> None:
-        self.status_label.setText(message)
-        if notice:
-            self.notice.show_message(message)
-
-    def _reload_active_session(self) -> None:
-        active = self.services.focus_service.active_session()
-        if active:
-            self.active_session = active
-            if active.state == "running":
-                self.timer.start()
-            else:
-                self.timer.stop()
-            return
-        if self.active_session and self.active_session.state in {"running", "paused"}:
-            self.active_session = None
-            self.timer.stop()
-
-    def _sync_buttons(self) -> None:
-        state = self.active_session.state if self.active_session else "idle"
-        active = state in {"running", "paused"}
-        self.play_button.setEnabled(not active)
-        self.pause_button.setEnabled(state == "running")
-        self.resume_button.setEnabled(state == "paused")
-        self.stop_button.setEnabled(active)
-        self.finish_button.setEnabled(active and bool(self.active_session and self.active_session.task_id))
-        self.task_combo.setEnabled(not active)
-        self.estimate.setEnabled(not active)
+    def _check_time(self, session, elapsed: int, minutes: int) -> None:
+        if elapsed >= minutes * 60 and self._announced != session.id:
+            self._announced = session.id
+            self.time_up.emit(f"{format_duration(minutes * 60)} de foco completos.")

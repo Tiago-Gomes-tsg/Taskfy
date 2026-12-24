@@ -2,13 +2,18 @@ from __future__ import annotations
 
 from taskfy.core.models.entities import Flashcard, FlashcardDeck
 from taskfy.core.repositories.base import BaseRepository
+from taskfy.core.text import fold
 from taskfy.core.time_utils import utc_now_iso
 
-DECK_SELECT = """
+# A card counts as learned when its next review is at least this many days away.
+LEARNED_DAYS = 21
+
+DECK_SELECT = f"""
 SELECT
     d.*,
-    COUNT(c.id) AS card_count,
-    COALESCE(SUM(CASE WHEN c.archived_at IS NULL AND (c.due_at IS NULL OR c.due_at <= ?) THEN 1 ELSE 0 END), 0) AS due_count
+    COUNT(CASE WHEN c.archived_at IS NULL THEN c.id END) AS card_count,
+    COALESCE(SUM(CASE WHEN c.archived_at IS NULL AND (c.due_at IS NULL OR c.due_at <= ?) THEN 1 ELSE 0 END), 0) AS due_count,
+    COUNT(CASE WHEN c.archived_at IS NULL AND c.interval_days >= {LEARNED_DAYS} THEN c.id END) AS learned_count
 FROM flashcard_decks d
 LEFT JOIN flashcards c ON c.deck_id = d.id
 """
@@ -94,14 +99,35 @@ class FlashcardRepository(BaseRepository):
         assert card is not None
         return card
 
+    def create_cards(self, deck_id: int, cards: list[tuple[str, str]]) -> None:
+        now = utc_now_iso()
+        with self.scope() as connection:
+            connection.executemany(
+                """
+                INSERT INTO flashcards (deck_id, front, back, due_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                [(deck_id, front, back, now, now, now) for front, back in cards],
+            )
+
     def get_card(self, card_id: int) -> Flashcard | None:
         with self.scope() as connection:
             row = connection.execute(CARD_SELECT + " WHERE c.id = ?", (card_id,)).fetchone()
         return Flashcard.from_row(row) if row else None
 
-    def list_cards(self, deck_id: int | None = None, *, due_only: bool = False) -> list[Flashcard]:
-        clauses = ["c.archived_at IS NULL"]
+    def list_cards(
+        self,
+        deck_id: int | None = None,
+        *,
+        due_only: bool = False,
+        archived: bool = False,
+        search: str = "",
+    ) -> list[Flashcard]:
+        clauses = [f"c.archived_at IS {'NOT ' if archived else ''}NULL"]
         params: list[object] = []
+        if search:
+            clauses.append("(INSTR(fold(c.front), ?) OR INSTR(fold(c.back), ?))")
+            params += [fold(search)] * 2
         if deck_id:
             clauses.append("c.deck_id = ?")
             params.append(deck_id)
@@ -149,6 +175,13 @@ class FlashcardRepository(BaseRepository):
                 (utc_now_iso(), utc_now_iso(), card_id),
             )
 
+    def restore_card(self, card_id: int) -> None:
+        with self.scope() as connection:
+            connection.execute(
+                "UPDATE flashcards SET archived_at = NULL, updated_at = ? WHERE id = ?",
+                (utc_now_iso(), card_id),
+            )
+
     def delete_card(self, card_id: int) -> None:
         with self.scope() as connection:
             connection.execute("DELETE FROM flashcards WHERE id = ?", (card_id,))
@@ -158,11 +191,26 @@ class FlashcardRepository(BaseRepository):
             row = connection.execute("SELECT COUNT(*) AS count FROM flashcard_reviews").fetchone()
         return int(row["count"] if row else 0)
 
+    def reviews_by_day(self, days: int) -> dict[str, tuple[int, int]]:
+        """Local day to (reviews, remembered) for the last `days` days."""
+        with self.scope() as connection:
+            rows = connection.execute(
+                """
+                SELECT date(reviewed_at, 'localtime') AS day, COUNT(*) AS total,
+                       SUM(CASE WHEN rating <> 'again' THEN 1 ELSE 0 END) AS remembered
+                FROM flashcard_reviews
+                WHERE date(reviewed_at, 'localtime') > date('now', 'localtime', ?)
+                GROUP BY day
+                """,
+                (f"-{int(days)} days",),
+            ).fetchall()
+        return {row["day"]: (row["total"], row["remembered"]) for row in rows}
+
     def review_days(self, limit: int = 365) -> list[str]:
         with self.scope() as connection:
             rows = connection.execute(
                 """
-                SELECT substr(reviewed_at, 1, 10) AS day
+                SELECT date(reviewed_at, 'localtime') AS day
                 FROM flashcard_reviews
                 GROUP BY day
                 ORDER BY day DESC

@@ -40,11 +40,3 @@ def test_google_oauth_client_json_is_imported_locally(tmp_path):
     assert target.parent == services.config.secrets_dir
     assert target.exists()
     assert services.google_auth.has_client_secret()
-
-
-def test_gemini_is_optional_without_key(tmp_path):
-    services = build_services(AppConfig.for_testing(tmp_path))
-
-    assert services.gemini.status() == "not_configured"
-    with pytest.raises(IntegrationUnavailableError):
-        services.gemini.ask("resumo")

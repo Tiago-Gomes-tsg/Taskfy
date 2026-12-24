@@ -1,25 +1,37 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import sys
 from pathlib import Path
 
 block_cipher = None
 root = Path.cwd()
+sys.path.insert(0, str(root))
+from taskfy_evolution.runtime import pack_source  # noqa: E402
+
+# The program carries its own source, which is where the self-improvement starts from.
+source = root / "build" / "fonte"
+source.mkdir(parents=True, exist_ok=True)
+(source / "fonte.id").write_text(pack_source(root, source / "fonte.zip"), encoding="utf-8")
+# The window imports the pages by name, when they are opened.
+pages = [f"taskfy.ui.pages.{path.stem}" for path in (root / "taskfy" / "ui" / "pages").glob("*_page.py")]
 
 a = Analysis(
-    [str(root / "taskfy" / "__main__.py")],
+    [str(root / "taskfy_evolution" / "__main__.py")],
     pathex=[str(root)],
     binaries=[],
-    datas=[(str(root / "taskfy" / "resources"), "taskfy/resources")],
-    hiddenimports=[],
+    datas=[(str(root / "taskfy" / "resources"), "taskfy/resources"), (str(source), "taskfy_evolution")],
+    hiddenimports=pages,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=["matplotlib", "pytest", "tkinter"],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
     noarchive=False,
 )
+# OpenCV brings its own video reader, which the app does not use. Qt records and plays the videos.
+a.binaries = [item for item in a.binaries if "opencv_videoio_ffmpeg" not in item[0]]
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz,

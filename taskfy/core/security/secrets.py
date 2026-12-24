@@ -65,7 +65,7 @@ class SecretStore:
             from cryptography.fernet import Fernet
         except Exception as exc:
             raise SecretStorageError(
-                "Instale cryptography ou configure keyring para salvar dados sensiveis com seguranca."
+                "Instale cryptography ou configure keyring para salvar dados sensíveis com segurança."
             ) from exc
 
         key_path = self.secrets_dir / "taskfy_secret.key"

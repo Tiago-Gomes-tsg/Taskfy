@@ -9,36 +9,59 @@ from taskfy.core.backup.backup_service import BackupService
 from taskfy.core.database.connection import initialize_database
 from taskfy.core.notifications.notification_service import NotificationService
 from taskfy.core.repositories.activity_repository import ActivityRepository
+from taskfy.core.repositories.agent_repository import AgentRepository
+from taskfy.core.repositories.anime_repository import AnimeRepository
 from taskfy.core.repositories.backup_repository import BackupRepository
 from taskfy.core.repositories.book_repository import BookRepository
 from taskfy.core.repositories.category_repository import CategoryRepository
 from taskfy.core.repositories.flashcard_repository import FlashcardRepository
 from taskfy.core.repositories.focus_repository import FocusRepository
+from taskfy.core.repositories.gym_repository import GymRepository
+from taskfy.core.repositories.notebook_repository import NotebookRepository
 from taskfy.core.repositories.notification_repository import NotificationRepository
 from taskfy.core.repositories.priority_repository import PriorityRepository
 from taskfy.core.repositories.profile_repository import ProfileRepository
+from taskfy.core.repositories.reading_repository import ReadingRepositoryStore
+from taskfy.core.repositories.security_repository import SecurityRepository
 from taskfy.core.repositories.settings_repository import SettingsRepository
 from taskfy.core.repositories.subtask_repository import SubtaskRepository
 from taskfy.core.repositories.task_book_link_repository import TaskBookLinkRepository
 from taskfy.core.repositories.task_repository import TaskRepository
 from taskfy.core.repositories.task_template_repository import TaskTemplateRepository
 from taskfy.core.security.secrets import SecretStore
+from taskfy.core.services.agent_service import AgentService
+from taskfy.core.services.anime_service import AnimeService
 from taskfy.core.services.book_service import BookService
 from taskfy.core.services.category_service import CategoryService
 from taskfy.core.services.export_service import ExportService
 from taskfy.core.services.flashcard_service import FlashcardService
 from taskfy.core.services.focus_service import FocusService
 from taskfy.core.services.gamification_service import GamificationService
+from taskfy.core.services.gym_service import GymService
+from taskfy.core.services.notebook_service import NotebookService
 from taskfy.core.services.priority_service import PriorityService
 from taskfy.core.services.profile_service import ProfileService
+from taskfy.core.services.reading_service import ReadingService
+from taskfy.core.services.security_service import SecurityService
 from taskfy.core.services.settings_service import SettingsService
+from taskfy.core.services.spotify_service import SpotifyService
+from taskfy.core.services.steam_service import SteamService
 from taskfy.core.services.task_service import TaskService
 from taskfy.core.services.task_template_service import TaskTemplateService
-from taskfy.integrations.gemini.gemini_service import GeminiService
+from taskfy.core.services.tools_service import ToolsService
+from taskfy.core.services.voice_service import VoiceService
+from taskfy.core.services.wallpaper_service import WallpaperService
+from taskfy.core.services.workshop_service import WorkshopService
+from taskfy.core.services.world_service import WorldService
 from taskfy.integrations.google.auth_service import GoogleAuthService
 from taskfy.integrations.google.calendar_service import GoogleCalendarService
 from taskfy.integrations.google.drive_service import GoogleDriveService
 from taskfy.integrations.google.gmail_service import GmailService
+from taskfy.link.library import SharedFolder
+from taskfy.link.service import LinkService
+from taskfy_evolution.engine import Engine as EvolutionEngine
+from taskfy_evolution.engine import Host
+from taskfy_evolution.runtime import evolution_dir
 
 
 @dataclass
@@ -53,16 +76,30 @@ class Services:
     notification_service: NotificationService
     backup_service: BackupService
     book_service: BookService
+    reading_service: ReadingService
+    anime_service: AnimeService
+    agent_service: AgentService
     flashcard_service: FlashcardService
+    notebook_service: NotebookService
     gamification_service: GamificationService
+    gym_service: GymService
     export_service: ExportService
+    workshop_service: WorkshopService
+    tools_service: ToolsService
+    security_service: SecurityService
+    world_service: WorldService
     settings_service: SettingsService
+    steam_service: SteamService
+    wallpaper_service: WallpaperService
+    voice_service: VoiceService
+    spotify_service: SpotifyService
     profile_service: ProfileService
     google_auth: GoogleAuthService
     google_calendar: GoogleCalendarService
     google_drive: GoogleDriveService
     gmail: GmailService
-    gemini: GeminiService
+    link: LinkService
+    evolution: EvolutionEngine
 
 
 def build_services(config: AppConfig | None = None) -> Services:
@@ -96,15 +133,23 @@ def build_services(config: AppConfig | None = None) -> Services:
         subtask_repo,
         task_book_link_repo,
         activity_repo,
+        config.attachments_dir,
     )
     task_template_service = TaskTemplateService(task_template_repo)
     category_service = CategoryService(category_repo, activity_repo)
     priority_service = PriorityService(priority_repo, activity_repo)
-    focus_service = FocusService(focus_repo, task_repo, activity_repo)
+    focus_service = FocusService(focus_repo, task_repo, activity_repo, task_service)
     analytics_service = AnalyticsService(task_repo, focus_repo, category_repo, priority_repo)
     notification_service = NotificationService(notification_repo, task_repo, settings_repo)
     backup_service = BackupService(config, backup_repo, activity_repo)
     book_service = BookService(book_repo, activity_repo, config.books_dir)
+    reading_service = ReadingService(
+        ReadingRepositoryStore(config.db_path), book_repo, book_service, settings_service
+    )
+    anime_service = AnimeService(AnimeRepository(config.db_path), settings_service)
+    agent_service = AgentService(
+        AgentRepository(config.db_path), settings_service, config.data_dir / "agente", config.data_dir
+    )
     flashcard_service = FlashcardService(flashcard_repo, activity_repo)
     gamification_service = GamificationService(
         analytics_service, task_repo, focus_repo, book_repo, flashcard_repo
@@ -115,7 +160,21 @@ def build_services(config: AppConfig | None = None) -> Services:
     google_calendar = GoogleCalendarService(google_auth, task_repo)
     google_drive = GoogleDriveService(google_auth)
     gmail = GmailService(google_auth)
-    gemini = GeminiService(settings_service)
+    link = LinkService(
+        config.data_dir,
+        config.db_path,
+        settings_service,
+        lambda: [
+            SharedFolder(config.books_dir / "epubs", "Estante"),
+            SharedFolder(config.books_dir / "pdfs", "Estante"),
+            SharedFolder(config.books_dir / "comics", "Estante"),
+            SharedFolder(config.music_dir, "Músicas"),
+        ],
+        book_service.titles_by_path,
+    )
+    tools_service = ToolsService(settings_service)
+    tools_service.connect(link)
+    workshop_service = WorkshopService(config.data_dir / "programs", settings_service)
 
     return Services(
         config=config,
@@ -128,14 +187,43 @@ def build_services(config: AppConfig | None = None) -> Services:
         notification_service=notification_service,
         backup_service=backup_service,
         book_service=book_service,
+        reading_service=reading_service,
+        anime_service=anime_service,
+        agent_service=agent_service,
         flashcard_service=flashcard_service,
+        notebook_service=NotebookService(NotebookRepository(config.db_path), book_service, agent_service),
         gamification_service=gamification_service,
+        gym_service=GymService(GymRepository(config.db_path)),
         export_service=export_service,
+        workshop_service=workshop_service,
+        tools_service=tools_service,
+        security_service=SecurityService(
+            SecurityRepository(config.db_path), settings_service, flashcard_service, config.data_dir / "scripts"
+        ),
+        world_service=WorldService(settings_service, config.data_dir / "mundo"),
         settings_service=settings_service,
+        steam_service=SteamService(settings_service, config.data_dir / "steam-biblioteca.json"),
+        wallpaper_service=WallpaperService(),
+        voice_service=VoiceService(config.data_dir / "voz", settings_service),
+        spotify_service=SpotifyService(settings_service),
         profile_service=profile_service,
         google_auth=google_auth,
         google_calendar=google_calendar,
         google_drive=google_drive,
         gmail=gmail,
-        gemini=gemini,
+        link=link,
+        evolution=EvolutionEngine(
+            evolution_dir(config.data_dir),
+            Host(
+                claude=agent_service.claude_program,
+                blocked=agent_service.why_blocked,
+                spent=lambda item: agent_service.agents.add_usage(
+                    None, "claude", item.model, item.input, item.output, item.cached, item.cost_usd
+                ),
+                copy_data=backup_service.create_update_copy,
+                logs=config.logs_dir,
+                program_updates=workshop_service.named_updates,
+                update_program=workshop_service.install,
+            ),
+        ),
     )

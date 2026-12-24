@@ -1,20 +1,29 @@
 from __future__ import annotations
 
 import posixpath
+import re
 import shutil
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from html.parser import HTMLParser
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from uuid import uuid4
 from xml.etree import ElementTree
 
 from taskfy.core.errors import NotFoundError, ValidationError
-from taskfy.core.file_validation import ALLOWED_BOOK_EXTENSIONS, validate_existing_file
+from taskfy.core.file_validation import (
+    ALLOWED_BOOK_EXTENSIONS,
+    COMIC_PAGE_EXTENSIONS,
+    validate_existing_file,
+)
 from taskfy.core.models.entities import Book
 from taskfy.core.repositories.activity_repository import ActivityRepository
 from taskfy.core.repositories.book_repository import BookRepository
+
+# Kinds read as page images. "online" has no file: its path is the address of the pages.
+PAGE_KINDS = ("cbz", "online")
+MAX_PAGE_BYTES = 60 * 1024 * 1024
 
 
 class _TextExtractor(HTMLParser):
@@ -35,14 +44,17 @@ class BookService:
         self.books_dir = books_dir
         self.epub_dir = books_dir / "epubs"
         self.pdf_dir = books_dir / "pdfs"
+        self.comics_dir = books_dir / "comics"
         self.extracted_dir = books_dir / "extracted"
-        for path in (self.books_dir, self.epub_dir, self.pdf_dir, self.extracted_dir):
+        for path in (self.books_dir, self.epub_dir, self.pdf_dir, self.comics_dir, self.extracted_dir):
             path.mkdir(parents=True, exist_ok=True)
         self.sync_library()
 
     def import_book(self, source: Path, *, copy_file: bool = True) -> Book:
         source = validate_existing_file(source, ALLOWED_BOOK_EXTENSIONS, "Livro")
-        kind = source.suffix.lower().removeprefix(".")
+        kind = self._kind(source)
+        if kind == "cbz":
+            self.comic_pages(source)
         target = self._copy_book(source, kind) if copy_file else source
         existing = self.books.get_by_file_path(str(target))
         if existing:
@@ -60,14 +72,85 @@ class BookService:
         self.activity.record("book_imported", "book", book.id, book.title)
         return book
 
-    def list_books(self, *, search: str | None = None, kind: str | None = None) -> list[Book]:
+    def add_file(self, temporary: Path, kind: str, title: str, author: str) -> Book:
+        """Move a downloaded file into the library. The file must already be complete."""
+        self._check_content(temporary, kind)
+        metadata = self._metadata(temporary, kind)
+        target = (self._folder(kind) / f"{uuid4().hex}.{kind}").resolve()
+        # The row comes first, so that a library scan never indexes the same file twice.
+        book = self.books.create(
+            {
+                "title": (title or metadata.get("title") or "Sem título")[:200],
+                "author": (author or metadata.get("author") or "")[:200],
+                "kind": kind,
+                "file_path": str(target),
+                "internal_copy": True,
+            }
+        )
+        try:
+            shutil.move(temporary, target)
+        except OSError:
+            self.books.delete(book.id)
+            raise
+        self.activity.record("book_imported", "book", book.id, book.title)
+        return book
+
+    def add_online(self, title: str, author: str, page_address: str) -> Book:
+        book = self.books.create(
+            {
+                "title": (title or "Sem título")[:200],
+                "author": author[:200],
+                "kind": "online",
+                "file_path": page_address,
+                "internal_copy": False,
+            }
+        )
+        self.activity.record("book_imported", "book", book.id, book.title)
+        return book
+
+    def comic_pages(self, path: Path) -> list[str]:
+        """Names of the page images inside a CBZ, in reading order."""
+        try:
+            with zipfile.ZipFile(path) as archive:
+                names = [
+                    name
+                    for name in archive.namelist()
+                    if PurePosixPath(name).suffix.lower() in COMIC_PAGE_EXTENSIONS
+                    and not name.startswith("__MACOSX/")
+                ]
+        except (OSError, zipfile.BadZipFile) as exc:
+            raise ValidationError("Não foi possível ler este arquivo de quadrinhos.") from exc
+        if not names:
+            raise ValidationError("Este arquivo não tem páginas de imagem.")
+        return sorted(names, key=_natural_order)
+
+    def comic_page(self, path: Path, index: int) -> bytes:
+        name = self.comic_pages(path)[index]
+        try:
+            with zipfile.ZipFile(path) as archive:
+                if archive.getinfo(name).file_size > MAX_PAGE_BYTES:
+                    raise ValidationError("Esta página é grande demais.")
+                return archive.read(name)
+        except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+            raise ValidationError("Não foi possível ler esta página.") from exc
+
+    def list_books(self, *, search: str | None = None, kinds: tuple[str, ...] = ()) -> list[Book]:
         self.sync_library()
-        return self.books.list_books(search=search, kind=kind)
+        return self.books.list_books(search=search, kinds=kinds)
+
+    def last_read(self) -> Book | None:
+        """The book left in the middle most recently."""
+        reading = [book for book in self.books.list_books() if 0 < book.progress_percent < 100]
+        return max(reading, key=lambda book: book.updated_at, default=None)
+
+    def titles_by_path(self) -> dict[str, str]:
+        return {book.file_path: book.title for book in self.books.list_books()}
 
     def sync_library(self) -> int:
         created = 0
+        known = self.books.known_paths()
         for path in self._library_files():
-            if self.books.get_by_file_path(str(path)):
+            if str(path) in known:
                 continue
             kind = path.suffix.lower().removeprefix(".")
             metadata = self._metadata(path, kind)
@@ -87,36 +170,36 @@ class BookService:
     def get(self, book_id: int) -> Book:
         book = self.books.get(book_id)
         if not book:
-            raise NotFoundError("Livro nao encontrado.")
+            raise NotFoundError("Livro não encontrado.")
         return book
 
     def update_progress(self, book_id: int, progress_percent: int) -> Book:
         book = self.books.update_progress(book_id, progress_percent)
         if not book:
-            raise NotFoundError("Livro nao encontrado.")
+            raise NotFoundError("Livro não encontrado.")
         return book
 
     def update_metadata(self, book_id: int, title: str, author: str = "") -> Book:
         title = title.strip()
         author = author.strip()
         if not title:
-            raise ValidationError("Informe o titulo do livro.")
+            raise ValidationError("Informe o título do livro.")
         book = self.books.update_metadata(book_id, title[:200], author[:200])
         if not book:
-            raise NotFoundError("Livro nao encontrado.")
+            raise NotFoundError("Livro não encontrado.")
         self.activity.record("book_updated", "book", book.id, book.title)
         return book
 
     def toggle_favorite(self, book_id: int) -> Book:
         book = self.books.toggle_favorite(book_id)
         if not book:
-            raise NotFoundError("Livro nao encontrado.")
+            raise NotFoundError("Livro não encontrado.")
         return book
 
     def archive(self, book_id: int) -> Book:
         book = self.books.archive(book_id)
         if not book:
-            raise NotFoundError("Livro nao encontrado.")
+            raise NotFoundError("Livro não encontrado.")
         return book
 
     def delete(self, book_id: int) -> None:
@@ -134,7 +217,7 @@ class BookService:
         book = self.get(book_id)
         path = Path(book.file_path)
         if not path.exists():
-            raise ValidationError("Arquivo do livro nao encontrado.")
+            raise ValidationError("Arquivo do livro não encontrado.")
         cache_path = self._cache_path(book_id, limit)
         cached = self._read_cache(cache_path, path, limit) if not force_refresh else ""
         if cached:
@@ -145,21 +228,42 @@ class BookService:
         elif book.kind == "pdf":
             text = self._extract_pdf_text(path, extract_limit)
         else:
-            raise ValidationError("Formato de livro nao suportado.")
+            raise ValidationError("Formato de livro não suportado.")
         self._write_cache(cache_path, text)
         return text[:limit] if limit else text
 
     def _copy_book(self, source: Path, kind: str) -> Path:
-        folder = self.epub_dir if kind == "epub" else self.pdf_dir
+        folder = self._folder(kind)
         if self._is_relative_to(source.resolve(), folder.resolve()):
             return source.resolve()
-        target = folder / f"{source.stem}-{uuid4().hex}{source.suffix.lower()}"
+        target = folder / f"{source.stem}-{uuid4().hex}.{kind}"
         with source.open("rb") as source_file, target.open("xb") as target_file:
             shutil.copyfileobj(source_file, target_file)
         return target
 
+    def _folder(self, kind: str) -> Path:
+        return {"epub": self.epub_dir, "pdf": self.pdf_dir, "cbz": self.comics_dir}[kind]
+
+    def _kind(self, path: Path) -> str:
+        kind = path.suffix.lower().removeprefix(".")
+        return "cbz" if kind == "zip" else kind
+
+    def _check_content(self, path: Path, kind: str) -> None:
+        """A server may answer with a web page instead of the book, so look at the file itself."""
+        if kind == "cbz":
+            self.comic_pages(path)
+            return
+        with path.open("rb") as file:
+            start = file.read(1024)
+        if kind == "epub" and not zipfile.is_zipfile(path) or kind == "pdf" and b"%PDF" not in start:
+            raise ValidationError(f"O repositório não entregou um {kind.upper()} válido.")
+
     def _library_files(self) -> Iterable[Path]:
-        for folder, extension in ((self.epub_dir, ".epub"), (self.pdf_dir, ".pdf")):
+        for folder, extension in (
+            (self.epub_dir, ".epub"),
+            (self.pdf_dir, ".pdf"),
+            (self.comics_dir, ".cbz"),
+        ):
             yield from sorted(path.resolve() for path in folder.glob(f"*{extension}") if path.is_file())
 
     def _metadata(self, path: Path, kind: str) -> dict[str, str]:
@@ -169,19 +273,29 @@ class BookService:
             return self._pdf_metadata(path)
         return {}
 
+    def epub_parts(self, path: Path) -> list[str]:
+        """The text of each file of the book, in reading order."""
+        try:
+            return list(self._read_epub(path))
+        except (OSError, zipfile.BadZipFile) as exc:
+            raise ValidationError("Não foi possível ler este EPUB.") from exc
+
+    def _read_epub(self, path: Path) -> Iterator[str]:
+        with zipfile.ZipFile(path) as archive:
+            for name in self._epub_reading_order(archive):
+                parser = _TextExtractor()
+                parser.feed(self._decode_text(archive.read(name)))
+                yield "\n".join(parser.parts)
+
     def _extract_epub_text(self, path: Path, limit: int) -> str:
         try:
-            with zipfile.ZipFile(path) as archive:
-                html_names = self._epub_reading_order(archive)
-                parts: list[str] = []
-                for name in html_names:
-                    parser = _TextExtractor()
-                    parser.feed(self._decode_text(archive.read(name)))
-                    parts.append("\n".join(parser.parts))
-                    if sum(len(part) for part in parts) >= limit:
-                        break
+            parts: list[str] = []
+            for part in self._read_epub(path):
+                parts.append(part)
+                if sum(len(part) for part in parts) >= limit:
+                    break
         except (OSError, zipfile.BadZipFile) as exc:
-            raise ValidationError("Nao foi possivel ler este EPUB.") from exc
+            raise ValidationError("Não foi possível ler este EPUB.") from exc
         text = "\n\n".join(part for part in parts if part).strip()
         return text[:limit] or "EPUB importado, mas nenhum texto legivel foi extraido."
 
@@ -196,7 +310,7 @@ class BookService:
         if text:
             return text
         return (
-            "PDF importado, mas nenhum extrator de PDF esta instalado ou nenhum texto pesquisavel "
+            "PDF importado, mas nenhum extrator de PDF está instalado ou nenhum texto pesquisável "
             "foi encontrado. Instale as dependencias do projeto novamente para habilitar pypdf."
         )
 
@@ -208,9 +322,11 @@ class BookService:
         try:
             reader = PdfReader(str(path))
             parts = []
-            for page in reader.pages[:30]:
+            size = 0
+            for page in reader.pages:
                 parts.append(page.extract_text() or "")
-                if sum(len(part) for part in parts) >= limit:
+                size += len(parts[-1])
+                if size >= limit:
                     break
         except Exception:
             return ""
@@ -376,3 +492,9 @@ class BookService:
             except UnicodeDecodeError:
                 continue
         return data.decode("utf-8", errors="ignore")
+
+
+def _natural_order(name: str) -> list[tuple[int, int, str]]:
+    """Sort "2.jpg" before "10.jpg"."""
+    parts = re.split(r"(\d+)", name.lower())
+    return [(0, int(part), "") if part.isdecimal() else (1, 0, part) for part in parts if part]

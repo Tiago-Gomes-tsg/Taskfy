@@ -1,0 +1,106 @@
+"""Text of the sources of a notebook: reading files, cutting them in passages, and what the AI sends back."""
+
+from __future__ import annotations
+
+import re
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from xml.etree import ElementTree
+
+from taskfy.core.errors import ValidationError
+from taskfy.core.text import fold
+
+PASSAGE = 900
+MAX_FILE = 200 * 1024 * 1024
+MAX_XML = 50 * 1024 * 1024
+WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+# Words that say nothing about the subject of a question.
+COMMON = frozenset(
+    ["a", "ao", "aos", "as", "ate", "com", "como", "da", "das", "de", "dela", "dele", "do", "dos", "e", "ela", "ele", "eles", "em", "entre", "era", "essa", "esse", "esta", "este", "eu", "foi", "ha", "isso", "isto", "ja", "la", "mais", "mas", "me", "mesmo", "meu", "minha", "muito", "na", "nas", "nem", "no", "nos", "nao", "o", "os", "ou", "para", "pela", "pelo", "por", "porque", "qual", "quais", "quando", "que", "quem", "sao", "se", "sem", "ser", "seu", "sua", "so", "sobre", "tambem", "tem", "um", "uma", "voce", "the", "of", "and", "to", "in", "is", "are", "what", "how", "why", "which", "who", "when", "does", "do", "explique", "explica", "fale", "diga", "defina", "significa", "quer", "dizer"]
+)
+
+
+@dataclass
+class Passage:
+    text: str
+    place: str = ""  # "p. 12" or "parte 3"
+
+
+def split(text: str, place: str = "") -> list[Passage]:
+    """Cut a page or chapter in passages of about PASSAGE characters, at the end of a sentence."""
+    text = text.replace("\x00", "").replace("\r\n", "\n")
+    text = re.sub(r"(?<=\w)[-\u00ad]\n(?=[a-zà-ÿ])", "", text)  # A word broken at the end of the line.
+    paragraphs = (" ".join(part.split()) for part in re.split(r"\n\s*\n", text))
+    pieces: list[str] = []
+    for paragraph in filter(None, paragraphs):
+        for sentence in re.split(r"(?<=[.!?…:;])\s+", paragraph):
+            while len(sentence) > PASSAGE:
+                cut = sentence.rfind(" ", 1, PASSAGE)
+                cut = cut if cut > 0 else PASSAGE
+                pieces.append(sentence[:cut])
+                sentence = sentence[cut:].lstrip()
+            pieces.append(sentence)
+    found, current = [], ""
+    for piece in filter(None, pieces):
+        if current and len(current) + len(piece) >= PASSAGE:
+            found.append(Passage(current, place))
+            current = piece
+        else:
+            current = f"{current} {piece}".strip()
+    if current:
+        found.append(Passage(current, place))
+    return found
+
+
+def search_terms(question: str) -> str:
+    """The question as a search of SQLite. Longer words lose the ending, so plurals and verbs also match."""
+    words = dict.fromkeys(re.findall(r"\w+", fold(question).replace("_", " ")))
+    useful = [word for word in words if word not in COMMON and (len(word) > 1 or word.isdigit())]
+    terms = [f'"{word[: max(4, len(word) - 2)]}"*' if len(word) > 4 else f'"{word}"' for word in useful]
+    return " OR ".join(terms[:40])
+
+
+def read_plain(path: Path) -> str:
+    """TXT, Markdown or Word."""
+    try:
+        if path.stat().st_size > MAX_FILE:
+            raise ValidationError("O arquivo passa de 200 MB.")
+        if path.suffix.lower() == ".docx":
+            return _read_word(path)
+        data = path.read_bytes()
+    except (OSError, KeyError, zipfile.BadZipFile, ElementTree.ParseError) as exc:
+        raise ValidationError(f"Não foi possível ler {path.name}.") from exc
+    for encoding in ("utf-16",) if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "cp1252"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("latin-1")
+
+
+def _read_word(path: Path) -> str:
+    with zipfile.ZipFile(path) as archive:
+        if archive.getinfo("word/document.xml").file_size > MAX_XML:
+            raise ValidationError("O documento é grande demais.")
+        data = archive.read("word/document.xml")
+    if b"<!DOCTYPE" in data[:2000]:
+        raise ValidationError(f"Não foi possível ler {path.name}.")
+    paragraphs = ElementTree.fromstring(data).iter(f"{WORD}p")
+    return "\n\n".join("".join(node.text or "" for node in item.iter(f"{WORD}t")) for item in paragraphs)
+
+
+def cited(answer: str, count: int) -> list[int]:
+    """The passages an answer points to, in order. Numbers that were never sent are left out."""
+    numbers = [int(n) for group in re.findall(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]", answer) for n in re.findall(r"\d+", group)]
+    return [number for number in dict.fromkeys(numbers) if 1 <= number <= count]
+
+
+def read_generated_cards(answer: str) -> list[tuple[str, str]]:
+    """Cards written as 'P: question' and 'R: answer'."""
+    clean = re.sub(r"\*\*|__", "", answer)
+    pattern = r"^\W*(?:\d+[.)]\s*)?P(?:ergunta)?\s*:\s*(.+?)\n+\W*R(?:esposta)?\s*:\s*(.+?)(?=\n+\W*(?:\d+[.)]\s*)?P(?:ergunta)?\s*:|\Z)"
+    found = re.findall(pattern, clean, re.MULTILINE | re.DOTALL)
+    # The numbers of the passages mean nothing outside the notebook.
+    tidy = [tuple(" ".join(re.sub(r"\s*\[[\d,;\s]+\]", "", side).split()) for side in pair) for pair in found]
+    return [(front, back) for front, back in dict.fromkeys(tidy) if front and back]

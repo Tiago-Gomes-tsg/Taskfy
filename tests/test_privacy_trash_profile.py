@@ -68,8 +68,6 @@ def test_offline_mode_blocks_optional_online_integrations(tmp_path):
     assert not services.google_drive.available()
     assert not services.gmail.available()
     with pytest.raises(IntegrationUnavailableError):
-        services.gemini.validate_key("not-a-real-gemini-key")
-    with pytest.raises(IntegrationUnavailableError):
         services.google_auth.connect()
 
 

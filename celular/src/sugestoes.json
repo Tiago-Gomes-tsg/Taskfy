@@ -1,0 +1,103 @@
+{
+ "catalogs": [
+  [
+   "Livros em português (Project Gutenberg)",
+   "https://www.gutenberg.org/ebooks/search.opds/?query=l.pt",
+   "Clássicos em domínio público: Machado de Assis, Eça de Queirós, Camões"
+  ],
+  [
+   "Project Gutenberg",
+   "https://www.gutenberg.org/ebooks.opds/",
+   "Mais de 75 mil livros em domínio público"
+  ],
+  [
+   "Mangá: Give My Regards to Black Jack",
+   "https://densho810.com/free/",
+   "Os 13 volumes, em inglês e japonês, distribuídos pelo autor, Shuho Sato"
+  ],
+  [
+   "HQ: Homem-Grilo",
+   "https://homemgrilo.com/wp-json/wp/v2/comic?per_page=100&order=asc&_fields=id,title,content",
+   "Super-herói brasileiro de Cadu Simões, em português, licença livre"
+  ],
+  [
+   "HQ: Aturá Camuirá",
+   "https://archive.org/advancedsearch.php?q=identifier:(atura-camuira-a-olho-da-morte-01+OR+atura-camuira-a-olho-da-morte-02+OR+atura-camuira-a-olho-da-morte-parte-03+OR+atura-camuira-a-olho-da-morte-parte-04+OR+atura-camuira-a-olho-da-morte-parte-05+OR+atura-camuira-vers2-2025-cap1-e-2+OR+chororo-de-quadrinista-cap-01)&fl[]=identifier&fl[]=title&fl[]=creator&rows=50&output=json",
+   "Terror brasileiro de Evaristo Ramos, em português, liberado pelo autor"
+  ],
+  [
+   "HQ: Pepper&Carrot",
+   "https://www.peppercarrot.com/0_sources/episodes.json",
+   "Fantasia de David Revoy, em português, licença livre"
+  ],
+  [
+   "Livros em espanhol (textos.info)",
+   "https://www.textos.info/catalogo.atom",
+   "Biblioteca digital aberta"
+  ],
+  [
+   "Livros livres em inglês (Unglue.it)",
+   "https://unglue.it/api/opds/",
+   "Livros atuais com licença livre, muitos de estudo e tecnologia"
+  ]
+ ],
+ "playlists": [
+  [
+   "Street Fighter II: Victory",
+   "PLMKnUjPzEtFA",
+   "Legendado e dublado"
+  ],
+  [
+   "Devil May Cry",
+   "PLawMwIG7C-Hw",
+   "Legendado"
+  ],
+  [
+   "A Cozinha de Fermat",
+   "PLFTSA9bmjox0W6zW3eIYogLIK5vHFIVng",
+   "Legendado"
+  ],
+  [
+   "Night Head Genesis",
+   "PLFTSA9bmjox050EqmeGncUcMdyG2jKtTq",
+   "Legendado"
+  ],
+  [
+   "Vampire Hunter: Darkstalkers",
+   "PLFTSA9bmjox3i96ys9DGO0C4Mku8sbBbh",
+   "Legendado"
+  ]
+ ],
+ "services": [
+  [
+   "Anime Sato",
+   "https://www.youtube.com/@AnimeSatoOficial",
+   "Grátis, no YouTube. Canal oficial da Sato Company"
+  ],
+  [
+   "Pluto TV",
+   "https://pluto.tv/br/live-tv",
+   "Grátis, com anúncios e sem cadastro. Canais de anime ao vivo"
+  ],
+  [
+   "Mercado Play",
+   "https://play.mercadolivre.com.br/",
+   "Grátis, com anúncios. O catálogo de anime varia"
+  ],
+  [
+   "Crunchyroll",
+   "https://www.crunchyroll.com/pt-br/",
+   "Por assinatura. O maior catálogo de anime"
+  ],
+  [
+   "Netflix",
+   "https://www.netflix.com/browse/genre/7424",
+   "Por assinatura"
+  ],
+  [
+   "Prime Video",
+   "https://www.primevideo.com/",
+   "Por assinatura"
+  ]
+ ]
+}

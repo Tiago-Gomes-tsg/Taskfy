@@ -61,7 +61,7 @@ def test_task_crud_lifecycle(tmp_path):
     archived = services.task_service.archive_task(task.id)
     assert archived.status == "archived"
     assert archived.archived_at is not None
-    assert archived.completed_at is None
+    assert archived.completed_at == completed.completed_at
 
     deleted = services.task_service.delete_task(task.id)
     assert deleted.deleted_at is not None

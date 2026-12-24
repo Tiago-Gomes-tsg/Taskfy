@@ -1,0 +1,255 @@
+from __future__ import annotations
+
+from contextlib import suppress
+from dataclasses import dataclass, field
+from itertools import count
+from time import perf_counter
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from taskfy.core.models.entities import AgentMessage, AgentThread
+from taskfy.integrations.agents.events import (
+    Closed,
+    Command,
+    PermissionAsked,
+    PermissionWithdrawn,
+    Started,
+    TextBlock,
+    TextDelta,
+    ToolFinished,
+    ToolStarted,
+    TurnFinished,
+)
+
+SHOW_EVERY_MS = 80
+KEEP_OPEN = 2  # Each idle program holds hundreds of MB. A closed one opens again with the next message.
+
+
+@dataclass
+class Live:
+    """A conversation whose program is open."""
+
+    token: int
+    engine: str
+    agent: object
+    busy: bool = False
+    opening: bool = True
+    model: str = ""
+    text: str = ""  # What the agent is writing now.
+    asked: list[PermissionAsked] = field(default_factory=list)
+    steps: dict[str, AgentMessage] = field(default_factory=dict)
+
+
+class AgentRunner(QObject):
+    """Keeps the programs of the conversations open and saves what they say.
+
+    Conversations go on while another page is on screen. The programs report from threads of their own, so
+    everything goes through `_reported`, which Qt delivers in the interface thread.
+    """
+
+    _reported = Signal(int, int, object)
+    message_added = Signal(object)  # AgentMessage
+    message_changed = Signal(object)  # AgentMessage
+    text_changed = Signal(int, str)  # The answer being written, empty when it became a message.
+    state_changed = Signal(int)
+    asked = Signal(int)
+    finished = Signal(int, bool)  # Whether it ended by itself, without being stopped.
+    removed = Signal()  # Another device changed the list of conversations and projects.
+
+    def __init__(self, service, parent=None):
+        super().__init__(parent)
+        self.service = service
+        self._live: dict[int, Live] = {}  # The most recently used comes last.
+        self._tokens = count(1)
+        self._reported.connect(self._receive)
+        self._changed: set[int] = set()
+        self._refresh = QTimer(self)
+        self._refresh.setSingleShot(True)
+        self._refresh.setInterval(SHOW_EVERY_MS)
+        self._refresh.timeout.connect(self._show_text)
+
+    def get(self, thread_id: int) -> Live | None:
+        return self._live.get(thread_id)
+
+    def open_conversations(self) -> list[Live]:
+        return list(self._live.values())
+
+    def busy(self, thread_id: int) -> bool:
+        live = self._live.get(thread_id)
+        return bool(live and live.busy)
+
+    def waiting(self, thread_id: int) -> bool:
+        live = self._live.get(thread_id)
+        return bool(live and live.asked)
+
+    def commands(self, engine: str) -> list[Command]:
+        return self.service.offer(engine)[1]
+
+    # What the user does
+
+    def send(self, thread: AgentThread, text: str) -> None:
+        live = self._live.pop(thread.id, None) or self._open(thread)
+        self._live[thread.id] = live
+        self._add(thread.id, "user", text)
+        live.busy = True
+        live.agent.prompt(text)
+        self._close_unused()
+        self.state_changed.emit(thread.id)
+
+    def stop(self, thread_id: int) -> None:
+        live = self._live.get(thread_id)
+        if not live or not live.busy:
+            return
+        if live.opening:
+            # There is no answer to interrupt yet.
+            self.close(thread_id)
+            self._add(thread_id, "error", "Parado antes de começar.")
+            self._end(thread_id, False)
+            return
+        live.agent.stop()
+
+    def answer(self, thread_id: int, request: PermissionAsked, option_id: str, answers: dict | None = None) -> None:
+        live = self._live.get(thread_id)
+        if not live or request not in live.asked:
+            return
+        live.asked.remove(request)
+        if answers:
+            self._add(thread_id, "user", "\n".join(f"{question} {reply}" for question, reply in answers.items()))
+        live.agent.answer(request.id, option_id, answers)
+        self.state_changed.emit(thread_id)
+
+    def set_mode(self, thread_id: int, mode: str) -> None:
+        self.service.update_thread(thread_id, mode=mode)
+        if live := self._live.get(thread_id):
+            live.agent.set_mode(mode)
+
+    def set_model(self, thread_id: int, model: str) -> None:
+        self.service.update_thread(thread_id, model=model)
+        if live := self._live.get(thread_id):
+            live.agent.set_model(model)
+
+    def close(self, thread_id: int) -> None:
+        if live := self._live.pop(thread_id, None):
+            live.agent.close()
+
+    def close_all(self) -> None:
+        for thread_id in list(self._live):
+            self.close(thread_id)
+            self.state_changed.emit(thread_id)
+
+    def close_project(self, project_id: int) -> None:
+        for thread in self.service.list_threads():
+            if thread.project_id == project_id:
+                self.close(thread.id)
+
+    def close_idle(self, *, project: int | None = None, engine: str = "") -> None:
+        """Folder, instructions and plugins are read when the program opens, so it has to open again."""
+        for thread in self.service.list_threads():
+            affected = thread.project_id == project if project else thread.engine == engine
+            if affected and not self.busy(thread.id):
+                self.close(thread.id)
+
+    def _open(self, thread: AgentThread) -> Live:
+        token = next(self._tokens)
+
+        def emit(event: object) -> None:
+            with suppress(RuntimeError):  # Taskfy is closing and this object is gone.
+                self._reported.emit(thread.id, token, event)
+
+        return Live(token, thread.engine, self.service.open_agent(thread, emit))
+
+    def _close_unused(self) -> None:
+        idle = [thread_id for thread_id, live in self._live.items() if not live.busy]
+        for thread_id in idle[: max(0, len(self._live) - KEEP_OPEN)]:
+            self.close(thread_id)
+
+    # What the program says
+
+    def _receive(self, thread_id: int, token: int, event: object) -> None:
+        live = self._live.get(thread_id)
+        if not live or live.token != token:
+            return
+        if isinstance(event, TextDelta):
+            live.text += event.text
+            self._changed.add(thread_id)
+            if not self._refresh.isActive():
+                self._refresh.start()
+        elif isinstance(event, TextBlock):
+            live.text = event.text
+            self._save_text(thread_id, live)
+        elif isinstance(event, Started):
+            self._started(thread_id, live, event)
+        elif isinstance(event, ToolStarted):
+            self._save_text(thread_id, live)
+            live.steps[event.id] = self._add(thread_id, "tool", event.title, event.detail)
+        elif isinstance(event, ToolFinished):
+            if step := live.steps.pop(event.id, None):
+                self.message_changed.emit(self.service.finish_step(step, event.ok, event.output))
+        elif isinstance(event, PermissionAsked):
+            self._save_text(thread_id, live)
+            live.asked.append(event)
+            self.state_changed.emit(thread_id)
+            self.asked.emit(thread_id)
+        elif isinstance(event, PermissionWithdrawn):
+            live.asked = [item for item in live.asked if item.id != event.id]
+            self.state_changed.emit(thread_id)
+        elif isinstance(event, TurnFinished):
+            self._turn_finished(thread_id, live, event)
+        elif isinstance(event, Closed):
+            self._live.pop(thread_id)
+            self._save_text(thread_id, live)
+            if live.busy:
+                self._add(thread_id, "error", event.error or "O programa do agente fechou.")
+                self._end(thread_id, True)
+
+    def _started(self, thread_id: int, live: Live, event: Started) -> None:
+        live.opening = False
+        live.model = event.model or live.model
+        if event.session_id:
+            self.service.update_thread(thread_id, session_id=event.session_id)
+        if event.models or event.commands:
+            self.service.remember_offer(live.engine, event.models, event.commands)
+        self.state_changed.emit(thread_id)
+
+    def _turn_finished(self, thread_id: int, live: Live, event: TurnFinished) -> None:
+        self._save_text(thread_id, live)
+        self.service.record_usage(self.service.get_thread(thread_id), event.usage, event.cumulative)
+        if live.engine == "claude" and (event.needs_login or not event.error):
+            self.service.note_claude(not event.needs_login)
+        if event.error:
+            self._add(thread_id, "error", event.error)
+        elif event.stopped:
+            self._add(thread_id, "error", "Parado por você.")
+        live.busy = False
+        live.asked.clear()
+        live.steps.clear()
+        if event.needs_login:
+            # The program that is open does not notice a sign-in made elsewhere.
+            self.close(thread_id)
+        self._end(thread_id, not event.stopped)
+
+    def _end(self, thread_id: int, by_itself: bool) -> None:
+        self.state_changed.emit(thread_id)
+        self.finished.emit(thread_id, by_itself)
+
+    def _add(self, thread_id: int, role: str, text: str, detail: str = "") -> AgentMessage:
+        message = self.service.add_message(thread_id, role, text, detail)
+        self.message_added.emit(message)
+        return message
+
+    def _save_text(self, thread_id: int, live: Live) -> None:
+        text, live.text = live.text.strip(), ""
+        self._changed.discard(thread_id)
+        self.text_changed.emit(thread_id, "")
+        if text:
+            self._add(thread_id, "agent", text)
+
+    def _show_text(self) -> None:
+        started = perf_counter()
+        for thread_id in self._changed:
+            if live := self._live.get(thread_id):
+                self.text_changed.emit(thread_id, live.text)
+        self._changed.clear()
+        # A long answer takes longer to draw. Drawing it less often leaves time for the clicks.
+        spent = (perf_counter() - started) * 1000
+        self._refresh.setInterval(int(min(800, max(SHOW_EVERY_MS, spent * 5))))

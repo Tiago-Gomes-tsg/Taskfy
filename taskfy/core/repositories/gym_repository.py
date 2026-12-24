@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+from taskfy.core.models.entities import GymExercise, GymItem, GymSet, GymWorkout
+from taskfy.core.repositories.base import BaseRepository
+from taskfy.core.time_utils import utc_now_iso
+
+
+class GymRepository(BaseRepository):
+    """Exercises, the workouts that use them, and each set that was done."""
+
+    def _all(self, entity, sql: str, *values) -> list:
+        with self.scope() as connection:
+            return [entity.from_row(row) for row in connection.execute(sql, values)]
+
+    def _insert(self, table: str, values: dict) -> int:
+        now = utc_now_iso()
+        values = {**values, "created_at": now, "updated_at": now}
+        with self.scope() as connection:
+            cursor = connection.execute(
+                f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                tuple(values.values()),
+            )
+            return int(cursor.lastrowid)
+
+    def _update(self, table: str, row_id: int, values: dict) -> None:
+        values = {**values, "updated_at": utc_now_iso()}
+        with self.scope() as connection:
+            connection.execute(
+                f"UPDATE {table} SET {', '.join(f'{name} = ?' for name in values)} WHERE id = ?",
+                (*values.values(), row_id),
+            )
+
+    def _delete(self, table: str, row_id: int) -> None:
+        with self.scope() as connection:
+            connection.execute(f"DELETE FROM {table} WHERE id = ?", (row_id,))
+
+    # Exercises
+
+    def exercises(self) -> list[GymExercise]:
+        return self._all(GymExercise, "SELECT * FROM gym_exercises ORDER BY fold(name)")
+
+    def save_exercise(self, exercise_id: int | None, **values) -> int:
+        if exercise_id is None:
+            return self._insert("gym_exercises", values)
+        self._update("gym_exercises", exercise_id, values)
+        return exercise_id
+
+    def delete_exercise(self, exercise_id: int) -> None:
+        self._delete("gym_exercises", exercise_id)
+
+    # Workouts
+
+    def workouts(self) -> list[GymWorkout]:
+        return self._all(GymWorkout, "SELECT * FROM gym_workouts ORDER BY fold(name)")
+
+    def save_workout(self, workout_id: int | None, **values) -> int:
+        if workout_id is None:
+            return self._insert("gym_workouts", values)
+        self._update("gym_workouts", workout_id, values)
+        return workout_id
+
+    def delete_workout(self, workout_id: int) -> None:
+        self._delete("gym_workouts", workout_id)
+
+    def items(self, workout_id: int) -> list[GymItem]:
+        return self._all(
+            GymItem, "SELECT * FROM gym_items WHERE workout_id = ? ORDER BY position, id", workout_id
+        )
+
+    def save_item(self, item_id: int | None, **values) -> int:
+        if item_id is None:
+            return self._insert("gym_items", values)
+        self._update("gym_items", item_id, values)
+        return item_id
+
+    def delete_item(self, item_id: int) -> None:
+        self._delete("gym_items", item_id)
+
+    # Sets
+
+    def sets(self, exercise_id: int | None = None) -> list[GymSet]:
+        """From the oldest to the newest."""
+        if exercise_id is None:
+            return self._all(GymSet, "SELECT * FROM gym_sets ORDER BY done_at, id")
+        return self._all(
+            GymSet, "SELECT * FROM gym_sets WHERE exercise_id = ? ORDER BY done_at, id", exercise_id
+        )
+
+    def sets_since(self, moment: str) -> list[GymSet]:
+        return self._all(
+            GymSet, "SELECT * FROM gym_sets WHERE done_at >= ? ORDER BY done_at, id", moment
+        )
+
+    def save_set(self, set_id: int | None, **values) -> int:
+        if set_id is None:
+            return self._insert("gym_sets", values)
+        self._update("gym_sets", set_id, values)
+        return set_id
+
+    def delete_set(self, set_id: int) -> None:
+        self._delete("gym_sets", set_id)
