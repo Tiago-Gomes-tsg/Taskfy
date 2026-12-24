@@ -298,9 +298,10 @@ def test_a_site_that_refuses_is_not_asked_again_at_once(services):
 
 def test_old_ships_say_that_the_site_did_not_answer(services):
     world = services.world_service
-    line = "SHIP     03  18.5  -74.8  180  10.3     -   0.5   3.0  985.6     -   8.1     -     -   1.9    8     -"
+    seen = time.time() - 7200  # Old enough to ask again, recent enough to show.
+    line = f"SHIP     {time.gmtime(seen).tm_hour:02}  18.5  -74.8  180  10.3     -   0.5   3.0  985.6     -   8.1     -     -   1.9    8     -"
     page = f"<title>NDBC - Ship Observations Report</title><span>{line}</span>"
-    world._keep("ships-noaa", page.encode(), NOW)
+    world._keep("ships-noaa", page.encode(), seen)
     shot = world.load("ships")  # The tests have no internet.
     assert len(shot.data) == 1 and "Alto-mar: Sem conexão" in shot.problem and "Mar Báltico: " in shot.problem
 
