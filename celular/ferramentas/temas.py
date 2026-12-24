@@ -13,6 +13,7 @@ from taskfy.core.services.anime_service import OFFICIAL_SITES, READY  # noqa: E4
 from taskfy.core.services.reading_service import SUGGESTIONS  # noqa: E402
 from taskfy.integrations.world import sources  # noqa: E402
 from taskfy.ui.themes.palettes import PALETTES  # noqa: E402
+from taskfy.ui.threat.sounds import RECIPES  # noqa: E402
 from taskfy.ui.world import paint, renderer, view  # noqa: E402
 
 themes = {key: {"name": p.name, "light": p.light, **p.tokens()} for key, p in PALETTES.items()}
@@ -37,7 +38,7 @@ world = {
     "events": sources.EVENT_KINDS,
     "ships": sources.SHIP_KINDS,
 }  # fmt: skip
-for name, data in (("temas", themes), ("sugestoes", ready), ("trilha", study), ("mundo", world)):
+for name, data in (("temas", themes), ("sugestoes", ready), ("trilha", study), ("mundo", world), ("ameaca/sons", RECIPES)):
     target = root / "celular" / "src" / f"{name}.json"
     text = json.dumps(data, ensure_ascii=False, indent=1)
     if name != "mundo":

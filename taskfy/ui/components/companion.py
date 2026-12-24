@@ -83,6 +83,24 @@ def covers(page: QWidget, area: QRect):
     return grid
 
 
+def free_spot(grid, area: QRect, size: QSize, home: QPoint) -> tuple[QPoint, int]:
+    """The place nearest to `home` where something of this size covers the least, and how bad it is there."""
+    import numpy as np
+
+    # As sums, so that any rectangle is four numbers.
+    covered = np.pad(grid.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    wide, tall = -(-size.width() // STEP), -(-size.height() // STEP)
+    costs = covered[tall:, wide:] - covered[:-tall, wide:] - covered[tall:, :-wide] + covered[:-tall, :-wide]
+    down, across = np.mgrid[: costs.shape[0], : costs.shape[1]] * STEP
+    far = np.hypot(across - home.x(), down - home.y())
+    row, column = np.unravel_index(np.argmin(costs * float(DETOUR) + far), costs.shape)
+    spot = area.topLeft() + QPoint(
+        min(int(column) * STEP, area.width() - size.width()),
+        min(int(row) * STEP, area.height() - size.height()),
+    )
+    return spot, int(costs[row, column])
+
+
 def _opens(widget: QWidget) -> bool:
     """A card that answers to a click."""
     return widget.testAttribute(Qt.WidgetAttribute.WA_SetCursor) and widget.cursor().shape() == Qt.CursorShape.PointingHandCursor
@@ -108,6 +126,7 @@ def _written(label: QLabel) -> QRect:
 
 class Companion(QFrame):
     clicked = Signal()
+    teased = Signal()  # The user asked for the threat mode.
 
     def __init__(self, shell: QWidget, stack: QWidget, state: AgentState, settings):
         super().__init__(shell)
@@ -192,8 +211,6 @@ class Companion(QFrame):
         )
 
     def _find_place(self, *, walk: bool) -> None:
-        import numpy as np
-
         area, page = self._area(), self.stack.currentWidget()
         if self._held is not None or page is None or area.width() < 200 or area.height() < 150:
             return
@@ -204,31 +221,14 @@ class Companion(QFrame):
             self._go(self._home(area, TALKING), walk)
             return
         covered = covers(page, area.translated(-self.stack.pos()))
-        # As sums, so that any rectangle is four numbers.
-        covered = np.pad(covered.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
         for size in (SMALL, TIGHT):
-            spot, cost = self._best(covered, area, size)
+            spot, cost = free_spot(covered, area, size, self._home(area, size) - area.topLeft())
             if cost < CONTROL:
                 break
         self._fit(size)
         self._accepted = cost
         self._see_through(cost >= CONTROL)
         self._go(spot, walk)
-
-    def _best(self, covered, area: QRect, size: QSize) -> tuple[QPoint, int]:
-        import numpy as np
-
-        wide, tall = -(-size.width() // STEP), -(-size.height() // STEP)
-        costs = covered[tall:, wide:] - covered[:-tall, wide:] - covered[tall:, :-wide] + covered[:-tall, :-wide]
-        home = self._home(area, size) - area.topLeft()
-        down, across = np.mgrid[: costs.shape[0], : costs.shape[1]] * STEP
-        far = np.hypot(across - home.x(), down - home.y())
-        row, column = np.unravel_index(np.argmin(costs * float(DETOUR) + far), costs.shape)
-        spot = area.topLeft() + QPoint(
-            min(int(column) * STEP, area.width() - size.width()),
-            min(int(row) * STEP, area.height() - size.height()),
-        )
-        return spot, int(costs[row, column])
 
     def _see_through(self, wanted: bool) -> None:
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, wanted)
@@ -318,6 +318,7 @@ class Companion(QFrame):
         menu = QMenu(self)
         menu.setStyleSheet(theme.sheet())
         menu.addAction("Conversar", self.clicked.emit)
+        menu.addAction("Provocar", self.teased.emit)
         menu.addAction("Voltar para o canto", self._go_home)
         menu.addAction("Esconder o olho", self._leave)
         menu.exec(event.globalPos())

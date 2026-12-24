@@ -4,7 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import QSize, QTimer, QUrl
+from PySide6.QtCore import QSize, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -20,7 +20,9 @@ from taskfy.core.errors import TaskfyError
 from taskfy.core.services.workshop_service import TOOLS, Tool
 from taskfy.integrations.craft.programs import ARTCRAFT_SITE, GROUPS, MANUAL_SITE, PROGRAMS, Program
 from taskfy.ui.components.form_dialog import Field, open_form
+from taskfy.ui.components.program_room import ProgramRoom, say_goodbye
 from taskfy.ui.components.widgets import (
+    PAGE_MARGINS,
     ElidedLabel,
     button,
     check_tab,
@@ -37,6 +39,7 @@ from taskfy.ui.components.widgets import (
     toast,
 )
 from taskfy.ui.icons.icon_loader import icon
+from taskfy.ui.themes import theme
 from taskfy.ui.utils.file_picker import pick_files
 from taskfy.ui.utils.worker import run_in_background
 
@@ -62,7 +65,10 @@ QUESTIONS = {
 
 
 class WorkshopPage(QWidget):
-    """Quick work on files, and the ArtCraft programs."""
+    """Quick work on files, and the ArtCraft programs, which open right here."""
+
+    wide_changed = Signal(bool)  # The program wants the place of the side menu too.
+    program_opened = Signal()
 
     def __init__(self, services, parent=None):
         super().__init__(parent)
@@ -72,7 +78,15 @@ class WorkshopPage(QWidget):
         self.mode_buttons = tab_bar(
             (("tools", "Fazer agora", "check"), ("programs", "Programas", "dashboard")), self.set_mode
         )
-        root = page_layout(self, "Oficina", *self.mode_buttons.values())
+        self.rooms: dict[str, ProgramRoom] = {}
+        self.room_colors: dict[str, dict[str, str]] = {}  # what each open program was given
+        self.wide = False
+        self.wide_button = button("Ampliar", self.toggle_wide, "sidebar", tooltip="Esconde o menu do lado")
+        self.close_button = button("Fechar programa", self.close_program, "close")
+        root = page_layout(self, "Oficina", *self.mode_buttons.values(), self.wide_button, self.close_button)
+        self.room_tabs = row(spacing=8)
+        self.header = root.itemAt(0).layout()
+        self.header.insertLayout(2 + len(self.mode_buttons), self.room_tabs)
         self.stack = QStackedWidget()
         self.scrolls = {}
         self.columns = {}
@@ -84,13 +98,29 @@ class WorkshopPage(QWidget):
         self.timer.setInterval(300)
         self.timer.timeout.connect(self._show_progress)
         QApplication.instance().aboutToQuit.connect(self.service.cancel_all)
+        QApplication.instance().aboutToQuit.connect(self.leave_programs)
         self.set_mode("tools")
 
     def set_mode(self, key: str) -> None:
+        """Show the quick tools, the list of programs or, by its key, a program that is open."""
+        self.mode = key
         check_tab(self.mode_buttons, key)
-        self.stack.setCurrentWidget(self.scrolls[key])
+        room = self.rooms.get(key)
+        self.stack.setCurrentWidget(room or self.scrolls[key])
+        self.wide_button.setVisible(bool(room))
+        self.close_button.setVisible(bool(room))
+        left, top, right, bottom = PAGE_MARGINS
+        self.layout().setContentsMargins(*((8, 8, 8, 8) if room else (left, top, right, bottom)))
+        if self.wide and not room:
+            self.toggle_wide()
+
+    def toggle_wide(self) -> None:
+        self.wide = not self.wide
+        self.wide_button.setText("Mostrar menu" if self.wide else "Ampliar")
+        self.wide_changed.emit(self.wide)
 
     def refresh(self) -> None:
+        self._dress_programs()
         self.bars = {}
         self._fill_tools()
         self._fill_programs()
@@ -188,7 +218,7 @@ class WorkshopPage(QWidget):
         if key in self.newer:
             actions.append(button("Atualizar", lambda: self.install(key), "download"))
         actions += [
-            button("Abrir", lambda: self.open_program(key), "play", primary=True),
+            button("Voltar" if key in self.rooms else "Abrir", lambda: self.open_program(key), "play", primary=True),
             button("", lambda: self.confirm_remove(program), "delete", tooltip=f"Desinstalar {program.name}"),
         ]
         return _line(program.icon, program.name, program.purpose, *actions)
@@ -224,12 +254,60 @@ class WorkshopPage(QWidget):
             self.timer.stop()
 
     def open_program(self, key: str) -> None:
-        try:
-            self.service.open(key)
-        except TaskfyError as exc:
-            toast(self, str(exc))
-        else:
-            toast(self, f"Abrindo o {PROGRAMS[key].name}...")
+        if key not in self.rooms:
+            program, colors = PROGRAMS[key], theme.colors()
+            room = self.rooms[key] = ProgramRoom(program.name)
+            self.room_colors[key] = colors
+            room.left.connect(lambda appeared: self._program_left(key, appeared))
+            self.stack.addWidget(room)
+            tab = self.mode_buttons[key] = button(program.name, lambda: self.set_mode(key), program.icon)
+            tab.setCheckable(True)
+            self.room_tabs.addWidget(tab)
+            self.program_opened.emit()
+            self._fill_programs()
+
+            def failed(error: str) -> None:
+                room.wanted = False
+                room.receive(None)
+                toast(self, last_line(error, f"O {program.name} não abriu."))
+
+            run_in_background(room, lambda: self.service.open(key, colors, lambda: room.wanted), room.receive, failed)
+        self.set_mode(key)
+
+    def close_program(self) -> None:
+        """The program itself asks about what was not saved, and may stay open."""
+        if room := self.rooms.get(self.mode):
+            room.ask_to_close()
+
+    def leave_programs(self) -> None:
+        """Taskfy is closing. This must happen before its window goes away, because that would end the programs."""
+        say_goodbye(list(self.rooms.values()))
+
+    def _program_left(self, key: str, appeared: bool) -> None:
+        wanted = self.rooms[key].wanted
+        room, tab = self.rooms.pop(key), self.mode_buttons.pop(key)
+        self.room_colors.pop(key)
+        if self.mode == key:
+            self.set_mode("programs")
+        self.stack.removeWidget(room)
+        room.deleteLater()
+        self.room_tabs.removeWidget(tab)
+        tab.deleteLater()
+        self._fill_programs()
+        if wanted and not appeared:
+            name = PROGRAMS[key].name
+            toast(self, f"O {name} não abriu. Se ele já estiver aberto em outra janela, feche e tente de novo.")
+
+    def _dress_programs(self) -> None:
+        """Give a new theme to the programs that are open."""
+        colors = theme.colors()
+        late = [key for key, given in self.room_colors.items() if given != colors]
+        if not late:
+            return
+        self.service.change_colors(colors)
+        self.room_colors.update(dict.fromkeys(late, colors))
+        if waiting := [PROGRAMS[key].name for key in late if not self.service.follows_live(key)]:
+            toast(self, f"Para usar as cores novas, feche e abra: {', '.join(waiting)}.")
 
     def confirm_remove(self, program: Program) -> None:
         def remove() -> None:

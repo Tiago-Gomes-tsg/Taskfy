@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import shutil
 import subprocess
 import tempfile
@@ -11,12 +13,14 @@ from pathlib import Path
 
 from taskfy.core.errors import IntegrationUnavailableError, NotFoundError, ValidationError
 from taskfy.core.services.settings_service import SettingsService
-from taskfy.integrations.craft import releases, tools
+from taskfy.integrations.craft import looks, releases, tools
 from taskfy.integrations.craft.programs import PROGRAMS, Program
 
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".gif"}
 AUDIO = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".opus", ".m4a", ".aac", ".mp4", ".mkv", ".webm", ".mov"}
 VERSION_FILE = "taskfy.json"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,14 +168,37 @@ class WorkshopService:
         with tempfile.TemporaryDirectory(prefix=".removendo-", dir=self.folder) as temp:
             self._move_away(key, Path(temp) / key)
 
-    def open(self, key: str) -> None:
+    def open(self, key: str, colors: dict[str, str], wanted: Callable[[], bool] = lambda: True) -> subprocess.Popen | None:
+        """Start the program with the colours of the theme. The page puts its window inside Taskfy.
+
+        The first time takes some seconds, to find the colours. Nothing starts if it is no longer `wanted`.
+        """
         program = self._program(key)
         if not self.version(key):
             raise NotFoundError(f"O {program.name} não está instalado.")
+        arguments, variables = [], {}
         try:
-            subprocess.Popen([str(self._exe(key))], cwd=Path.home(), close_fds=True)
+            arguments, variables = looks.dress(self.folder, key, colors)
+        except (OSError, ValueError):
+            logger.warning("O %s vai abrir com as cores dele.", program.name, exc_info=True)
+        if not wanted():
+            return None
+        try:
+            return subprocess.Popen(
+                [str(self._exe(key)), *arguments], cwd=Path.home(), env={**os.environ, **variables}, close_fds=True
+            )
         except OSError as exc:
             raise ValidationError(f"Não foi possível abrir o {program.name}.") from exc
+
+    def change_colors(self, colors: dict[str, str]) -> None:
+        """The theme changed. The open programs that can change with it do so."""
+        try:
+            looks.dress_open(self.folder, colors)
+        except OSError:
+            logger.warning("Não foi possível passar as cores aos programas.", exc_info=True)
+
+    def follows_live(self, key: str) -> bool:
+        return looks.follows_live(self.folder, key)
 
     # Quick tools
 

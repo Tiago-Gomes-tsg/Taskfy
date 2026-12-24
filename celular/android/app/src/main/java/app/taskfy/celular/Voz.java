@@ -169,7 +169,7 @@ final class Voz {
     }
 
     /** `name` é a voz escolhida, ou vazio para a melhor. `done` recebe se falou até o fim. */
-    void falar(String text, String name, Consumer<Boolean> done) {
+    void falar(String text, String name, float tom, float ritmo, float volume, Consumer<Boolean> done) {
         calar();
         aoCalar = done;
         int meu = ++pedido;
@@ -180,7 +180,9 @@ final class Voz {
                 return;
             }
             usar(name);
-            dizer(text, meu);
+            fala.setPitch(tom);
+            fala.setSpeechRate(ritmo);
+            dizer(text, volume, meu);
         });
     }
 
@@ -250,9 +252,11 @@ final class Voz {
         return true;
     }
 
-    private void dizer(String text, int id) {
+    private void dizer(String text, float volume, int id) {
+        Bundle how = new Bundle();
+        how.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume);
         String some = text.substring(0, Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength() - 1));
-        if (fala.speak(some, TextToSpeech.QUEUE_FLUSH, null, String.valueOf(id)) != TextToSpeech.SUCCESS) calou(id, false);
+        if (fala.speak(some, TextToSpeech.QUEUE_FLUSH, how, String.valueOf(id)) != TextToSpeech.SUCCESS) calou(id, false);
     }
 
     private void calou(int id, boolean spoke) {

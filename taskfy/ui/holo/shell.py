@@ -14,7 +14,7 @@ STRENGTH = 0.13  # Faint, because text can be over it.
 _kept: dict[str, object] = {"for": None, "picture": None}
 
 
-def _cave(columns: int, rows: int):
+def cave(columns: int, rows: int):
     """Rocks that hang from the ceiling and a floor that goes away, as lights from 0 to 1."""
     import numpy as np
 
@@ -49,14 +49,14 @@ def backdrop(widget: QWidget) -> QImage | None:
 
         cell = ascii.cell_of(round(LINE * ratio))
         columns, rows = int(size.width() * ratio) // cell[0] + 1, int(size.height() * ratio) // cell[1] + 1
-        light = _cave(columns, rows)
+        light = cave(columns, rows)
         # Already mixed with the background: painting it is then a plain copy.
-        cave = ascii.compose(light, ascii.rgb(theme.color("primary")), cell, haze=0.04)
-        picture = QImage(cave.size(), QImage.Format.Format_RGB32)
+        drawn = ascii.compose(light, ascii.rgb(theme.color("primary")), cell, haze=0.04)
+        picture = QImage(drawn.size(), QImage.Format.Format_RGB32)
         picture.fill(QColor(theme.color("bg")))
         painter = QPainter(picture)
         painter.setOpacity(STRENGTH)
-        painter.drawImage(0, 0, cave)
+        painter.drawImage(0, 0, drawn)
         painter.end()
         picture.setDevicePixelRatio(ratio)
         _kept.update({"for": wanted, "picture": picture})

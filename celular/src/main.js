@@ -1,4 +1,5 @@
 import './estilo.css'
+import * as ameaca from './ameaca/modo.js'
 import * as aparencia from './aparencia.js'
 import * as companhia from './companhia.js'
 import * as conexao from './conexao.js'
@@ -150,6 +151,7 @@ async function start() {
   })
   answerTouches()
   companhia.start()
+  ameaca.start()
   window.addEventListener('hashchange', () => {
     document.querySelectorAll('dialog[open]').forEach((dialog) => dialog.close())
     show()

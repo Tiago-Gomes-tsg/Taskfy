@@ -7,9 +7,10 @@ export const VARIATIONS = {
   claude: ['rays', 'round', 'primary', 0], hermes: ['feathers', 'slit', 'secondary', 0],
   codex: ['hexagon', 'hexagon', 'accent', 0], grok: ['blades', 'square', 'primary', 0.75],
 }
+export const MENACE = ['feathers', 'slit', 'danger', 0] // O modo ameaça.
 export const variationFor = (agent) => VARIATIONS[agent] ?? VARIATIONS.claude
 
-const pose = (changes) => ({ open: 0.8, pupil: 0.21, spin: 0.12, pulse: 0, gather: 0, scan: 0, alarm: 0, ...changes })
+const pose = (changes) => ({ open: 0.8, pupil: 0.21, spin: 0.12, pulse: 0, gather: 0, scan: 0, alarm: 0, rage: 0, ...changes })
 export const POSES = {
   idle: pose({}),
   listening: pose({ open: 1, pupil: 0.29, spin: 0.35, gather: 1 }),
@@ -18,6 +19,7 @@ export const POSES = {
   waiting: pose({ open: 1, pupil: 0.25, spin: 0 }),
   error: pose({ open: 0.42, pupil: 0.12, spin: 0, alarm: 1 }),
 }
+export const RAGE = pose({ open: 1, pupil: 0.24, spin: 0.9, rage: 1 })
 export const toward = (here, there, part) => Object.fromEntries(Object.entries(here).map(([key, value]) => [key, value + (there[key] - value) * part]))
 
 const clip = (value) => max(0, min(1, value))
@@ -31,6 +33,7 @@ const corners = (angle, sides) => {
 const WIDTH = 1.62
 const IRIS = 0.6
 const FEW = 18
+const FROWN = 0.55
 
 function inside(kind, far, angle, turned) {
   if (kind === 'rays') return (0.5 + 0.5 * cos(angle * 12 + turned * 0.6)) ** 2 * clip(far * 1.4)
@@ -71,7 +74,7 @@ export function drawing(columns, rows, [wide, tall]) {
         const x0 = ((column + 0.5) * wide - (columns * wide) / 2) / half
         const within = abs(x0) < WIDTH
         const arch = clip(1 - (x0 / WIDTH) ** 2) ** 0.85
-        const upper = 0.86 * opened * arch
+        const upper = 0.86 * opened * arch * (now.rage > 0.02 ? 1 - FROWN * now.rage * clip(1 - abs(x0) / 1.1) : 1)
         const lower = -0.7 * opened * arch
         const around = hypot(x0, y0)
         let value = 0
@@ -84,6 +87,7 @@ export function drawing(columns, rows, [wide, tall]) {
           const angle = atan2(y, x)
           const edge = kind === 'hexagon' ? far * corners(angle + turned * 0.3, 6) * 0.95 : far
           value = 0.03 + (!plain && grain[at] > 0.72 ? 0.1 : 0)
+          if (now.rage > 0.02 && abs(sin(angle * 5 + 1.7 * sin(far * 7))) < 0.16) value += 0.38 * now.rage
           if (edge < IRIS) {
             const body = inside(kind, far / IRIS, angle, turned)
             value = plain ? 0.42 + body * 0.16 : 0.12 + body * (0.3 + (0.28 * far) / IRIS) + clip(1 - far / IRIS) * 0.25
@@ -115,11 +119,30 @@ export function drawing(columns, rows, [wide, tall]) {
         // As pálpebras são letras que seguem a curva.
         for (const [curve, bend] of [[upper, 0.86], [lower, -0.7]]) {
           if (!within || abs(y0 - curve) > thick * 0.5) continue
-          const slope = ((-sign(x0) * abs(x0)) / WIDTH ** 2) * 1.7 * bend * opened
+          let slope = ((-sign(x0) * abs(x0)) / WIDTH ** 2) * 1.7 * bend * opened
+          if (now.rage > 0.02 && bend > 0 && abs(x0) < 1.1) slope += sign(x0) * 0.72 * opened * now.rage
           value = 1
           mark = slope > 0.28 ? '/' : slope < -0.28 ? '\\' : flat
         }
-        if (!plain && within && arch > 0.3) value = max(value, line(y0 - upper - 0.17, thick * 0.55) * 0.42)
+        if (!plain && within && arch > 0.3) value = max(value, line(y0 - 0.86 * opened * arch - 0.17, thick * 0.55) * 0.42)
+        if (now.rage > 0.02 && within) {
+          // Espinhos em cima do olho e gotas que caem dele.
+          const thorn = abs(turnOf(x0 * 2.6 + 0.5) - 0.5) * 2
+          const above = y0 - upper
+          if (above > thick * 0.5 && above < 0.42 * now.rage * arch * (1 - thorn)) {
+            value = 0.75 * (1 - above) + 0.1
+            mark = '|'
+            warm[at] = 0
+          }
+          const lane = floor(x0 * 7)
+          const chance = turnOf(abs(sin(lane * 12.9898) * 43758.5453))
+          const fallen = turnOf(clock * (0.12 + 0.2 * chance) + chance * 5)
+          const below = lower - y0
+          if (chance > 0.45 && abs(x0 * 7 - lane - 0.5) < max(0.2, thick * 2.2) && below > thick * 0.5 && below < 0.75 * fallen * now.rage) {
+            value = min(1, max(0.15, 0.9 - below)) * (1 - fallen ** 3)
+            warm[at] = 0
+          }
+        }
         light[at] = clip(value)
         signs[at] = mark || RAMP[min(RAMP.length - 1, floor(clip(value) * RAMP.length))]
       }

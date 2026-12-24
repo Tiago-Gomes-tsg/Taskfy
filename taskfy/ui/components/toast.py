@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QPainterPath, QRegion
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
 from taskfy.ui.motion import on, tween
@@ -23,6 +24,7 @@ class Toast(QFrame):
         self.action.clicked.connect(self._run)
         layout.addWidget(self.text)
         layout.addWidget(self.action)
+        self._over_program = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.hide)
@@ -47,6 +49,12 @@ class Toast(QFrame):
         self.raise_()
         self._timer.start(7000 if action else 3500)
 
+    def over_program(self) -> None:
+        """From now on, appear also over a program of the Oficina, which Windows draws above the pages."""
+        self._over_program = True
+        self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors)
+        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
+
     def eventFilter(self, watched, event) -> bool:  # noqa: N802
         if event.type() == QEvent.Type.Resize and self.isVisible():
             self._place()
@@ -60,6 +68,10 @@ class Toast(QFrame):
         self.adjustSize()
         area = self.parentWidget().rect()
         self.move((area.width() - self.width()) // 2, area.height() - self.height() - 22 + below)
+        if self._over_program:
+            shape = QPainterPath()
+            shape.addRoundedRect(self.rect(), 12, 12)
+            self.setMask(QRegion(shape.toFillPolygon().toPolygon()))
 
     def _run(self) -> None:
         self.hide()

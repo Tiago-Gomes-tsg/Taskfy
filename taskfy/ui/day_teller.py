@@ -81,6 +81,15 @@ class DayTeller(QObject):
     def set_aloud(self, on: bool) -> None:
         self.settings.set_bool(ALOUD, on)
 
+    def busy(self) -> bool:
+        """Speaking, or about to."""
+        return self.speaking or self._due
+
+    def silence(self) -> None:
+        self._due = False
+        if self.speaking:
+            self.speaker.hush()
+
     def toggle(self) -> None:
         self._due = False
         if self.speaking:
@@ -106,6 +115,7 @@ class DayTeller(QObject):
             or not self.window.isVisible()
             or self.window.isMinimized()
             or self.window.audio_controller.is_playing()
+            or self.window.threat.active()
             or self.window.services.profile_service.get_profile().privacy_mode
         )
 

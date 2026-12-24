@@ -115,6 +115,17 @@ class Speaker(QObject):
             engine.say(words)
         return bool(engine)
 
+    def wake(self) -> None:
+        self._open()
+
+    def growl(self, text: str, volume: float) -> None:
+        """The same voice, low and slow. Only for the threat mode, which has its own speaker."""
+        if engine := self._open():
+            engine.setPitch(-0.9)
+            engine.setRate(-0.35)
+            engine.setVolume(volume)
+            engine.say(text)
+
     def hush(self) -> None:
         if self._engine:
             self._engine.stop()

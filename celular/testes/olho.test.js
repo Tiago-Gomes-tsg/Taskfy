@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { before, test } from 'node:test'
 import * as dados from '../src/dados.js'
-import { drawing, POSES, RAMP, variationFor } from '../src/olho/desenho.js'
+import { drawing, MENACE, POSES, RAGE, RAMP, variationFor } from '../src/olho/desenho.js'
 import * as estado from '../src/olho/estado.js'
 import * as persona from '../src/persona.js'
 
@@ -38,6 +38,18 @@ print(json.dumps(out))`)
     assert.ok(different <= 2, `${state} ${agent} ${columns}: ${different} letras diferentes`)
     assert.ok(colours.every((value, at) => Math.abs(value - warm[at]) < 0.001))
   })
+})
+
+test('o olho em fúria é o mesmo do PC', () => {
+  const [lights, marks] = python(`
+import json
+from taskfy.ui.holo import ascii, eye
+light, signs, warm = eye.EyeDrawing(60, 24, (5, 9)).draw(eye.RAGE, eye.MENACE, 1.3, 0.7, (0.3, 0.1), 0.9, 0.5)
+print(json.dumps([light.clip(0, 1).ravel().round(4).tolist(), [ascii._ALL[one] if one >= 0 else '' for one in signs.ravel()]]))`)
+  const { light, signs } = drawing(60, 24, [5, 9]).draw(RAGE, MENACE, 1.3, 0.7, [0.3, 0.1], 0.9, 0.5)
+  const different = lights.filter((value, at) => Math.abs(value - light[at]) > 0.02 && ![value, light[at]].every((one) => one < 0.14 || (one > 0.37 && one < 0.53))).length
+  assert.ok(different <= 4, `${different} letras diferentes`)
+  assert.ok(marks.every((mark, at) => !mark || mark === signs[at]))
 })
 
 test('o olho com erro continua inteiro', () => {

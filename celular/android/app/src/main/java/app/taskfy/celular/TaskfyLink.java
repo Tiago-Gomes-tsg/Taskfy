@@ -783,7 +783,8 @@ public class TaskfyLink extends Plugin {
 
     @PluginMethod
     public void say(PluginCall call) {
-        naTela(() -> voz.falar(call.getString("text", ""), call.getString("voice", ""), spoke -> call.resolve(new JSObject().put("spoke", spoke))));
+        naTela(() -> voz.falar(call.getString("text", ""), call.getString("voice", ""),
+            call.getFloat("pitch", 1f), call.getFloat("rate", 1f), call.getFloat("volume", 1f), spoke -> call.resolve(new JSObject().put("spoke", spoke))));
     }
 
     @PluginMethod

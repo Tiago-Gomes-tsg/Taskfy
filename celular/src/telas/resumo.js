@@ -58,6 +58,7 @@ export function hush() {
 /** Na primeira vez do dia em que a tela Hoje aparece, o resumo é contado sozinho. */
 async function openDay() {
   const quiet = () => !ponte.voice || !isAloud() || document.hidden || isPlaying() || speaking || dados.get('briefing_told') === today()
+    || document.querySelector('.ameaca') // O jogo está aberto: o resumo fica para a próxima vez.
     || !['', '#/', '#/hoje'].includes(location.hash)
   if (quiet()) return
   const mine = ++turn

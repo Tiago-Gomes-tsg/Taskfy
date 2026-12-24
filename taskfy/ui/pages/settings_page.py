@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -36,6 +37,8 @@ from taskfy.ui.components.widgets import (
     toast,
 )
 from taskfy.ui.themes.palettes import PALETTES, palette_for
+from taskfy.ui.threat.mode import ON, PACE, PACES, pace_of
+from taskfy.ui.threat.voice import VOLUME, volume_of
 
 ACCENTS = [("Cor do tema", ""), ("Rosa", "#FF79A8"), ("Azul", "#7FD7FF"), ("Verde", "#55D48B"), ("Dourado", "#FFC170"), ("Lilás", "#D7A4FF")]
 THEMES = [(palette.name, key) for key, palette in PALETTES.items()] + [("Seguir o sistema", "system")]
@@ -43,6 +46,7 @@ THEMES = [(palette.name, key) for key, palette in PALETTES.items()] + [("Seguir 
 
 class SettingsPage(QWidget):
     data_changed = Signal()
+    tease_requested = Signal()
 
     def __init__(self, services, parent=None):
         super().__init__(parent)
@@ -63,6 +67,7 @@ class SettingsPage(QWidget):
         for column, section in (
             (left, self._appearance()),
             (left, self._companion()),
+            (left, self._threat()),
             (left, self._privacy()),
             (left, self._background()),
             (left, self._data()),
@@ -106,6 +111,28 @@ class SettingsPage(QWidget):
             row(label("Nome", "", wrap=False), 1, self.agent_name),
             self._switch("Olho visível em todas as páginas", EVERYWHERE, True),
             label("Arraste o olho para onde preferir. Ele desvia dos botões. O nome novo vale nas próximas conversas."),
+        )[0]
+
+    def _threat(self) -> QWidget:
+        self.threat_pace = QComboBox()
+        for key, (text, _average, _fewest) in PACES.items():
+            self.threat_pace.addItem(text, key)
+        self.threat_pace.setAccessibleName("De quanto em quanto tempo")
+        self.threat_pace.currentIndexChanged.connect(lambda _index: self._save(PACE, self.threat_pace.currentData()))
+        self.threat_volume = QSlider(Qt.Orientation.Horizontal)
+        self.threat_volume.setRange(0, 100)
+        self.threat_volume.setPageStep(10)
+        self.threat_volume.setTracking(False)
+        self.threat_volume.setAccessibleName("Volume dos sons do modo ameaça")
+        self.threat_volume.valueChanged.connect(lambda value: self._save(VOLUME, str(value)))
+        return card(
+            "Modo ameaça",
+            label("De vez em quando ela se vira contra você e a tela vira um jogo de nave. Esc sai na hora, e nada do que você fazia se perde."),
+            self._switch("Aparecer sem avisar", ON, True),
+            row(label("Frequência", "", wrap=False), 1, self.threat_pace),
+            row(label("Volume dos sons", "", wrap=False), self.threat_volume),
+            label("Tem sons assustadores. Fica desativado durante foco, estudo, treino, vídeo, conversa e outras tarefas, com um aviso no canto. Sem animações, só aparece quando você chama."),
+            row(1, button("Provocar agora", self.tease_requested.emit, "gamepad")),
         )[0]
 
     def _save_name(self) -> None:
@@ -206,6 +233,8 @@ class SettingsPage(QWidget):
         self.accent_combo.setCurrentIndex(max(0, self.accent_combo.findData(accent)))
         self.privacy_mode.setChecked(profile.privacy_mode)
         self.agent_name.setText(clean_name(settings.get(NAME_SETTING)))
+        self.threat_pace.setCurrentIndex(self.threat_pace.findData(pace_of(settings)))
+        self.threat_volume.setValue(volume_of(settings))
         for box, key, default in self._switches:
             box.setChecked(settings.get_bool(key, default))
         self.lead_minutes.setValue(int(settings.get("notifications.lead_minutes", "15") or 15))

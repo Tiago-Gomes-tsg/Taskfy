@@ -1,3 +1,5 @@
+import * as ameaca from '../ameaca/modo.js'
+import { volume } from '../ameaca/som.js'
 import * as aparencia from '../aparencia.js'
 import * as companhia from '../companhia.js'
 import * as conexao from '../conexao.js'
@@ -42,7 +44,8 @@ export function render(place) {
       row({ name: 'shield', title: 'Segurança', detail: 'Proteção, senhas e trilha de estudo', onclick: go('seguranca') }),
       row({ name: 'devices', title: 'Aparelhos', detail: linked ? count(linked, 'aparelho conectado', 'aparelhos conectados') : 'Nenhum conectado', onclick: go('aparelhos') }),
       row({ name: 'image', title: 'Aparência', detail: aparencia.options.find(([key]) => key === aparencia.current())[1], onclick: themes }),
-      row({ name: 'agent', title: 'Sua IA', detail: `${persona.name()}: nome, voz e olho`, onclick: character })),
+      row({ name: 'agent', title: 'Sua IA', detail: `${persona.name()}: nome, voz e olho`, onclick: character }),
+      row({ name: 'gamepad', title: 'Modo ameaça', detail: ameaca.on() ? 'Ela se vira contra você de vez em quando' : 'Só quando você chama', onclick: threat })),
   ].filter(Boolean))
 }
 
@@ -77,6 +80,25 @@ function character() {
     window.dispatchEvent(new HashChangeEvent('hashchange'))
   })
   if (ponte.voice) ponte.voices().then((all) => all.length > 1 && voices.append(voiceChoice(all))).catch(() => {})
+}
+
+/** O jogo em que ela se vira contra a pessoa. */
+function threat() {
+  const wanted = h('input', { type: 'checkbox', role: 'switch', class: 'form-check-input', checked: ameaca.on(), 'aria-label': 'Aparecer sem avisar' })
+  wanted.addEventListener('change', () => dados.set('threat', wanted.checked))
+  const pace = select(Object.entries(ameaca.PACES).map(([key, [text]]) => [key, text]), ameaca.pace())
+  pace.addEventListener('change', () => dados.set('threatPace', pace.value))
+  const loud = h('input', { type: 'range', class: 'form-range', min: 0, max: 100, step: 5, value: volume() })
+  loud.addEventListener('change', () => dados.set('threatVolume', Number(loud.value)))
+  const { close } = sheet('Modo ameaça',
+    h('p', {}, 'De vez em quando ela se vira contra você e a tela vira um jogo de nave. O botão Voltar sai na hora, e nada do que você fazia se perde.'),
+    h('div', { class: 'lista' }, row({ title: 'Aparecer sem avisar', end: h('span', { class: 'form-switch' }, wanted) })),
+    field('Frequência', pace), field('Volume dos sons', loud, 'Tem sons assustadores. Não muda o volume do celular.'),
+    h('p', { class: 'text-secondary' }, 'Fica desativado durante foco, revisão, leitura, vídeo, treino, conversa e outras tarefas, com um aviso no canto. Com as animações do celular desligadas, só aparece quando você chama.'),
+    h('div', { class: 'acoes' }, button('Provocar agora', () => {
+      close()
+      return ameaca.call(true)
+    }, { kind: 'primary', icon: 'gamepad' })))
 }
 
 /** O Android não conta se uma voz é feminina, então a pessoa escolhe ouvindo. */

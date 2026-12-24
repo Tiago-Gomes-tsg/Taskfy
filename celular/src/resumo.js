@@ -114,9 +114,9 @@ async function lastRead() {
     .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))[0]
 }
 
-async function studyLine(now) {
+async function studyLine() {
   const due = new Map()
-  for (const card of regras.dueCards(null, now)) due.set(card.deck_id, (due.get(card.deck_id) ?? 0) + 1)
+  for (const card of regras.dueCards()) due.set(card.deck_id, (due.get(card.deck_id) ?? 0) + 1)
   const order = (a, b) => b.due - a.due || (fold(a.name) < fold(b.name) ? -1 : 1)
   const decks = [...due].map(([uid, number]) => ({ name: dados.find(uid).name, due: number })).sort(order)
   if (decks.length) {
@@ -140,7 +140,7 @@ export async function lines({ seen = weather(), problem = '', now = new Date() }
     { key: 'tasks', text: tasksLine(now), spoken: true },
     { key: 'gym', text: gymLine(now), spoken: true },
     { key: 'weather', text: sky, spoken: Boolean(place && seen) },
-    { key: 'study', text: await studyLine(now), spoken: true },
+    { key: 'study', text: await studyLine(), spoken: true },
   ].filter((line) => line.text)
 }
 

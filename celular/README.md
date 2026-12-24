@@ -52,6 +52,7 @@ cd android
 - `src/persona.js`: o nome e o jeito da IA. O texto é o de `taskfy/core/persona.py`, e um teste compara os dois.
 - `src/olho/`: o olho. `estado.js` guarda o que a IA está fazendo, `desenho.js` repete as contas de `taskfy/ui/holo/eye.py` (um teste compara), `olho.js` anima e `seguir.js` acompanha uma conversa que ficou trabalhando depois que a pessoa saiu dela.
 - `src/companhia.js`: leva o olho por todas as telas e procura um lugar sem botões. Onde não há lugar, ele fica fraco e o toque passa por ele.
+- `src/ameaca/`: o modo ameaça. `jogo.js` repete as regras de `taskfy/ui/threat/game.py` (um teste joga os dois e compara), `som.js` faz os sons com as receitas de `sons.json`, copiadas do PC por `ferramentas/temas.py`, `tela.js` desenha e `modo.js` decide quando aparece.
 - `src/holo.js`: o fundo e a luz do tema Holograma. O resto dele são as regras `[data-holo]` de `src/estilo.css`.
 - `src/fala.js` e `src/dizivel.js`: falar com o agente e a resposta lida em voz alta. O segundo repete as regras de `taskfy/core/speakable.py`.
 - `src/mundo/`: o globo. `globo.js` desenha, `ceu.js` e `contas.js` calculam, `fontes.js` busca os dados e `textos.js` conta sobre cada coisa. `src/mundo.json` traz os desenhos e as cores do PC, copiados por `ferramentas/temas.py`.

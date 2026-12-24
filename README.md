@@ -96,6 +96,13 @@ A IA do Taskfy se chama Irmã Olho. O nome muda em Configurações, Sua IA, e no
 
 O rosto dela é um olho feito de caracteres, que mostra o que ela está fazendo: em repouso, ouvindo, pensando, falando, esperando a sua confirmação ou com erro. Cada IA tem uma variação. Ele acompanha você por todas as páginas do PC e do celular, em qualquer tema, desviando de botões e textos. Arraste para onde preferir, clique para conversar ou esconda na mesma configuração. No código, quem sabe o estado avisa por `window.agent_state.show(...)` (veja `taskfy/ui/agent_state.py`). Os dois programas repetem o desenho, e um teste compara. Sem animações, ele fica parado.
 
+**Modo ameaça** é uma brincadeira: de vez em quando ela se vira contra você, a tela se rasga e fica vermelha, e abre um jogo de nave de três ondas, com sons assustadores. Esc sai na hora (no celular, Voltar), e a página continua como estava.
+
+- Ela só aparece com o Taskfy na frente e alguém usando, e nunca com um texto pela metade ou um diálogo aberto. A frequência, o volume dos sons, desligar e Provocar agora ficam em Configurações, Modo ameaça, e no celular em Mais.
+- Fica desativado durante foco, estudo, leitura, vídeo, treino, conversa, Oficina, Segurança e outras tarefas, com um aviso no canto. A lista está em `BUSY_PAGES` (`taskfy/ui/threat/mode.py`) e em `BUSY` (`celular/src/ameaca/modo.js`).
+- Um aviso de verdade do Taskfy pausa o jogo e aparece por cima dele. Um diálogo de verdade fecha o jogo. A tela diz o tempo todo que é só um jogo.
+- Nada pisca rápido. Com as animações desligadas, ele só abre quando você chama.
+
 ## Anime
 
 Em Anime, Colar link, cole o endereço e o Taskfy monta a lista de episódios, abre cada um e marca o que você já viu.
@@ -135,7 +142,9 @@ O Taskfy não hospeda obras e só sugere catálogos livres. Repositórios de ext
 
 Junta, separa e diminui PDF, tira páginas, transforma imagens em PDF e converte imagens e áudio. O resultado fica ao lado do arquivo escolhido, e o original não é alterado.
 
-O trabalho é feito pelos programas gratuitos do projeto [ArtCraft](https://github.com/storytold/artcraft) (licenças MIT e Apache 2.0), que também podem ser abertos pela aba Programas: PDF, textos, planilhas, slides, fotos, desenho, vídeo, som, animação e desenho técnico. Cada um é baixado só quando você clica em Instalar, direto da página oficial, e conferido com a soma SHA-256 publicada pelos autores. Eles ficam em `programs`, dentro da pasta de dados, fora do backup.
+O trabalho é feito pelos programas gratuitos do projeto [ArtCraft](https://github.com/storytold/artcraft) (licenças MIT e Apache 2.0), que também abrem pela aba Programas, dentro da janela do Taskfy e com as cores do tema: PDF, textos, planilhas, slides, fotos, desenho, vídeo, som, animação e desenho técnico. Cada um é baixado só quando você clica em Instalar, direto da página oficial, e conferido com a soma SHA-256 publicada pelos autores. Eles ficam em `programs`, dentro da pasta de dados, fora do backup.
+
+Para usar as cores do tema, o Taskfy troca as cores na cópia instalada de cada programa, no seu computador. Por isso a assinatura digital dessa cópia deixa de valer; instalar de novo traz o original. PhotoCraft, DesignCraft e FontCraft mudam de cor na hora, e os outros na próxima vez que abrirem. O código está em `taskfy/integrations/craft/looks.py`, e as cores de cada programa em `tables.py`.
 
 ## Atalhos
 

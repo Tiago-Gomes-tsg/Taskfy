@@ -44,7 +44,8 @@ export const ponte = {
   voice: Boolean(native),
   hear: async () => (await call('hear')).text,
   stopHearing: (forget = false) => call('stopHearing', { forget }),
-  say: (text, voice = '') => call('say', { text, voice }),
+  // `tone` muda o tom, a velocidade e o volume, de 0 a 1 ou mais. Só o modo ameaça usa.
+  say: (text, voice = '', tone = {}) => call('say', { text, voice, ...tone }),
   // As vozes em português que funcionam sem internet: [{ name, female }].
   voices: async () => (await call('voices')).voices,
   hush: () => call('hush'),

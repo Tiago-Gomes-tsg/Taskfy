@@ -43,6 +43,7 @@ ADJUSTMENTS = {
     "iniciar_minimizado": "runtime.start_minimized",
     "ler_respostas_em_voz_alta": "agent.voice_answer",
     "olho_em_todas_as_paginas": "ui.eye",
+    "modo_ameaca_sem_avisar": "threat.on",
 }
 POWER_ACTIONS = {"bloquear": "lock", "suspender": "sleep", "reiniciar": "restart", "desligar": "shutdown"}
 KINDS = {"livro": "book", "musica": "music", "video": "video", "imagem": "image", "documento": "document"}

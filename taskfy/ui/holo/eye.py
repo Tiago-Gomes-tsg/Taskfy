@@ -28,6 +28,7 @@ VARIATIONS = {
     "codex": Variation("hexagon", "hexagon", "accent"),
     "grok": Variation("blades", "square", "primary", 0.75),
 }
+MENACE = Variation("feathers", "slit", "danger")  # The threat mode.
 
 
 @dataclass
@@ -41,6 +42,7 @@ class Pose:
     gather: float = 0.0  # Waves that come into the ring.
     scan: float = 0.0  # The line that reads the inside.
     alarm: float = 0.0  # Lines out of place.
+    rage: float = 0.0  # A frown, thorns, veins and what drips.
 
     def toward(self, other: Pose, part: float) -> Pose:
         return Pose(*(here + (there - here) * part for here, there in zip(vars(self).values(), vars(other).values(), strict=True)))
@@ -54,6 +56,7 @@ POSES = {
     WAITING: Pose(open=1.0, pupil=0.25, spin=0.0),
     ERROR: Pose(open=0.42, pupil=0.12, spin=0.0, alarm=1.0),
 }
+RAGE = Pose(open=1.0, pupil=0.24, spin=0.9, rage=1.0)
 
 
 def line(distance: np.ndarray, width: float) -> np.ndarray:
@@ -63,6 +66,7 @@ def line(distance: np.ndarray, width: float) -> np.ndarray:
 class EyeDrawing:
     """One size of the eye. What does not move is worked out only once."""
 
+    FROWN = 0.55
     WIDTH = 1.62  # Half of the eye, when half of the height of the picture is 1.
     FEW = 18  # With fewer lines, only the lids, the iris and the pupil can be understood.
 
@@ -90,6 +94,8 @@ class EyeDrawing:
         thick = self.thick
         opened = max(0.0, pose.open * lid)
         upper, lower = 0.86 * opened * self.arch, -0.70 * opened * self.arch
+        if pose.rage > 0.02:
+            upper = upper * (1 - self.FROWN * pose.rage * np.clip(1 - np.abs(self.x) / 1.1, 0, 1))
         above, below = upper - self.y, self.y - lower
         sees = self.within & (above > 0) & (below > 0)
 
@@ -103,6 +109,9 @@ class EyeDrawing:
         edge = self._edge(variation.iris, x, y, far, angle, turned)
         in_iris = edge < iris
         hot = in_iris * np.clip(1 - far / iris, 0, 1) * 0.25
+        if pose.rage > 0.02:
+            vein = np.abs(np.sin(angle * 5 + 1.7 * np.sin(far * 7))) < 0.16
+            light = np.where(sees & vein, light + 0.38 * pose.rage, light)
         shine = 0.42 + body * 0.16 if self.plain else 0.12 + body * (0.30 + 0.28 * far / iris) + hot
         light = np.where(sees & in_iris, shine, light)
         light = np.maximum(light, sees * line(edge - iris, thick * 1.0) * 1.0)
@@ -128,6 +137,8 @@ class EyeDrawing:
         for curve, bend in ((upper, 0.86), (lower, -0.70)):
             near = self.within & (np.abs(self.y - curve) <= thick * 0.5)
             slope = self.slope * bend * opened
+            if pose.rage > 0.02 and bend > 0:
+                slope = slope + np.where(np.abs(self.x) < 1.1, np.sign(self.x) * 0.72 * opened * pose.rage, 0)
             light = np.where(near, 1.0, light)
             flat = "=" if opened < 0.15 else "-"
             marks = np.where(slope > 0.28, sign("/"), np.where(slope < -0.28, sign("\\"), sign(flat)))
@@ -135,6 +146,8 @@ class EyeDrawing:
         crease = 0.86 * opened * self.arch + 0.17
         if not self.plain:
             light = np.maximum(light, self.within * (self.arch > 0.3) * line(self.y - crease, thick * 0.55) * 0.42)
+        if pose.rage > 0.02:
+            light, signs, warm = self._rage(light, signs, warm, pose.rage, clock, upper, lower)
         if pose.alarm > 0.3:
             light, signs = self._break(light, signs, clock, pose.alarm)
         return light, signs, warm
@@ -183,6 +196,22 @@ class EyeDrawing:
                 light = np.maximum(light, line(around - 1.10, thick) * bars * pose.gather * 0.8)
         warm = np.clip((around - 0.85) * 4, 0, 1) * 0.55
         return light, warm
+
+    def _rage(self, light, signs, warm, rage: float, clock: float, upper, lower):
+        """Thorns over the eye and drops that fall from it."""
+        thorn = np.abs((self.x * 2.6 + 0.5) % 1 - 0.5) * 2  # 0 in the middle of each one.
+        above = self.y - upper
+        spike = self.within & (above > self.thick * 0.5) & (above < 0.42 * rage * self.arch * (1 - thorn))
+        light = np.where(spike, 0.75 * (1 - above) + 0.1, light)
+        lane = np.floor(self.x * 7)
+        chance = np.abs(np.sin(lane * 12.9898) * 43758.5453) % 1
+        fallen = (clock * (0.12 + 0.2 * chance) + chance * 5) % 1
+        below = lower - self.y
+        thin = np.abs(self.x * 7 - lane - 0.5) < max(0.2, self.thick * 2.2)
+        drop = self.within & (chance > 0.45) & thin & (below > self.thick * 0.5) & (below < 0.75 * fallen * rage)
+        light = np.where(drop, np.clip(0.9 - below, 0.15, 1) * (1 - fallen**3), light)
+        signs = np.where(spike, sign("|"), signs)
+        return light, signs, np.where(spike | drop, 0.0, warm)
 
     @staticmethod
     def _break(light: np.ndarray, signs: np.ndarray, clock: float, alarm: float) -> tuple[np.ndarray, np.ndarray]:

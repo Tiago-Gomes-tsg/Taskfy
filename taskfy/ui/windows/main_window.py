@@ -38,6 +38,7 @@ from taskfy.ui.routine_remote import RoutineDoor
 from taskfy.ui.routine_runner import RoutineRunner
 from taskfy.ui.task_actions import TaskActions
 from taskfy.ui.themes import theme
+from taskfy.ui.threat.mode import ThreatMode
 from taskfy.ui.tray.system_tray import SystemTray
 from taskfy.ui.utils.worker import run_in_background
 from taskfy.ui.windows.pages import PageMap, load_modules
@@ -55,6 +56,7 @@ class MainWindow(QMainWindow):
         self.services = services
         self.pages: PageMap | None = None
         self.force_quit = False
+        self.threat: ThreatMode | None = None
         self.tray: SystemTray | None = None
         self._today = local_today()
         self._stylesheet = ""
@@ -86,6 +88,8 @@ class MainWindow(QMainWindow):
         self.agent_hands = AgentHands(self)
         services.agent_service.window_env = self.agent_hands.env
         self.evolution_watch = EvolutionWatch(services, self)
+        self.threat = ThreatMode(self)
+        self.companion.teased.connect(lambda: self.threat.call(asked=True))
         self.link_changed.connect(self._link_changed)
         self.services.link.listen(self.link_changed.emit)
 
@@ -154,6 +158,11 @@ class MainWindow(QMainWindow):
             page.time_up.connect(lambda text: self.notify("Tempo de foco", text))
         elif key == "dashboard":
             page.review_requested.connect(self.review_cards)
+        elif key == "workshop":
+            page.wide_changed.connect(lambda wide: self.sidebar.setVisible(not wide))
+            page.program_opened.connect(self._toast.over_program)
+        elif key == "settings":
+            page.tease_requested.connect(lambda: self.threat.call(asked=True))
         elif key == "backup":
             page.restore_requested.connect(self.restore_backup)
         elif key == "agent":
@@ -214,12 +223,15 @@ class MainWindow(QMainWindow):
     def show_page(self, key: str) -> None:
         if key not in self.pages:
             return
+        if self.threat:
+            self.threat.stop()  # Something asked for a page, from the tray or from the agent.
         page = self.pages[key]
         self._dress_page(page)
         page.refresh()
         changed = self.stack.currentWidget() is not page
         self.stack.setCurrentWidget(page)
         self.sidebar.set_active(key)
+        self.sidebar.setVisible(not getattr(page, "wide", False))
         if changed:
             motion.enter_page(page)
         self.companion.arrive()
@@ -249,6 +261,7 @@ class MainWindow(QMainWindow):
         if not (knock := link.door.waiting()):
             return
         self.open_from_tray()
+        self.threat.stop()
         name = str(knock.about["name"])[:60]
         self.notify("Um aparelho quer se conectar", f"{name} pediu para entrar no seu grupo.")
         dialog = KnockDialog(name, knock.number)
@@ -287,6 +300,7 @@ class MainWindow(QMainWindow):
 
     def notify(self, title: str, message: str) -> None:
         """Tell the user something, in the tray when it is on and in the window otherwise."""
+        self.threat.give_way()
         if self.tray and self.tray.available() and self.tray.isVisible():
             self.tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 6000)
         else:
@@ -297,6 +311,7 @@ class MainWindow(QMainWindow):
         """Another device asked to turn this computer off. Whoever is here can stop it."""
         text = f"{device} pediu para {action} este computador. Salve o que estiver aberto."
         self.open_from_tray()
+        self.threat.stop()
         self.notify(f"O computador vai {action} em {WAIT_SECONDS} segundos", text)
         dialog = ConfirmDialog(
             f"O computador vai {action} em {WAIT_SECONDS} segundos", text, confirm_text="Não " + action, cancel_text="Fechar aviso"
@@ -324,7 +339,7 @@ class MainWindow(QMainWindow):
             self.pages["tasks"].search_input.setFocus()
 
     def _modal_open(self) -> bool:
-        return any(modal.isVisible() for modal in self.centralWidget().findChildren(ModalOverlay))
+        return self.threat.active() or any(modal.isVisible() for modal in self.centralWidget().findChildren(ModalOverlay))
 
     def open_focus_for_task(self, task_id: int) -> None:
         self.show_page("focus")
@@ -345,6 +360,7 @@ class MainWindow(QMainWindow):
         commands.append(("review_cards", "Revisar cartões", "cards"))
         for item in self.services.routine_service.routines():
             commands.append((f"routine:{item.id}", f"Usar {item.name}", item.icon))
+        commands.append(("tease", f"Provocar {self.agent_state.name}", "gamepad"))
         for _title, entries in NAVIGATION:
             commands += [(f"page:{key}", text, icon_name) for key, text, icon_name in entries]
 
@@ -374,6 +390,8 @@ class MainWindow(QMainWindow):
             self.actions.create()
         elif kind == "review_cards":
             self.review_cards()
+        elif kind == "tease":
+            self.threat.call(asked=True)
         elif kind == "create_backup":
             self.show_page("backup")
             self.pages["backup"].create_backup()
@@ -509,4 +527,6 @@ class MainWindow(QMainWindow):
         self.services.link.stop()
         self.services.security_service.practice.stop()
         self._close_agents()
+        if workshop := self.pages.open("workshop"):
+            workshop.leave_programs()
         event.accept()

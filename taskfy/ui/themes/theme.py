@@ -12,6 +12,11 @@ def color(name: str) -> str:
     return _current[name]
 
 
+def colors() -> dict[str, str]:
+    """Every colour of the theme in use, by role."""
+    return dict(_current)
+
+
 def is_light() -> bool:
     return _current["glyphs"] == "dark"
 
@@ -330,6 +335,9 @@ def qss(t: dict[str, str]) -> str:
     QFrame#Companion {{ background: transparent; border: 2px solid transparent; border-radius: 14px; }}
     QFrame#Companion[talking="true"] {{ background: {t['surface']}; border-color: {t['border']}; }}
     QFrame#Companion:hover {{ background: {t['surface']}; border-color: {t['primary']}; }}
+
+    QFrame#ThreatPaused {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 10px; }}
+    QFrame#ThreatPaused QLabel {{ color: {t['muted']}; font-size: 12px; }}
 
     /* Lists and tables */
     QTableWidget, QListWidget, QTreeWidget, QCalendarWidget QAbstractItemView {{
