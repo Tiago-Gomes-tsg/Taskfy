@@ -88,10 +88,13 @@ def _low(sound: np.ndarray, hertz: float) -> np.ndarray:
 
 def make(name: str) -> np.ndarray:
     """One sound, from -1 to 1."""
-    recipe = RECIPES[name]
+    return render(RECIPES[name], len(name))
+
+
+def render(recipe: dict, seed: int) -> np.ndarray:
     seam = 0.6 if recipe.get("loop") else 0.0
     total = np.zeros(round((recipe["long"] + seam) * RATE))
-    chance = np.random.default_rng(len(name))
+    chance = np.random.default_rng(seed)
     for layer in recipe["layers"]:
         start = round(layer.get("at", 0) * RATE)
         count = min(len(total) - start, round((layer.get("long", recipe["long"]) + seam) * RATE))

@@ -6,6 +6,7 @@ with the methods and signals the Agente page uses.
 
 from __future__ import annotations
 
+from base64 import b64decode, b64encode
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
@@ -18,6 +19,8 @@ from taskfy.core.services.agent_service import MODES
 from taskfy.integrations.agents.engines import ENGINES
 from taskfy.integrations.agents.events import Command, Option, PermissionAsked, Question
 from taskfy.integrations.agents.plugins import Plugin
+from taskfy.integrations.agents.profiles import MODELS, READING, AgentProfile
+from taskfy.integrations.agents.sessions import Session
 from taskfy.link.errors import LinkError
 from taskfy.ui.agent_runner import AgentRunner, Live
 from taskfy.ui.door import Door, number
@@ -54,6 +57,13 @@ class AgentDoor(Door):
             ("POST", "/agente/projeto", here(self._save_project)),
             ("DELETE", "/agente/projeto/<id>", here(self._delete_project)),
             ("GET", "/agente/skills/<ia>", here(self._commands)),
+            ("POST", "/agente/copia", here(self._branch)),
+            ("POST", "/agente/anexo", away(self._attach)),
+            ("GET", "/agente/sessoes", away(self._sessions)),
+            ("POST", "/agente/sessoes", away(self._bring)),
+            ("GET", "/agente/perfis", away(self._profiles)),
+            ("POST", "/agente/perfis", away(self._save_profile)),
+            ("DELETE", "/agente/perfis/<id>", away(self._remove_profile)),
             ("GET", "/agente/plugins", away(self._plugins)),
             ("POST", "/agente/plugins", away(self._change_plugin)),
             ("GET", "/agente/plugins/instalacao", away(self._installation)),
@@ -81,13 +91,14 @@ class AgentDoor(Door):
             "engine": service.default_engine() if engines else "",
             "modes": list(MODES.items()),
             "projects": [asdict(item) for item in service.list_projects()],
+            "agents": [{"id": item.id, "title": item.title} for item in service.list_profiles()],
             "threads": [self._thread(item) for item in service.list_threads()],
             "tokens": service.month_tokens(),
             "limit": service.monthly_limit(),
         }
 
     def _thread(self, thread: AgentThread) -> dict:
-        shown = ("id", "project_id", "engine", "title", "model", "mode", "created_at", "updated_at")
+        shown = ("id", "project_id", "engine", "title", "model", "mode", "agent", "created_at", "updated_at")
         return {key: getattr(thread, key) for key in shown} | {"state": self._state(thread.id)}
 
     def _conversation(self, request) -> dict:
@@ -142,7 +153,8 @@ class AgentDoor(Door):
         project = number(data["project"], "projeto") if data.get("project") else None
         if project and project not in {item.id for item in self.service.list_projects()}:
             raise NotFoundError("Este projeto não existe mais.")
-        thread = self.service.create_thread(project, engine, text, str(data.get("model") or "")[:200], mode)
+        model, agent = str(data.get("model") or "")[:200], str(data.get("agent") or "")
+        thread = self.service.create_thread(project, engine, text, model, mode, agent)
         try:
             self.runner.send(thread, text)
         except TaskfyError:
@@ -174,6 +186,10 @@ class AgentDoor(Door):
         data = request.json()
         if "title" in data:
             self.service.rename_thread(thread.id, str(data["title"]))
+        if "project_id" in data:
+            self.runner.move(thread.id, number(data["project_id"], "projeto") if data["project_id"] else None)
+        if "agent" in data:
+            self.runner.set_agent(thread.id, str(data["agent"] or ""))
         if data.get("mode") in MODES:
             self.runner.set_mode(thread.id, data["mode"])
         if "model" in data:
@@ -192,7 +208,8 @@ class AgentDoor(Door):
         data = request.json()
         project = number(data["id"], "projeto") if data.get("id") else None
         texts = [str(data.get(key) or "") for key in ("name", "folder", "instructions")]
-        saved = self.service.save_project(project, *texts)
+        agent = str(data["agent"] or "") if "agent" in data else None
+        saved = self.service.save_project(project, *texts, agent)
         self.runner.close_idle(project=saved.id)
         self.runner.removed.emit()
         return {"id": saved.id}
@@ -202,6 +219,45 @@ class AgentDoor(Door):
         self.runner.close_project(project)
         self.service.delete_project(project)
         self.runner.removed.emit()
+        return {}
+
+    def _branch(self, request) -> dict:
+        thread = self.service.branch_thread(number(request.json().get("thread"), "conversa"))
+        self.runner.removed.emit()
+        return {"thread": thread.id}
+
+    def _attach(self, request) -> dict:
+        data = request.json()
+        try:
+            content = b64decode(str(data.get("data") or ""), validate=True)
+        except ValueError:
+            raise ValidationError("O arquivo não chegou inteiro. Envie de novo.") from None
+        return {"path": self.service.keep_attachment(str(data.get("name") or ""), content)}
+
+    def _sessions(self, _request) -> dict:
+        return {"sessions": [asdict(item) for item in self.service.list_sessions()]}
+
+    def _bring(self, request) -> dict:
+        thread = self.service.bring_session(str(request.json().get("id") or ""))
+        self._in_interface(lambda: self.runner.removed.emit() or {})
+        return {"thread": thread.id}
+
+    # Agents of the user
+
+    def _profiles(self, _request) -> dict:
+        return {"agents": [asdict(item) for item in self.service.list_profiles()], "models": list(MODELS.items()),
+                "reading": READING}  # fmt: skip
+
+    def _save_profile(self, request) -> dict:
+        data = request.json()
+        texts = [str(data.get(key) or "") for key in ("id", "title", "description", "instructions", "model", "tools")]
+        saved = self.service.profiles.save(*texts)
+        self._use_new_plugins()
+        return {"id": saved.id}
+
+    def _remove_profile(self, request) -> dict:
+        self.service.profiles.remove(request.params["id"])
+        self._use_new_plugins()
         return {}
 
     # Plugins
@@ -414,7 +470,14 @@ class RemoteComputer(QObject):
         self._do("GET", f"/agente/skills/{engine}", done=keep)
 
     def list_projects(self) -> list[AgentProject]:
-        return [AgentProject(**item) for item in self._data.get("projects", [])]
+        known = AgentProject.__dataclass_fields__
+        return [
+            AgentProject(**{key: item[key] for key in item if key in known}) for item in self._data.get("projects", [])
+        ]
+
+    def list_profiles(self) -> list[AgentProfile]:
+        """Only their names. The rest is seen in the other computer."""
+        return [AgentProfile(item["id"], item["title"]) for item in self._data.get("agents", [])]
 
     def list_threads(self) -> list[AgentThread]:
         return [_thread(item) for item in self._data.get("threads", []) if item["engine"] in ENGINES]
@@ -486,7 +549,7 @@ class RemoteComputer(QObject):
             fail,
         )
 
-    def _edit(self, thread_id: int, **changes: str) -> None:
+    def _edit(self, thread_id: int, **changes: str | int | None) -> None:
         for item in self._data.get("threads", []):
             if item["id"] == thread_id:
                 item.update(changes)
@@ -503,18 +566,41 @@ class RemoteComputer(QObject):
     def set_model(self, thread_id: int, model: str) -> None:
         self._edit(thread_id, model=model)
 
+    def set_agent(self, thread_id: int, agent: str) -> None:
+        self._edit(thread_id, agent=agent)
+
+    def move(self, thread_id: int, project_id: int | None) -> None:
+        self._edit(thread_id, project_id=project_id)
+
+    # These wait for the other computer, so they are called outside the interface thread.
+
+    def _ask(self, method: str, path: str, data: dict | None = None) -> dict:
+        return self.link.ask(self.device_id, method, path, data)
+
+    def branch_thread(self, thread_id: int) -> int:
+        return int(self._ask("POST", "/agente/copia", {"thread": thread_id})["thread"])
+
+    def list_sessions(self) -> list[Session]:
+        return [Session(**item) for item in self._ask("GET", "/agente/sessoes")["sessions"]]
+
+    def bring_session(self, session_id: str) -> int:
+        return int(self._ask("POST", "/agente/sessoes", {"id": session_id})["thread"])
+
+    def keep_attachment(self, name: str, data: bytes) -> str:
+        return self._ask("POST", "/agente/anexo", {"name": name, "data": b64encode(data).decode()})["path"]
+
     def delete_thread(self, thread_id: int) -> None:
         with suppress(KeyError):
             self._data["threads"] = [item for item in self._data["threads"] if item["id"] != thread_id]
         self._do("DELETE", f"/agente/conversa/{thread_id}")
 
-    def save_project(self, project_id: int | None, name: str, folder: str, instructions: str) -> None:
+    def save_project(self, project_id: int | None, name: str, folder: str, instructions: str, agent: str = "") -> None:
         if not name.strip():
             raise ValidationError("Informe um nome para o projeto.")
         self._do(
             "POST",
             "/agente/projeto",
-            {"id": project_id, "name": name, "folder": folder, "instructions": instructions},
+            {"id": project_id, "name": name, "folder": folder, "instructions": instructions, "agent": agent},
         )
 
     def delete_project(self, project_id: int) -> None:

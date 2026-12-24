@@ -62,6 +62,7 @@ NAVIGATION = [
         [
             ("files", "Arquivos", "folder"),
             ("devices", "Aparelhos", "devices"),
+            ("remote", "Tela remota", "tv"),
             ("phone", "Celular", "phone"),
             ("live", "Discord e OBS", "broadcast"),
             ("home", "Casa", "lamp"),

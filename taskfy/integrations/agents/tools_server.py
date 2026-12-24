@@ -36,7 +36,7 @@ SCREENS = {
     "hoje": "dashboard", "agenda": "google", "tarefas": "tasks", "calendario": "calendar", "foco": "focus", "relatorios": "reports",
     "estudar": "study", "cadernos": "notebooks", "estante": "bookshelf", "musica": "music", "anime": "anime",
     "mundo": "world", "academia": "gym", "financas": "money", "github": "github", "rotinas": "routines", "agente": "agent", "conta": "account", "backup": "backup", "lixeira": "trash",
-    "arquivos": "files", "aparelhos": "devices", "celular": "phone", "oficina": "workshop", "ferramentas": "tools", "camera": "camera",
+    "arquivos": "files", "aparelhos": "devices", "celular": "phone", "tela remota": "remote", "oficina": "workshop", "ferramentas": "tools", "camera": "camera",
     "seguranca": "security", "jogos": "games", "papeis de parede": "wallpapers", "spotify": "spotify", "discord e obs": "live", "casa": "home",
     "configuracoes": "settings",
 }  # fmt: skip
@@ -45,6 +45,7 @@ ADJUSTMENTS = {
     "avisar_sobre_prazos": "runtime.background_notifications",
     "continuar_na_bandeja": "runtime.keep_running_on_close",
     "iniciar_minimizado": "runtime.start_minimized",
+    "abrir_com_o_windows": "runtime.start_with_windows",
     "ler_respostas_em_voz_alta": "agent.voice_answer",
     "olho_em_todas_as_paginas": "ui.eye",
     "modo_ameaca_sem_avisar": "threat.on",

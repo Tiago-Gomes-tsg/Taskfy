@@ -75,6 +75,7 @@ class ThreatShow(QWidget):
     """Lives from the first sign until the user leaves. `closed` tells the points."""
 
     closed = Signal(int)
+    VICTORY = "ELA FECHOU O OLHO"
     covers_programs = True  # A program of the Oficina steps aside while this is open.
 
     def __init__(self, shell: QWidget, name: str, noise: Noise, *, best: int = 0, start: QRect | None = None):
@@ -114,6 +115,7 @@ class ThreatShow(QWidget):
         self._scene: QPixmap | None = None
         self._said: set[str] = set()
         self._tear = random.Random(3)
+        self._prepare()
         self._build()
         shell.installEventFilter(self)
         self.setGeometry(shell.rect())
@@ -129,6 +131,9 @@ class ThreatShow(QWidget):
             self.noise.play("whisper")
         else:
             self._begin()
+
+    def _prepare(self) -> None:
+        """For the other games."""
 
     def _build(self) -> None:
         self.mute = QPushButton("Som: sim (M)")
@@ -158,12 +163,15 @@ class ThreatShow(QWidget):
     def _begin(self) -> None:
         self.again.hide()
         self.phase, self._since = "play", self._clock
+        self._start_game()
+        self.noise.play("drone")
+        self.setFocus()
+
+    def _start_game(self) -> None:
         width = max(110.0, min(200.0, UNITS * self.width() / max(1, self.height())))
         self.game = rules.Game(width, UNITS, random.randrange(1, 2**31))
         self._mouse_goal = None
         self._debt = 0.0
-        self.noise.play("drone")
-        self.setFocus()
 
     def _place(self) -> tuple[float, float, float]:
         """The size of a unit and where the game starts, inside the window."""
@@ -230,20 +238,23 @@ class ThreatShow(QWidget):
             self._shake = 0.7
         game.said.clear()
         if game.over:
-            self.phase, self._since = game.over, self._clock
-            self.best = max(self.best, game.score)
-            self.noise.stop()
-            self.noise.play(game.over)
-            self.noise.say("Peguei você." if game.over == "lost" else "Eu volto.")
-            self._shake = 1.0
-            self.again.show()
-            self._keys.clear()
-            self._fire = False
-            self.leave.setFocus()
+            self._end("Peguei você." if game.over == "lost" else "Eu volto.")
         elif self._clock > self._next_taunt:
             self._taunt = (random.choice(TAUNTS), self._clock)
             self._next_taunt = self._clock + random.uniform(14, 24)
             self.noise.play("whisper")
+
+    def _end(self, last_words: str) -> None:
+        self.phase, self._since = self.game.over, self._clock
+        self.best = max(self.best, self.game.score)
+        self.noise.stop()
+        self.noise.play(self.phase)
+        self.noise.say(last_words)
+        self._shake = 1.0
+        self.again.show()
+        self._keys.clear()
+        self._fire = False
+        self.leave.setFocus()
 
     def pause(self, reason: str) -> None:
         if not self.paused and self.phase != "leaving":
@@ -311,12 +322,15 @@ class ThreatShow(QWidget):
         elif self.phase == "omen" and key in (Qt.Key.Key_Space, Qt.Key.Key_Return):
             self._begin()
         else:
-            self._keys.add(key)
+            self._key(key, True)
 
     def keyReleaseEvent(self, event) -> None:  # noqa: N802
         event.accept()
         if not event.isAutoRepeat():
-            self._keys.discard(event.key())
+            self._key(event.key(), False)
+
+    def _key(self, key: int, down: bool) -> None:
+        (self._keys.add if down else self._keys.discard)(key)
 
     def focusNextPrevChild(self, forward: bool) -> bool:  # noqa: N802
         """Tab stays inside the game."""
@@ -338,11 +352,14 @@ class ThreatShow(QWidget):
         if self.paused:
             self.resume()
         elif event.button() == Qt.MouseButton.LeftButton:
-            self._fire = self.phase == "play"
+            self._mouse(event.position(), True)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         event.accept()
-        self._fire = False
+        self._mouse(event.position(), False)
+
+    def _mouse(self, _place: QPointF, down: bool) -> None:
+        self._fire = down and self.phase == "play"
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         event.accept()
@@ -385,13 +402,27 @@ class ThreatShow(QWidget):
     def _look(self) -> None:
         """The eye follows the ship, or the mouse before the game."""
         if self.phase == "play" and self.game:
-            goal = max(-1.0, min(1.0, (self.game.x - self.game.eye_x) / 60)) * 0.55, -0.2
+            goal = self._watch()
         elif self.phase == "omen":
             goal = (0.5 * math.sin(self._clock * 1.7) if self._clock < 2.8 else 0.0), 0.0
         else:
             goal = 0.0, -0.05
         for axis in (0, 1):
             self._gaze[axis] += (goal[axis] - self._gaze[axis]) * 0.3
+
+    def _watch(self) -> tuple[float, float]:
+        """Where the eye looks during the game, from -1 to 1."""
+        return max(-1.0, min(1.0, (self.game.x - self.game.eye_x) / 60)) * 0.55, -0.2
+
+    def _boss(self) -> bool:
+        """The eye itself is the enemy now."""
+        return bool(self.game) and self.game.wave == rules.WAVES
+
+    def _lid(self) -> float:
+        return 1.0 if not self._boss() or self.game.eye_open() else 0.12
+
+    def _pain(self) -> float:
+        return self.game.eye_hurt / 0.25 if self._boss() else 0.0
 
     def _draw_eye(self, wide: float) -> None:
         ratio = min(1.5, self.devicePixelRatioF())
@@ -402,19 +433,18 @@ class ThreatShow(QWidget):
         if self._drawing is None or self._drawing.shape != (rows, columns):
             self._drawing = eye.EyeDrawing(columns, rows, cell)
         self._look()
-        lid, level, boss = 1.0, 0.3 + 0.3 * math.sin(self._clock * 2.1), self.game and self.game.wave == rules.WAVES
+        lid, level = 1.0, 0.3 + 0.3 * math.sin(self._clock * 2.1)
         if self.phase == "omen":
             lid = max(0.02, min(1.0, (self._clock - 0.9) / 1.1))
         elif self.phase == "won":
             lid = max(0.02, 1 - (self._clock - self._since) / 1.6)
-        elif self.phase == "play" and boss:
-            lid = 1.0 if self.game.eye_open() else 0.12
+        elif self.phase == "play":
+            lid = self._lid()
         light, signs, warm = self._drawing.draw(
             eye.RAGE, eye.MENACE, self._clock, self._clock * 0.9, (self._gaze[0], self._gaze[1]), lid, level
         )
         first, second = ascii.rgb(BLOOD), ascii.rgb(FIRE)
-        hurt = self.game.eye_hurt / 0.25 if self.game and boss else 0.0
-        heat = np.clip((light - 0.55) * 1.6 + warm * 0.4, 0, 1) * 0.8 + hurt * 0.2
+        heat = np.clip((light - 0.55) * 1.6 + warm * 0.4, 0, 1) * 0.8 + self._pain() * 0.2
         ink = first + (second - first) * np.clip(heat, 0, 1)[:, :, None]
         self._eye_picture = ascii.compose(light, ink, cell, signs, haze=0.12)
         self._eye_light = ascii.glow(light, ink)
@@ -434,12 +464,13 @@ class ThreatShow(QWidget):
                 end = min(1.0, (self._clock - OMEN + 0.6) / 0.6)
                 wide += (min(self.width() * 0.52, self.height() * 0.40 * 2.15) - wide) * end
                 middle += (QPointF(self.width() / 2, self.height() * 0.27) - middle) * end
-        elif self.game:
-            cell, left, top = self._place()
-            if self.game.wave == rules.WAVES:
-                wide = self.game.eye_half * 2.6 * cell
-                middle = QPointF(left + self.game.eye_x * cell, top + self.game.eye_y * cell)
+        elif self._boss():
+            wide, middle = self._boss_place()
         return QRectF(middle.x() - wide / 2, middle.y() - wide / 4.3, wide, wide / 2.15)
+
+    def _boss_place(self) -> tuple[float, QPointF]:
+        cell, left, top = self._place()
+        return self.game.eye_half * 2.6 * cell, QPointF(left + self.game.eye_x * cell, top + self.game.eye_y * cell)
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         if self._scene is None:
@@ -490,8 +521,7 @@ class ThreatShow(QWidget):
         if self._eye_picture is None or not 0 <= self._clock - self._eye_at < EYE_EVERY:
             self._draw_eye(max(120.0, place.width()))
             self._eye_at = self._clock
-        boss = self.game and self.game.wave == rules.WAVES
-        strength = 1.0 if self.phase != "play" or boss else 0.62  # In the first waves it only watches.
+        strength = 1.0 if self.phase != "play" or self._boss() else 0.62  # In the first waves it only watches.
         if self.phase == "won":
             strength = max(0.0, 1 - (self._clock - self._since) / 2.2)
         breath = 0.32 + 0.10 * math.sin(self._clock * 2.1)
@@ -560,6 +590,10 @@ class ThreatShow(QWidget):
         wide = QFontMetricsF(mono(13)).horizontalAdvance(head) + 20
         return QRectF(14.5, 12.5, min(wide, self.width() - 230), 31)
 
+    def _score(self) -> str:
+        game = self.game
+        return f"      vidas {'♥' * game.lives or '-'}      onda {game.wave} de {rules.WAVES}      {game.score} pontos"
+
     def _paint_words(self, painter: QPainter) -> None:
         tall = self.height()
         if self.paused:
@@ -567,8 +601,8 @@ class ThreatShow(QWidget):
         # Always there, so that nobody takes it for a real warning, and on a plate, so that the page below never mixes with it.
         painter.setFont(mono(13))
         head = "MODO AMEAÇA · é só um jogo"
-        if game := self.game:
-            head += f"      vidas {'♥' * game.lives or '-'}      onda {game.wave} de {rules.WAVES}      {game.score} pontos"
+        if self.game:
+            head += self._score()
             if self.best:
                 head += f"      recorde {self.best}"
         plate = self._plate(head)
@@ -588,21 +622,24 @@ class ThreatShow(QWidget):
                     seen = text[: int(age * 26)]
                     self._write(painter, seen, tall * 0.84, tall * 0.048, BONE, min(1.0, (2.3 - age) * 3))
         elif self.phase == "play":
-            age = self._clock - self._since
-            if age < 2.4:
-                title = {1: "DEFENDA-SE", 2: "ELES SÃO MUITOS", 3: "OLHE NOS MEUS OLHOS"}[self.game.wave]
-                self._write(painter, title, tall * 0.68, tall * 0.075, BLOOD if self.game.wave > 1 else BONE, min(1.0, (2.4 - age) * 2))
-                if self.game.wave == 1:
-                    self._write(painter, "setas ou mouse para mover, espaço ou clique para atirar", tall * 0.75, 17, BONE)
-                elif self.game.wave == rules.WAVES:
-                    self._write(painter, "ela só se machuca de olho aberto", tall * 0.75, 17, BONE)
-            text, when = self._taunt
-            if text and self._clock - when < 2.6:
-                self._write(painter, text, tall * 0.49, 22, FIRE, min(1.0, (2.6 - self._clock + when) * 1.5) * 0.8)
+            self._paint_titles(painter)
         elif self.phase in ("won", "lost"):
             won = self.phase == "won"
-            self._write(painter, "ELA FECHOU O OLHO" if won else "PEGUEI VOCÊ", tall * 0.52, tall * 0.085, BONE if won else BLOOD)
+            self._write(painter, self.VICTORY if won else "PEGUEI VOCÊ", tall * 0.52, tall * 0.085, BONE if won else BLOOD)
             line = f"{self.game.score} pontos"
             if self.game.score and self.game.score >= self.best:
                 line += ", seu recorde"
             self._write(painter, line, tall * 0.61, 20, BONE)
+
+    def _paint_titles(self, painter: QPainter) -> None:
+        tall, age = self.height(), self._clock - self._since
+        if age < 2.4:
+            title = {1: "DEFENDA-SE", 2: "ELES SÃO MUITOS", 3: "OLHE NOS MEUS OLHOS"}[self.game.wave]
+            self._write(painter, title, tall * 0.68, tall * 0.075, BLOOD if self.game.wave > 1 else BONE, min(1.0, (2.4 - age) * 2))
+            if self.game.wave == 1:
+                self._write(painter, "setas ou mouse para mover, espaço ou clique para atirar", tall * 0.75, 17, BONE)
+            elif self.game.wave == rules.WAVES:
+                self._write(painter, "ela só se machuca de olho aberto", tall * 0.75, 17, BONE)
+        text, when = self._taunt
+        if text and self._clock - when < 2.6:
+            self._write(painter, text, tall * 0.49, 22, FIRE, min(1.0, (2.6 - self._clock + when) * 1.5) * 0.8)

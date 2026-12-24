@@ -2,11 +2,13 @@ package app.taskfy.celular;
 
 import android.app.AlarmManager;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
@@ -14,7 +16,6 @@ import android.net.Network;
 import android.net.Uri;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
@@ -22,15 +23,11 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -41,29 +38,14 @@ import org.json.JSONObject;
  */
 final class Ligacao implements Linha.Casa {
 
-    /** Quem lê os avisos do celular. Existe só na versão do aplicativo que pede esse acesso. */
-    interface Avisos {
-        void responder(String key, String text) throws IOException;
-
-        void dispensar(String key);
-
-        /** Lê de novo o que está na tela, com a escolha atual dos aplicativos. */
-        void reler();
-    }
-
-    private static final String LEITOR = "app.taskfy.celular.AvisosService";
     private static final int ESPERA_S = 50;
     private static final long CADA_MS = 10 * 60_000;
     private static Ligacao atual;
 
     private final Context context;
-    private final ScheduledExecutorService trabalho = Executors.newScheduledThreadPool(2);
-    private final Map<String, JSONObject> avisos = new LinkedHashMap<>();
+    private final ExecutorService trabalho = Executors.newFixedThreadPool(2);
     private final Map<String, Vida> vidas = new LinkedHashMap<>();
-    private volatile Avisos leitor;
     private volatile JSONObject escolhas = new JSONObject();
-    private volatile Set<String> apps = new HashSet<>();
-    private ScheduledFuture<?> contar;
 
     private Ligacao(Context context) {
         this.context = context;
@@ -78,6 +60,13 @@ final class Ligacao implements Linha.Casa {
                 }
             }
         );
+        // Quem pega o celular encontra a ligação pronta, mesmo que ela tenha caído com a tela apagada.
+        ContextCompat.registerReceiver(context, new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                for (Vida vida : todas()) vida.conferir();
+            }
+        }, new IntentFilter(Intent.ACTION_SCREEN_ON), ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     static synchronized Ligacao de(Context context) {
@@ -93,15 +82,9 @@ final class Ligacao implements Linha.Casa {
 
     private void ler(String text) {
         try {
-            JSONObject given = new JSONObject(text);
-            Set<String> chosen = new HashSet<>();
-            JSONArray list = given.optJSONArray("apps");
-            for (int i = 0; list != null && i < list.length(); i++) chosen.add(list.getString(i));
-            escolhas = given;
-            apps = chosen;
+            escolhas = new JSONObject(text);
         } catch (JSONException error) {
             escolhas = new JSONObject();
-            apps = new HashSet<>();
         }
     }
 
@@ -109,46 +92,22 @@ final class Ligacao implements Linha.Casa {
         return escolhas.optBoolean(name);
     }
 
-    boolean querApp(String name) {
-        return apps.contains(name);
-    }
-
     void escolher(JSONObject given) {
         String text = given.toString();
         if (!text.equals(escolhas.toString())) {
             guardado(context).edit().putString("escolhas", text).apply();
             ler(text);
-            synchronized (avisos) {
-                avisos.values().removeIf((notice) -> !apps.contains(notice.optString("app")));
-            }
             for (Vida vida : todas()) vida.parar();
             synchronized (this) {
                 vidas.clear();
             }
-            Avisos reader = leitor;
-            if (reader != null) trabalho.execute(reader::reler);
         }
         iniciar();
     }
 
-    /** Se esta versão do aplicativo sabe ler os avisos. */
-    static boolean sabeLer(Context context) {
-        try {
-            context.getPackageManager().getServiceInfo(new ComponentName(context, LEITOR), 0);
-            return true;
-        } catch (PackageManager.NameNotFoundException error) {
-            return false;
-        }
-    }
-
-    static boolean podeLer(Context context) {
-        return sabeLer(context) && NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.getPackageName());
-    }
-
     private boolean precisa() {
         JSONArray peers = escolhas.optJSONArray("peers");
-        boolean wanted = escolheu("clip") || escolheu("ring") || (escolheu("notices") && podeLer(context));
-        return wanted && peers != null && peers.length() > 0;
+        return (escolheu("keep") || escolheu("clip") || escolheu("ring")) && peers != null && peers.length() > 0;
     }
 
     /** Liga o que falta. Pode ser chamado a qualquer hora, e não faz nada se já estiver tudo ligado. */
@@ -249,7 +208,8 @@ final class Ligacao implements Linha.Casa {
                     mudar(false, "");
                     if (falhas++ == 0) continue;
                     if (falhas % 3 == 2 && achar()) continue;
-                    dormir(Math.min(120_000L, 3000L << Math.min(falhas, 6)));
+                    // Computador desligado: depois de meia hora, tenta menos, para poupar a bateria. Ligar a tela tenta na hora.
+                    dormir(falhas > 20 ? CADA_MS : Math.min(120_000L, 3000L << Math.min(falhas, 6)));
                 }
             }
         }
@@ -307,7 +267,8 @@ final class Ligacao implements Linha.Casa {
         }
 
         void conferir() {
-            if (SystemClock.elapsedRealtime() - ultima > 2 * ESPERA_S * 1000L) redeNova();
+            if (!ligada) acordar();
+            else if (SystemClock.elapsedRealtime() - ultima > 2 * ESPERA_S * 1000L) redeNova();
         }
     }
 
@@ -320,50 +281,6 @@ final class Ligacao implements Linha.Casa {
         JSONArray list = new JSONArray();
         for (Vida vida : todas()) list.put(new JSONObject().put("id", vida.linha.id).put("on", vida.ligada).put("problem", vida.problema));
         return list;
-    }
-
-    // Os avisos
-
-    void leitor(Avisos given) {
-        leitor = given;
-        if (given == null) synchronized (avisos) {
-            avisos.clear();
-        }
-        iniciar();
-    }
-
-    /** Todos de uma vez, quando o leitor começa ou a escolha dos aplicativos muda. */
-    void trocar(Map<String, JSONObject> all) {
-        synchronized (avisos) {
-            avisos.clear();
-            avisos.putAll(all);
-        }
-        avisar();
-    }
-
-    void chegou(String key, JSONObject notice) {
-        synchronized (avisos) {
-            avisos.remove(key);
-            if (notice != null) avisos.put(key, notice);
-        }
-        avisar();
-    }
-
-    /** Junta o que chega quase ao mesmo tempo em um recado só. */
-    private synchronized void avisar() {
-        if (contar != null && !contar.isDone()) return;
-        contar = trabalho.schedule(() -> {
-            for (Vida vida : todas()) {
-                if (!vida.ligada) continue;
-                acordado(() -> {
-                    try {
-                        vida.linha.falar(0);
-                    } catch (IOException ignored) {
-                        // A conversa de sempre conta de novo.
-                    }
-                });
-            }
-        }, 400, TimeUnit.MILLISECONDS);
     }
 
     private void acordado(Runnable work) {
@@ -379,16 +296,8 @@ final class Ligacao implements Linha.Casa {
     @Override
     public JSONObject permite() throws JSONException {
         return new JSONObject()
-            .put("notices", escolheu("notices") && leitor != null)
             .put("clip", escolheu("clip"))
             .put("ring", escolheu("ring"));
-    }
-
-    @Override
-    public Map<String, JSONObject> avisos() {
-        synchronized (avisos) {
-            return new LinkedHashMap<>(avisos);
-        }
     }
 
     // O que o computador pede
@@ -409,7 +318,6 @@ final class Ligacao implements Linha.Casa {
     }
 
     private String cumprir(Linha linha, JSONObject order) throws Exception {
-        Avisos reader = escolheu("notices") ? leitor : null;
         switch (order.getString("kind")) {
             case "ring" -> {
                 if (!escolheu("ring")) return "Achar meu celular está desligado no celular.";
@@ -420,13 +328,6 @@ final class Ligacao implements Linha.Casa {
                 }
             }
             case "quiet" -> calar();
-            case "reply" -> {
-                if (reader == null) return "Os avisos estão desligados no celular.";
-                reader.responder(order.getString("key"), order.getString("text"));
-            }
-            case "dismiss" -> {
-                if (reader != null) reader.dispensar(order.getString("key"));
-            }
             case "clip" -> {
                 if (escolheu("clip")) copiar(linha, order);
             }

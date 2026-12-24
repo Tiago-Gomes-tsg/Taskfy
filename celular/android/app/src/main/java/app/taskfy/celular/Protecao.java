@@ -50,9 +50,7 @@ final class Protecao {
             if (name != null) services.add(name.getPackageName());
         }
         facts.put("accessibility", new JSArray(services));
-        // O próprio Taskfy só entra nessa lista porque a pessoa o ligou aqui dentro.
         Set<String> listeners = new LinkedHashSet<>(NotificationManagerCompat.getEnabledListenerPackages(context));
-        listeners.remove(context.getPackageName());
         facts.put("listeners", new JSArray(listeners));
         Integer wifi = wifi(context);
         if (wifi != null) facts.put("wifi", wifi);
@@ -69,11 +67,20 @@ final class Protecao {
     }
 
     static void abrir(Context context, String page) {
-        // Os detalhes do próprio Taskfy, onde o Android deixa permitir as configurações restritas.
+        Uri own = Uri.fromParts("package", context.getPackageName(), null);
+        // Os detalhes do próprio Taskfy, onde cada fabricante põe os limites dele.
         if (page.equals("taskfy")) {
-            Uri own = Uri.fromParts("package", context.getPackageName(), null);
             context.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, own).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return;
+        }
+        if (page.equals("battery")) {
+            try {
+                // O Android pergunta com sim ou não. Onde essa pergunta não existe, abre a lista de sempre.
+                context.startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, own).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                // Segue para a lista.
+            }
         }
         String action = TELAS.getOrDefault(page, Settings.ACTION_SETTINGS);
         try {

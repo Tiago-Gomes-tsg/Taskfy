@@ -35,6 +35,7 @@ PAGES = {
     "live": ("live_page", "LivePage"),
     "home": ("home_page", "HomePage"),
     "devices": ("devices_page", "DevicesPage"),
+    "remote": ("remote_page", "RemotePage"),
     "phone": ("phone_page", "PhonePage"),
     "tools": ("tools_page", "ToolsPage"),
     "camera": ("camera_page", "CameraPage"),

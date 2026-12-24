@@ -45,7 +45,7 @@ class SystemTray(QSystemTrayIcon):
         self.menu.addSeparator()
         self._add_action("Fazer backup", self.create_backup)
         self.menu.addSeparator()
-        self._add_action("Sair", self.quit_app)
+        self._add_action("Sair do Taskfy", self.quit_app)
 
     def _add_action(self, text: str, callback: Callable[[], None]) -> QAction:
         action = QAction(text, self.menu)
@@ -56,13 +56,15 @@ class SystemTray(QSystemTrayIcon):
     def available(self) -> bool:
         return QSystemTrayIcon.isSystemTrayAvailable()
 
-    def show_background_message(self) -> None:
+    def explain(self) -> None:
+        """Said once, when the window closes for the first time and the program stays."""
         if self.available() and self.isVisible():
             self.showMessage(
-                "Taskfy em segundo plano",
-                "Avisos, foco e música continuam ativos. Use o ícone na bandeja para abrir ou sair.",
+                "O Taskfy continua ligado",
+                "Assim o celular não perde a conexão. Ele fica neste ícone, ao lado do relógio. "
+                "Para encerrar, clique nele com o botão direito e escolha Sair do Taskfy.",
                 QSystemTrayIcon.MessageIcon.Information,
-                3500,
+                8000,
             )
 
     def _activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:

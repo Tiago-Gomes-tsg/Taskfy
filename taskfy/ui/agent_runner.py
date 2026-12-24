@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import count
@@ -7,6 +8,7 @@ from time import perf_counter
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from taskfy.core.errors import ValidationError
 from taskfy.core.models.entities import AgentMessage, AgentThread
 from taskfy.integrations.agents.events import (
     Closed,
@@ -127,6 +129,20 @@ class AgentRunner(QObject):
         self.service.update_thread(thread_id, model=model)
         if live := self._live.get(thread_id):
             live.agent.set_model(model)
+
+    def set_agent(self, thread_id: int, agent: str) -> None:
+        self._open_again(thread_id, lambda: self.service.set_agent(thread_id, agent))
+
+    def move(self, thread_id: int, project_id: int | None) -> None:
+        self._open_again(thread_id, lambda: self.service.move_thread(thread_id, project_id))
+
+    def _open_again(self, thread_id: int, change: Callable[[], None]) -> None:
+        """For what the program only reads when it opens. The next message opens it."""
+        if self.busy(thread_id):
+            raise ValidationError("Espere a resposta desta conversa terminar.")
+        change()
+        self.close(thread_id)
+        self.state_changed.emit(thread_id)
 
     def close(self, thread_id: int) -> None:
         if live := self._live.pop(thread_id, None):

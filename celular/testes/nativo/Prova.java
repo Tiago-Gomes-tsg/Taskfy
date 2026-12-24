@@ -27,22 +27,18 @@ class Prova {
 
     /** Uma conversa inteira com o computador, comandada por linhas JSON. */
     private static String linha(String peer, String device) throws Exception {
-        JSONObject allows = new JSONObject().put("notices", true).put("clip", true).put("ring", true);
-        Map<String, JSONObject> notices = new java.util.concurrent.ConcurrentHashMap<>();
+        JSONObject allows = new JSONObject().put("clip", true).put("ring", true);
+        boolean[] refuse = { false };
         java.util.List<String> done = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         Linha line = new Linha(new JSONObject(peer), device, new Linha.Casa() {
             public JSONObject permite() {
                 return allows;
             }
 
-            public Map<String, JSONObject> avisos() {
-                return new java.util.TreeMap<>(notices);
-            }
-
             public String fazer(Linha linha, JSONObject order) throws Exception {
                 if (order.has("image")) order.put("size", linha.imagem(order.getString("image")).length);
                 done.add(order.toString());
-                return order.optString("text").equals("falha") ? "O Zap não aceitou a resposta." : null;
+                return refuse[0] ? "O celular não deixou." : null;
             }
         });
         java.io.BufferedReader input = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, StandardCharsets.UTF_8));
@@ -59,8 +55,7 @@ class Prova {
                             done.add("ERRO " + error.getMessage());
                         }
                     }).start();
-                    case "aviso" -> notices.put(order.getString(1), order.getJSONObject(2).put("key", order.getString(1)));
-                    case "sumiu" -> notices.remove(order.getString(1));
+                    case "recusar" -> refuse[0] = true;
                     case "texto" -> line.mandarTexto(order.getString(1));
                     case "imagem" -> line.mandarImagem(java.util.Base64.getDecoder().decode(order.getString(1)));
                     default -> answer = "?";
@@ -109,6 +104,14 @@ class Prova {
             byte[] body = args[6].isEmpty() ? null : args[6].getBytes(StandardCharsets.UTF_8);
             HttpsURLConnection reply = Conexao.abrir("127.0.0.1", port, fingerprint, body == null ? "GET" : "POST", args[5], headers, body);
             return reply.getResponseCode() + " " + new String(Conexao.corpo(reply).readAllBytes(), StandardCharsets.UTF_8);
+        }
+        if (args[0].equals("direto")) {
+            StringBuilder answers = new StringBuilder();
+            for (int i = 0; i < 3; i++) {
+                byte[] whole = new Direto(() -> Conexao.abrir("127.0.0.1", port, fingerprint, "GET", args[5], headers, null)).readAllBytes();
+                answers.append((whole[0] & 0xff) << 8 | whole[1] & 0xff).append(' ').append(whole.length - 2).append(' ');
+            }
+            return answers.toString();
         }
         if (args[0].equals("varios")) {
             StringBuilder times = new StringBuilder();

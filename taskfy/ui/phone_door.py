@@ -1,4 +1,4 @@
-"""The phone and this computer together: its notices here, what is copied in one pasted in the other, and its ring.
+"""The phone and this computer together: what is copied in one pasted in the other, and its ring.
 
 Everything goes straight between devices of the group. Each part is off until the person turns it on, here and on
 the phone, and what looks like a code or a password does not travel by itself.
@@ -13,14 +13,13 @@ from PySide6.QtGui import QGuiApplication, QImage
 
 from taskfy.core.errors import ValidationError
 from taskfy.core.private_text import is_private
-from taskfy.integrations.system import session
 from taskfy.link.errors import LinkError
 from taskfy.link.http import StreamReply
-from taskfy.link.phones import Notice, Phones
+from taskfy.link.phones import Phones
 from taskfy.ui.door import Door
 from taskfy.ui.utils.worker import run_in_background
 
-NOTICES, CLIP, POPUP = "phone.notices", "phone.clip", "phone.popup"
+CLIP = "phone.clip"
 MAX_TEXT = 100_000
 MAX_PIXELS = 40_000_000
 SMALL_PNG = 6_000_000
@@ -57,8 +56,7 @@ class PhoneDoor(Door):
     allowed_key = CLIP
     refusal = "Ligue Copiar e colar em Celular, no Taskfy do computador."
 
-    changed = Signal()  # The notices, the switches or a phone that arrived.
-    arrived = Signal(object)  # New notices, already together.
+    changed = Signal()  # The switch or a phone that arrived.
     said = Signal(str, str)  # A message for the person and, when it is a link, the address to open.
     _told = Signal(str, object)
 
@@ -68,8 +66,6 @@ class PhoneDoor(Door):
         self.phones = Phones(self.wants, self._told.emit, self.link.running)
         self._told.connect(self._hear)
         self._last: object = None
-        self._new: list[Notice] = []
-        self._gather = self._timer(1200, self._show_new)
         self._look = self._timer(300, self._copied)
         routes = self.link.routes
         routes.add("POST", "/celular/ligacao", self._serve_line)
@@ -88,15 +84,12 @@ class PhoneDoor(Door):
     # The switches
 
     def wants(self) -> dict[str, bool]:
-        return {"notices": self._settings.get_bool(NOTICES), "clip": self._settings.get_bool(CLIP)}
+        return {"clip": self._settings.get_bool(CLIP)}
 
     def turn(self, key: str, on: bool) -> None:
         self._settings.set_bool(key, on)
         self.phones.review()
         self.changed.emit()
-
-    def popups(self) -> bool:
-        return self._settings.get_bool(POPUP, True)
 
     # The phone
 
@@ -112,27 +105,11 @@ class PhoneDoor(Door):
         return self.phones.answer(request.device_id, request.json())
 
     def _hear(self, subject: str, value: object) -> None:
-        if subject == "new":
-            self._new += value
-            self._gather.start()
-        elif subject == "result":
+        if subject == "result":
             if text := value["text"]:
                 self.said.emit(text, "")
         else:
             self.changed.emit()
-
-    def _show_new(self) -> None:
-        new, self._new = self._new, []
-        if self.popups() and not session.is_locked():
-            self.arrived.emit(new)
-
-    def reply(self, notice: Notice, text: str) -> None:
-        self._need_online(notice.phone)
-        self.phones.reply(notice.phone, notice.key, text)
-
-    def dismiss(self, notice: Notice) -> None:
-        self.phones.dismiss(notice.phone, notice.key)
-        self.changed.emit()
 
     def ring(self, phone: str, on: bool = True) -> None:
         self._need_online(phone)

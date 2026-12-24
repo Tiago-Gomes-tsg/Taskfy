@@ -2,6 +2,7 @@
 import { fold } from '../adicionar.js'
 import * as conexao from '../conexao.js'
 import * as dados from '../dados.js'
+import { ponte } from '../ponte.js'
 import { button, card, chips, confirm, empty, h, icon, iconButton, input, row, sheet, toast, warn } from '../tela.js'
 
 export const [title, tab, parent, still] = ['Controlar', 'mais', 'mais', true]
@@ -9,6 +10,14 @@ const POWER = {
   lock: ['Bloquear a tela', 'bloquear', 'shield'], sleep: ['Suspender', 'suspender', 'timer'],
   restart: ['Reiniciar', 'reiniciar', 'restore'], shutdown: ['Desligar', 'desligar', 'stop'],
 }
+// O computador que está vendo este celular, ou vazio.
+let watcher = ''
+let watched = () => {}
+ponte.onScreen(({ on, name, reason }) => {
+  watcher = on ? name : ''
+  watched()
+  if (reason) warn(reason)
+})
 const computers = () => conexao.peers().filter((peer) => peer.port)
 
 export function chosen() {
@@ -108,14 +117,24 @@ function build(peer, act) {
     h('p', { class: 'text-secondary mb-0 mt-2' }, 'Navegador, Spotify e outros programas'), keys)
   const programs = button('Abrir um programa', () => openProgram(peer, act), { icon: 'search', class: 'btn btn-secondary w-100 mb-3' })
   const windows = button('Janelas abertas', () => showWindows(peer), { icon: 'table', class: 'btn btn-secondary w-100 mb-2' })
-  const view = button('Ver a tela', () => showScreen(peer), { icon: 'image', class: 'btn btn-secondary w-100 mb-3' })
+  const live = button('Usar a tela', () => { location.hash = `#/aovivo/${peer.id}` }, { icon: 'tv', kind: 'primary', class: 'btn btn-primary w-100 mb-2' })
+  const mine = h('div', { class: 'mb-3' })
+  watched = () => mine.replaceChildren(watcher
+    ? button(`Parar de mostrar este celular a ${watcher}`, () => ponte.hideScreen(), { icon: 'stop', kind: 'danger', class: 'btn btn-danger w-100' })
+    : button('Mostrar este celular', () => showMine(peer), { icon: 'phone', class: 'btn btn-secondary w-100' }))
+  watched()
+  ponte.screenState().then(({ name }) => {
+    watcher = name
+    watched()
+  }).catch(() => {})
+  const view = button('Ver uma imagem da tela', () => showScreen(peer), { icon: 'image', class: 'btn btn-secondary w-100 mb-3' })
   const shortcuts = h('div', { class: 'lista' }, [['routine', 'Rotinas', 'rotinas'], ['broadcast', 'Discord e OBS', 'transmissao'], ['lamp', 'Casa', 'casa'], ['gamepad', 'Jogos da Steam', 'jogos'], ['image', 'Papel de parede', 'papeis'], ['headphones', 'Spotify', 'spotify']].map(([name, title, page]) =>
     row({ name, title, onclick: () => { location.hash = `#/${page}` } })))
   const facts = h('p', { class: 'text-secondary', role: 'status' })
   const warning = h('div', { role: 'alert' })
   const power = h('div', { class: 'lista' })
   const root = h('div', {}, h('p', { class: 'mb-0 fw-semibold' }, peer.name), facts, warning,
-    windows, view, programs, shortcuts,
+    live, windows, view, mine, programs, shortcuts,
     card(h('h2', {}, 'Música do Taskfy'), song, h('div', { class: 'controles' }, controls), music.bar, queue),
     outside, h('h2', { class: 'secao' }, 'Energia'), power)
   let [drawn, warned] = ['', '']
@@ -140,6 +159,7 @@ function build(peer, act) {
       keys.hidden = programs.hidden = !state.keys
       // Até o 2.20.0 o computador não conhece as janelas nem a tela.
       windows.hidden = view.hidden = shortcuts.hidden = !state.windows
+      live.hidden = mine.hidden = !state.live
       // O aviso é lido em voz alta, então o texto não muda a cada segundo.
       const action = state.waiting?.action ?? ''
       if (action !== warned) {
@@ -196,6 +216,13 @@ async function showWindows(peer) {
     const { windows } = await conexao.ask(peer.id, 'GET', '/controle/janelas')
     if (mine === turn) draw(windows)
   }, status)
+}
+
+/** O Android mostra a pergunta dele e, enquanto durar, um aviso com o botão Parar. */
+async function showMine(peer) {
+  const ready = await confirm(`Mostrar este celular em ${peer.name}?`, 'Tudo o que aparecer aqui vai para a página Tela remota do computador, como mensagens e senhas à mostra. O computador só vê, não toca. Para terminar, use Parar no aviso do Taskfy.', 'Mostrar')
+  if (!ready) return
+  if (await conexao.showScreen(peer.id)) toast(`${peer.name} está vendo este celular.`)
 }
 
 async function showScreen(peer) {

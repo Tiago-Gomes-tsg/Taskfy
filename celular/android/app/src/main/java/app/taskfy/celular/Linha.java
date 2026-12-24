@@ -19,13 +19,10 @@ import org.json.JSONObject;
  */
 final class Linha {
 
-    /** Quem guarda os avisos e faz o que o computador pede. */
+    /** Quem faz o que o computador pede. */
     interface Casa {
-        /** O que a pessoa permitiu: notices, clip e ring. */
+        /** O que a pessoa permitiu: clip e ring. */
         JSONObject permite() throws JSONException;
-
-        /** Os avisos de agora, já filtrados, pela chave de cada um. */
-        Map<String, JSONObject> avisos();
 
         /** Faz um pedido do computador. Devolve o que deu errado, ou nulo. */
         String fazer(Linha linha, JSONObject pedido) throws Exception;
@@ -58,9 +55,6 @@ final class Linha {
     private int feito;
     private volatile JSONObject quer = new JSONObject();
     private JSONArray resultados = new JSONArray();
-    private volatile Map<String, String> enviados = new HashMap<>();
-    private volatile boolean contou;
-    private final Object contando = new Object();
     private volatile HttpsURLConnection aberta;
 
     Linha(JSONObject peer, String eu, Casa casa) throws JSONException {
@@ -95,57 +89,33 @@ final class Linha {
     void falar(int segundos) throws IOException {
         try {
             JSONArray events = contar();
-            if (events == null) events = perguntar(null, new JSONArray(), segundos);
+            if (events == null) events = perguntar(new JSONArray(), segundos);
             for (int i = 0; i < events.length(); i++) atender(events.getJSONObject(i));
         } catch (JSONException error) {
             throw new IOException("O computador enviou uma resposta inválida.", error);
         }
     }
 
-    /** Conta o que mudou, uma vez por vez, para uma resposta atrasada não apagar a seguinte. Nulo: nada a contar. */
+    /** Leva o que deu errado nos pedidos de antes. Nulo: nada a contar. */
     private JSONArray contar() throws IOException, JSONException {
-        synchronized (contando) {
-            boolean valem = quer.optBoolean("notices") && casa.permite().optBoolean("notices");
-            Map<String, JSONObject> now = valem ? casa.avisos() : new HashMap<>();
-            Map<String, String> mandados = new HashMap<>();
-            JSONArray items = new JSONArray();
-            JSONArray gone = new JSONArray();
-            for (Map.Entry<String, JSONObject> notice : now.entrySet()) {
-                String text = notice.getValue().toString();
-                mandados.put(notice.getKey(), text);
-                if (!text.equals(enviados.get(notice.getKey()))) items.put(notice.getValue());
-            }
-            for (String key : enviados.keySet()) if (!now.containsKey(key)) gone.put(key);
-            JSONArray results;
+        JSONArray results;
+        synchronized (this) {
+            if (conversa.isEmpty() || resultados.length() == 0) return null;
+            results = resultados;
+            resultados = new JSONArray();
+        }
+        try {
+            return perguntar(results, 0);
+        } catch (IOException error) {
             synchronized (this) {
-                results = resultados;
-                resultados = new JSONArray();
+                for (int i = 0; i < results.length() && resultados.length() < 20; i++) resultados.put(results.get(i));
             }
-            boolean mudou = valem ? !contou || items.length() + gone.length() > 0 : contou;
-            if (conversa.isEmpty() || !(mudou || results.length() > 0)) return null;
-            // Na primeira vez vão todos, e o computador não anuncia nenhum como se fosse novo.
-            JSONObject news = mudou ? new JSONObject().put("all", !contou || !valem).put("items", items).put("gone", gone) : null;
-            String before = conversa;
-            JSONArray events;
-            try {
-                events = perguntar(news, results, 0);
-            } catch (IOException error) {
-                synchronized (this) {
-                    for (int i = 0; i < results.length() && resultados.length() < 20; i++) resultados.put(results.get(i));
-                }
-                throw error;
-            }
-            if (before.equals(conversa)) {
-                enviados = mandados;
-                contou = valem;
-            }
-            return events;
+            throw error;
         }
     }
 
-    private JSONArray perguntar(JSONObject news, JSONArray results, int segundos) throws IOException, JSONException {
+    private JSONArray perguntar(JSONArray results, int segundos) throws IOException, JSONException {
         JSONObject question = new JSONObject().put("allows", casa.permite()).put("results", results).put("wait", segundos);
-        if (news != null) question.put("notices", news);
         synchronized (this) {
             question.put("line", conversa).put("done", feito).put("wants", quer);
         }
@@ -158,8 +128,6 @@ final class Linha {
                 // O Taskfy de lá abriu de novo e não lembra de nada.
                 conversa = line;
                 feito = 0;
-                contou = false;
-                enviados = new HashMap<>();
             }
         }
         return answer.getJSONArray("events");

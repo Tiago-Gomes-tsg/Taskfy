@@ -1,14 +1,14 @@
 import * as conexao from '../conexao.js'
 import * as ligacao from '../ligacao.js'
 import { ponte } from '../ponte.js'
-import { button, card, confirm, count, empty, h, input, row, sheet, toast, warn } from '../tela.js'
+import { button, empty, h, row, sheet, warn } from '../tela.js'
 
 export const [title, tab, parent] = ['Celular e computador', 'mais', 'mais']
 
 const again = () => window.dispatchEvent(new HashChangeEvent('hashchange'))
 
-function toggle(label, checked, change) {
-  const box = h('input', { type: 'checkbox', role: 'switch', class: 'form-check-input', checked, 'aria-label': label })
+function toggle(label, checked, change, disabled) {
+  const box = h('input', { type: 'checkbox', role: 'switch', class: 'form-check-input', checked, disabled, 'aria-label': label })
   box.addEventListener('change', async () => {
     box.disabled = true
     try {
@@ -21,8 +21,11 @@ function toggle(label, checked, change) {
   return h('span', { class: 'form-switch' }, box)
 }
 
-const part = (name, text, detail, more = {}) =>
-  row({ name: more.icon, title: text, detail, end: toggle(text, ligacao.choices()[name], more.change ?? ((on) => ligacao.choose({ [name]: on }))) })
+/** Uma parte. Copiar e achar dependem de continuar ligado. */
+function part(name, icon, text, detail) {
+  const { [name]: chosen, keep } = ligacao.choices()
+  return row({ name: icon, title: text, detail, end: toggle(text, chosen && keep, (on) => ligacao.choose({ [name]: on }), name !== 'keep' && !keep) })
+}
 
 export async function render(place) {
   const computers = conexao.peers().filter((peer) => peer.port)
@@ -32,31 +35,29 @@ export async function render(place) {
     return undefined
   }
   const state = await ponte.linkState()
-  const { notices, clip, ring, apps } = ligacao.choices()
-  const reading = notices && state.access
+  const { keep, clip } = ligacao.choices()
   place.append(...[
-    h('p', { class: 'text-secondary' }, 'Tudo passa direto entre os seus aparelhos, com a mesma proteção da conexão. Ligue também no computador, na página Celular.'),
+    h('p', { class: 'text-secondary' }, 'Tudo passa direto entre os seus aparelhos, com a mesma proteção da conexão.'),
     ligacao.on() && status(computers, state),
     h('div', { class: 'lista' },
-      part('notices', 'Avisos no computador', notices && !state.access ? 'Falta permitir no Android' : reading && !apps.length ? 'Nenhum aplicativo escolhido' : reading ? count(apps.length, 'aplicativo escolhido', 'aplicativos escolhidos') : 'Você escolhe de quais aplicativos',
-        { icon: 'notification', change: (wanted) => (wanted && !state.reads ? otherVersion() : ligacao.choose({ notices: wanted })) }),
-      notices && !state.access && state.reads && row({ name: 'shield', title: 'Permitir no Android', detail: 'Em dois passos', onclick: allow }),
-      reading && row({ name: 'list', title: 'Escolher os aplicativos', detail: apps.length ? undefined : 'Nenhum ainda, então nada é mandado', onclick: pick })),
+      part('keep', 'devices', 'Continuar ligado com o aplicativo fechado', 'Um aviso fixo mostra que a ligação está de pé'),
+      keep && !state.free && row({ name: 'timer', title: 'Tirar o limite de bateria', detail: 'Para ela não cair com a tela apagada', onclick: battery }),
+      row({ name: 'shield', title: 'O que ainda pode cortar a ligação', onclick: limits })),
     h('div', { class: 'lista' },
-      part('clip', 'Copiar e colar', 'Copiou em um, cola no outro', { icon: 'copy' }),
-      clip && row({ name: 'more', title: 'Como mandar daqui para o PC', onclick: how })),
-    h('div', { class: 'lista' }, part('ring', 'Achar meu celular', 'O PC faz ele tocar alto, mesmo no silencioso', { icon: 'search' })),
-    ligacao.on() && !state.shows && h('p', { class: 'dica' }, 'As notificações do Taskfy estão desligadas no Android. Sem elas você não vê os botões Copiar para o PC e Parar.'),
-    ligacao.on() && !state.free && h('div', { class: 'lista' },
-      row({ name: 'timer', title: 'Se a ligação cair com a tela apagada', detail: 'Tire o limite de bateria do Taskfy', onclick: battery })),
+      part('clip', 'copy', 'Copiar e colar', 'Copiou em um, cola no outro. Ligue também no PC, na página Celular'),
+      keep && clip && row({ name: 'more', title: 'Como mandar daqui para o PC', onclick: how })),
+    h('div', { class: 'lista' }, part('ring', 'search', 'Achar meu celular', 'O PC faz ele tocar alto, mesmo no silencioso')),
+    keep && !state.shows && h('p', { class: 'dica' }, 'As notificações do Taskfy estão desligadas no Android. A ligação funciona, mas sem elas você não vê os botões Copiar para o PC e Parar.'),
   ].filter(Boolean))
   // Quem foi às configurações do Android volta e já vê o resultado.
   const back = () => document.hidden || again()
   document.addEventListener('visibilitychange', back)
+  window.addEventListener('focus', back)
   const looking = ligacao.on() && !state.computers.some((item) => item.on) ? setTimeout(again, 4000) : 0
   return () => {
     clearTimeout(looking)
     document.removeEventListener('visibilitychange', back)
+    window.removeEventListener('focus', back)
   }
 }
 
@@ -67,23 +68,21 @@ function status(computers, { computers: known }) {
   }))
 }
 
-function otherVersion() {
-  sheet('Esta versão não lê os avisos',
-    h('p', {}, 'O Google pode bloquear a instalação de aplicativos de fora da loja que pedem para ler os avisos. Por isso esta versão do Taskfy não pede.'),
-    h('p', {}, 'Existe outra com essa parte, chamada Taskfy com avisos. Ela instala por cima desta e mantém os seus dados. Copiar e colar e Achar meu celular funcionam nas duas.'))
-}
-
-function allow() {
-  const step = (number, title, text, action, page) => card(h('h2', {}, `${number}. ${title}`), h('p', {}, text),
-    button(action, () => ponte.settings(page), { icon: 'right', class: 'btn btn-secondary w-100' }))
-  sheet('Permitir no Android',
-    step(1, 'Dar o acesso', 'Toque em Taskfy e ligue. O Android avisa que o aplicativo vai ler todos os avisos. O Taskfy só manda ao computador os dos aplicativos que você escolher.', 'Abrir o acesso aos avisos', 'notifications'),
-    step(2, 'Se aparecer "configuração restrita"', 'O Android faz isso com o que não veio da loja. Nos detalhes do Taskfy, toque nos três pontos no alto e em Permitir configurações restritas. Depois volte ao passo 1.', 'Abrir os detalhes do Taskfy', 'taskfy'))
-}
-
 function battery() {
-  sheet('Tirar o limite de bateria', h('p', {}, 'Alguns fabricantes fecham os aplicativos com a tela apagada. Procure o Taskfy na lista e escolha não otimizar, ou Sem restrições. Ele passa a gastar um pouco mais de bateria.'),
-    button('Abrir a lista', () => ponte.settings('battery'), { kind: 'primary', class: 'btn btn-primary w-100' }))
+  sheet('Tirar o limite de bateria', h('p', {}, 'Com a tela apagada, o Android e alguns fabricantes fecham os aplicativos para poupar bateria. Sem o limite, a ligação com o computador dura mais e volta sozinha. O gasto aumenta um pouco.'),
+    button('Tirar o limite', () => ponte.settings('battery'), { kind: 'primary', class: 'btn btn-primary w-100' }))
+}
+
+function limits() {
+  sheet('O que ainda pode cortar a ligação',
+    h('ul', {}, [
+      'Forçar a parada do Taskfy nas configurações, ou tocar em Parar na lista de aplicativos ativos do Android. Ela só volta quando você abrir o Taskfy.',
+      'Reiniciar o celular. Ela volta sozinha depois que você desbloquear a tela.',
+      'O limite de bateria. Xiaomi, Samsung, Motorola e outros têm ainda um controle próprio, nos detalhes do aplicativo: procure Bateria, Sem restrições ou Início automático.',
+      'Ficar sem rede, ou o computador suspender ou desligar. Ela volta quando os dois se encontrarem.',
+    ].map((text) => h('li', { class: 'mb-2' }, text))),
+    h('p', { class: 'dica' }, 'Tirar o Taskfy da lista de abertos não corta a ligação na maioria dos celulares. Com ele fechado, os seus dados sincronizam quando você abrir de novo.'),
+    button('Abrir os detalhes do Taskfy', () => ponte.settings('taskfy'), { icon: 'right', class: 'btn btn-secondary w-100' }))
 }
 
 function how() {
@@ -96,39 +95,4 @@ function how() {
       'Você também pode editar o painel rápido do Android e colocar o botão Copiar para o PC nele.',
     ].map((text) => h('li', { class: 'mb-2' }, text))),
     h('p', { class: 'dica' }, 'O que parece ser senha, código ou número de cartão só vai depois de você confirmar. Uma foto que vem do PC fica pronta para colar, e o aviso dela guarda na galeria.'))
-}
-
-async function pick() {
-  const all = ligacao.sortApps(await ponte.linkApps())
-  let chosen = new Set(ligacao.choices().apps)
-  const list = h('div', { class: 'lista' })
-  const search = input({ type: 'search', placeholder: 'Procurar aplicativo', 'aria-label': 'Procurar aplicativo' })
-  const draw = () => {
-    const text = search.value.trim().toLowerCase()
-    list.replaceChildren(...all.filter((app) => app.name.toLowerCase().includes(text)).map((app) => {
-      const box = h('input', { type: 'checkbox', role: 'switch', class: 'form-check-input', checked: chosen.has(app.id), 'aria-label': app.name })
-      box.addEventListener('change', async () => {
-        const reserved = box.checked && ligacao.isPrivate(app)
-        if (reserved && !(await confirm(`Mostrar ${app.name} no computador?`, 'Ele parece cuidar de dinheiro, senhas ou códigos. Quem estiver perto do computador pode ver os avisos.', 'Mostrar'))) {
-          box.checked = false
-          return
-        }
-        chosen = new Set(chosen)
-        if (box.checked) chosen.add(app.id)
-        else chosen.delete(app.id)
-      })
-      return row({ title: app.name, detail: ligacao.isPrivate(app) && 'Dinheiro, senhas ou códigos', end: h('span', { class: 'form-switch' }, box) })
-    }))
-  }
-  search.addEventListener('input', draw)
-  draw()
-  const save = async () => {
-    await ligacao.choose({ apps: [...chosen] })
-    panel.close()
-    toast('Escolha guardada.')
-    again()
-  }
-  const panel = sheet('Avisos de quais aplicativos?',
-    h('p', { class: 'dica' }, 'Um aviso com código de verificação ou senha chega ao computador sem o texto, mesmo de um aplicativo escolhido.'),
-    search, list, h('div', { class: 'acoes' }, button('Guardar', save, { kind: 'primary' })))
 }

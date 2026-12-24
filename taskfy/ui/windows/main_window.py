@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from taskfy.core.time_utils import local_today
+from taskfy.integrations.system import startup
 from taskfy.ui import motion
 from taskfy.ui.agent_hands import AgentHands
 from taskfy.ui.agent_state import AgentState, follow
@@ -46,6 +47,7 @@ from taskfy.ui.phone_door import PhoneDoor
 from taskfy.ui.recording_sign import RecordingWatch
 from taskfy.ui.routine_remote import RoutineDoor
 from taskfy.ui.routine_runner import RoutineRunner
+from taskfy.ui.screen_remote import ScreenDoor
 from taskfy.ui.task_actions import TaskActions
 from taskfy.ui.themes import theme
 from taskfy.ui.threat.mode import ThreatMode
@@ -66,6 +68,10 @@ class MainWindow(QMainWindow):
         self.services = services
         self.pages: PageMap | None = None
         self.force_quit = False
+        self._left = False
+        self._with_windows = False  # What this copy already asked of Windows.
+        QGuiApplication.instance().commitDataRequest.connect(self._windows_ends)
+        QApplication.instance().aboutToQuit.connect(self._leave)
         self.threat: ThreatMode | None = None
         self.tray: SystemTray | None = None
         self._noticed = ""
@@ -88,6 +94,10 @@ class MainWindow(QMainWindow):
         self._sidebar_timer.setSingleShot(True)
         self._sidebar_timer.setInterval(0)
         self.phone_door = PhoneDoor(services, self)
+        self.screen_door = ScreenDoor(services, self)
+        self.screen_door.began.connect(self._screen_watched)
+        self.screen_door.phone_showed.connect(self._phone_screen)
+        self._shown_phones: set[str] = set()
         self._build()
         self._sidebar_timer.timeout.connect(self.sidebar.refresh_profile)
         self._build_system_tray()
@@ -96,7 +106,6 @@ class MainWindow(QMainWindow):
         self.leisure_door = LeisureDoor(services, self)
         self.routine_door = RoutineDoor(services, self)
         self.routine_door.changed.connect(self.routine_runner.changed)
-        self.phone_door.arrived.connect(self._phone_notices)
         self.phone_door.said.connect(self._phone_said)
         self.live_door = LiveDoor(services, self)
         self.live_door.changed.connect(self.recording_watch.look)
@@ -163,6 +172,7 @@ class MainWindow(QMainWindow):
                 "anime": (self.audio_controller,),
                 "files": (self.audio_controller,),
                 "phone": (self.phone_door,),
+                "remote": (self.screen_door,),
             },
             self._page_built,
         )
@@ -183,8 +193,11 @@ class MainWindow(QMainWindow):
         elif key == "workshop":
             page.wide_changed.connect(lambda wide: self.sidebar.setVisible(not wide))
             page.program_opened.connect(self._toast.over_program)
+        elif key == "remote":
+            page.wide_changed.connect(lambda wide: self.sidebar.setVisible(not wide))
         elif key == "settings":
             page.tease_requested.connect(lambda: self.threat.call(asked=True))
+            page.quit_requested.connect(self.quit_from_tray)
         elif key == "backup":
             page.restore_requested.connect(self.restore_backup)
         elif key == "agent":
@@ -277,7 +290,8 @@ class MainWindow(QMainWindow):
         else:
             if subject == "devices":
                 self.phone_door.review_devices()
-            if self.stack.currentWidget() in (self.pages.open("devices"), self.pages.open("files")):
+                self.screen_door.review_devices()
+            if self.stack.currentWidget() in (self.pages.open("devices"), self.pages.open("files"), self.pages.open("remote")):
                 self.stack.currentWidget().refresh()
 
     def answer_knock(self) -> None:
@@ -323,20 +337,25 @@ class MainWindow(QMainWindow):
     def toast(self, message: str, action: str = "", callback=None) -> None:
         self._toast.show_message(message, action, callback)
 
-    def _phone_notices(self, notices: list) -> None:
-        if len(notices) > 1:
-            names = ", ".join(dict.fromkeys(notice.name for notice in notices))
-            self.notify(f"{len(notices)} avisos do celular", names, "phone")
-        else:
-            [notice] = notices
-            title = f"{notice.name}: {notice.title}" if notice.title else notice.name
-            self.notify(title, notice.text or "Conteúdo escondido. Veja no celular.", "phone")
-
     def _phone_said(self, text: str, address: str) -> None:
         if address and self.isActiveWindow():
             self.toast(text, "Abrir link", lambda: QDesktopServices.openUrl(QUrl(address)))
         else:
             self.notify("Celular", text, "phone")
+
+    def _screen_watched(self, name: str, controls: bool) -> None:
+        self.threat.stop()  # Its game covers the screen that the person wants to use.
+        what = "está usando o mouse e o teclado deste computador" if controls else "está vendo a tela deste computador"
+        self.notify("Tela em uso", f"{name} {what}. Para encerrar, use o aviso embaixo na tela.", "remote")
+
+    def _phone_screen(self, device_id: str, name: str, image) -> None:
+        if image.isNull():
+            self._shown_phones.discard(device_id)
+        elif device_id not in self._shown_phones:
+            self._shown_phones.add(device_id)
+            if self.stack.currentWidget() is not self.pages.open("remote"):
+                self.pages["remote"].hold_phone(device_id, name, image)
+                self.notify(f"{name} está mostrando a tela", "Abra a página Tela remota para ver.", "remote")
 
     def _open_noticed(self) -> None:
         """The person clicked on the warning of the tray."""
@@ -373,6 +392,9 @@ class MainWindow(QMainWindow):
             self.notify("O OBS está gravando", "O aviso no alto da tela fica até a gravação parar.")
 
     def _close_live(self) -> None:
+        if remote := self.pages.open("remote"):
+            remote.leave()
+        self.screen_door.close()
         self.recording_watch.close()
         self.services.obs_service.close()
         self.services.discord_service.close()
@@ -412,7 +434,7 @@ class MainWindow(QMainWindow):
     def quick_command(self) -> None:
         if self._modal_open():
             return
-        commands = [("create_task", "Criar tarefa", "plus"), ("create_backup", "Criar backup", "backup")]
+        commands = [("create_task", "Criar tarefa", "plus"), ("create_backup", "Criar backup", "backup"), ("quit", "Sair do Taskfy", "close")]
         commands.append(("review_cards", "Revisar cartões", "cards"))
         for item in self.services.routine_service.routines():
             commands.append((f"routine:{item.id}", f"Usar {item.name}", item.icon))
@@ -448,6 +470,8 @@ class MainWindow(QMainWindow):
             self.review_cards()
         elif kind == "tease":
             self.threat.call(asked=True)
+        elif kind == "quit":
+            self.quit_from_tray()
         elif kind == "create_backup":
             self.show_page("backup")
             self.pages["backup"].create_backup()
@@ -498,13 +522,17 @@ class MainWindow(QMainWindow):
         self._sync_runtime_preferences()
 
     def _keeps_running(self) -> bool:
-        enabled = self.services.settings_service.get_bool("runtime.keep_running_on_close", False)
+        enabled = self.services.settings_service.get_bool("runtime.keep_running_on_close", True)
         return enabled and bool(self.tray and self.tray.available())
 
     def _sync_runtime_preferences(self) -> None:
         keep_running = self._keeps_running()
         QApplication.instance().setQuitOnLastWindowClosed(not keep_running)
         self.tray.setVisible(keep_running)
+        with_windows = self.services.settings_service.get_bool("runtime.start_with_windows", False)
+        if with_windows != self._with_windows:
+            self._with_windows = with_windows
+            startup.set_on(with_windows)
 
     def _every_minute(self) -> None:
         self.scan_local_notifications()
@@ -533,13 +561,17 @@ class MainWindow(QMainWindow):
             self.notify("Tarefas", " e ".join(parts) + ".")
 
     def should_start_minimized(self) -> bool:
-        return self._keeps_running() and self.services.settings_service.get_bool(
-            "runtime.start_minimized", False
-        )
+        return self._keeps_running() and self.services.settings_service.get_bool("runtime.start_minimized", False)
 
-    def start_minimized_to_tray(self) -> None:
-        self.hide()
-        self.tray.show_background_message()
+    def start_with_windows(self, tries: int = 30) -> None:
+        """Windows opened Taskfy while it was still starting, so the tray itself may take a while to exist."""
+        self._sync_runtime_preferences()
+        if self._keeps_running() or self.isVisible():
+            return
+        if tries and self.services.settings_service.get_bool("runtime.keep_running_on_close", True):
+            QTimer.singleShot(2000, self, lambda: self.start_with_windows(tries - 1))
+        else:
+            self.show()
 
     def open_from_tray(self) -> None:
         if self.isMinimized():
@@ -564,10 +596,26 @@ class MainWindow(QMainWindow):
     def quit_from_tray(self) -> None:
         self.force_quit = True
         self.tray.hide()
+        self._leave()
+        QApplication.instance().quit()
+
+    def _windows_ends(self, _session) -> None:
+        """Windows is turning off. Staying in the tray would hold it, and if the person cancels, all goes on as before."""
+        self.force_quit = True
+        QTimer.singleShot(60_000, self, lambda: setattr(self, "force_quit", False))
+
+    def _leave(self) -> None:
+        """What has to stop before the program ends. A window hidden in the tray does not receive closeEvent."""
+        if self._left:
+            return
+        self._left = True
         self.services.focus_service.suspend()
         self.services.link.stop()
         self._close_live()
-        QApplication.instance().quit()
+        self.services.security_service.practice.stop()
+        self._close_agents()
+        if workshop := self.pages.open("workshop"):
+            workshop.leave_programs()
 
     def show_loading(self, message: str = "Carregando...") -> LoadingOverlay:
         overlay = LoadingOverlay(self.centralWidget(), message)
@@ -577,15 +625,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         if self._keeps_running() and not self.force_quit:
             event.ignore()
+            self.threat.stop()
             self.hide()
-            if self.services.settings_service.get_bool("runtime.background_notifications", True):
-                self.tray.show_background_message()
+            if not self.services.settings_service.get_bool("runtime.tray_told", False):
+                self.services.settings_service.set_bool("runtime.tray_told", True)
+                self.tray.explain()
             return
-        self.services.focus_service.suspend()
-        self.services.link.stop()
-        self._close_live()
-        self.services.security_service.practice.stop()
-        self._close_agents()
-        if workshop := self.pages.open("workshop"):
-            workshop.leave_programs()
+        self._leave()
         event.accept()

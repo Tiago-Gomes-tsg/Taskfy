@@ -11,6 +11,7 @@ from taskfy.core.database.schema import (
     DEFAULT_CATEGORIES,
     DEFAULT_PRIORITIES,
     DEFAULT_TEMPLATES,
+    NEW_COLUMNS,
     SCHEMA_SQL,
 )
 from taskfy.core.text import fold
@@ -85,7 +86,15 @@ def connection_scope(db_path: Path) -> Iterator[sqlite3.Connection]:
 def initialize_database(db_path: Path, *, seed_sample_data: bool = True) -> None:
     with connection_scope(db_path) as connection:
         connection.executescript(SCHEMA_SQL)
+        _add_new_columns(connection)
         _seed_defaults(connection, seed_sample_data=seed_sample_data)
+
+
+def _add_new_columns(connection: sqlite3.Connection) -> None:
+    """Columns that a file from an older version, or an older backup, does not have yet."""
+    for table, column, kind in NEW_COLUMNS:
+        if column not in {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}:
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
 def _seed_defaults(connection: sqlite3.Connection, *, seed_sample_data: bool) -> None:
@@ -193,12 +202,12 @@ def _seed_sample_tasks(connection: sqlite3.Connection, now: str) -> None:
         },
         {
             "title": "Configure notificações e segundo plano",
-            "description": "Abra Configurações > Segundo plano para decidir se o Taskfy continua na bandeja quando fechado.",
+            "description": "Abra Configurações > Avisos e segundo plano para decidir se o Taskfy continua ligado quando a janela é fechada.",
             "category": "Casa",
             "priority": "Baixa",
             "icon_name": "notification",
             "estimated_minutes": 5,
-            "notes": "Por padrão o app fecha normalmente. Ative o segundo plano se quiser notificações com a janela fechada.",
+            "notes": "Por padrão ele continua no ícone ao lado do relógio, para o celular não perder a conexão. Lá também dá para sair de verdade.",
             "subtasks": [
                 "Abrir Configurações",
                 "Revisar Segundo plano",

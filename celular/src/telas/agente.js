@@ -4,6 +4,7 @@ import * as ia from '../ia.js'
 import { bigEye } from '../olho/olho.js'
 import * as persona from '../persona.js'
 import { button, card, chips, confirm, empty, field, h, iconButton, input, row, select, sheet, textarea, toast, warn } from '../tela.js'
+import { fold } from '../adicionar.js'
 import { formatMoment } from '../tempo.js'
 
 export const [title, tab, parent] = ['Agente', 'mais', 'mais']
@@ -20,7 +21,8 @@ const computers = () => conexao.peers().filter((peer) => peer.port)
 
 function computer() {
   const all = [PHONE, ...computers()]
-  return all.find((peer) => peer.id === dados.get('agent')) ?? all.find((peer) => conexao.isOnline(peer.id)) ?? PHONE
+  return all.find((peer) => peer.id === dados.get('agent')) ?? computers().find((peer) => conexao.isOnline(peer.id))
+    ?? (ia.ready() ? PHONE : computers()[0]) ?? PHONE
 }
 
 export async function load(id) {
@@ -64,8 +66,9 @@ export function render(place) {
     } catch (error) {
       if (!open) return
       drawn = ''
-      box.replaceChildren(empty('devices', `Agente de ${chosen.name}`, `${error.message} Suas conversas com ele voltam quando ele ligar.`,
-        h('div', { class: 'acoes' }, button('Tentar de novo', update), button('Usar o agente deste celular', () => choose(PHONE.id), { kind: 'primary' }))))
+      // Com um código de erro, o computador respondeu e está ligado.
+      box.replaceChildren(empty('devices', `Agente de ${chosen.name}`, error.status ? error.message : `${error.message} O Claude do seu plano trabalha nele, então ele precisa estar ligado e com o Taskfy aberto. Suas conversas estão guardadas lá.`,
+        h('div', { class: 'acoes' }, ia.ready() && button('Usar o agente deste celular', () => choose(PHONE.id)), button('Tentar de novo', update, { kind: 'primary' }))))
     }
     waiting = setTimeout(() => (document.hidden ? null : update()), next)
   }
@@ -86,11 +89,39 @@ function list(peer, answer) {
     return [empty('agent', 'Nenhuma IA conectada', `Em ${peer.name}, abra Agente, Conexões, e conecte uma IA.`)]
   }
   const start = (project) => () => { location.hash = `#/conversa/${peer.id}/nova${project ? `/${project}` : ''}` }
-  const groups = [...answer.projects.map((project) => [project, answer.threads.filter((thread) => thread.project_id === project.id)]),
-    [null, answer.threads.filter((thread) => !thread.project_id)]]
+  const search = input({ type: 'search', placeholder: 'Buscar conversa', 'aria-label': 'Buscar conversa', value: searched })
+  const threads = h('div', {})
+  const fill = () => {
+    searched = search.value
+    threads.replaceChildren(...conversations(peer, answer, start))
+  }
+  search.addEventListener('input', fill)
+  fill()
+  const tool = (name, title, detail, onclick) => row({ name, title, detail, onclick })
   return [
     button('Nova conversa', start(), { kind: 'primary', icon: 'plus', class: 'btn btn-primary w-100' }),
-    ...groups.filter(([project, threads]) => project || threads.length || peer === PHONE).map(([project, threads]) => h('section', {},
+    answer.threads.length > 5 && h('div', { class: 'mt-3' }, search),
+    threads,
+    h('h2', { class: 'secao' }, 'Este mês'),
+    spending(answer, peer === PHONE),
+    peer !== PHONE && h('div', { class: 'lista' },
+      answer.agents && tool('profile', 'Seus agentes', answer.agents.map((agent) => agent.title).join(', ') || 'Crie um para cada tipo de trabalho', () => { location.hash = `#/agentes/${peer.id}` }),
+      answer.agents && tool('download', 'Trazer conversa', `Do Claude Code em ${peer.name}`, () => bring(peer)),
+      tool('list', 'Plugins e skills', `Do Claude Code em ${peer.name}`, () => { location.hash = `#/plugins/${peer.id}` })),
+  ].filter(Boolean)
+}
+
+// Fica fora da tela porque a lista é refeita quando chega uma resposta do computador.
+let searched = ''
+
+function conversations(peer, answer, start) {
+  const words = fold(searched).split(/\s+/).filter(Boolean)
+  const matches = (thread, project) => words.every((word) => fold(`${thread.title} ${project?.name ?? ''}`).includes(word))
+  const groups = [...answer.projects.map((project) => [project, answer.threads.filter((thread) => thread.project_id === project.id && matches(thread, project))]),
+    [null, answer.threads.filter((thread) => !thread.project_id && matches(thread))]]
+    .filter(([project, threads]) => threads.length || (!words.length && (project || peer === PHONE)))
+  if (!groups.length && words.length) return [h('p', { class: 'vazio' }, 'Nenhuma conversa encontrada.')]
+  return groups.map(([project, threads]) => h('section', {},
       h('div', { class: 'grupo' }, h('h2', { class: 'secao' }, project?.name ?? (peer === PHONE ? 'Conversas neste celular' : 'Sem projeto')),
         project && iconButton(`Nova conversa em ${project.name}`, 'plus', start(project.id)),
         project && iconButton(`Opções de ${project.name}`, 'more', () => projectMenu(peer.id, project))),
@@ -98,11 +129,25 @@ function list(peer, answer) {
         name: 'agent', title: thread.title, detail: formatMoment(thread.updated_at),
         end: thread.state && h('span', { class: `selo ${thread.state}` }, STATES[thread.state]),
         onclick: () => { location.hash = `#/conversa/${peer.id}/${thread.id}` },
-      }))) : h('p', { class: 'text-secondary' }, 'Nenhuma conversa ainda.'))),
-    h('h2', { class: 'secao' }, 'Este mês'),
-    spending(answer, peer === PHONE),
-    peer !== PHONE && h('div', { class: 'lista' }, row({ name: 'list', title: 'Plugins e skills', detail: `Do Claude Code em ${peer.name}`, onclick: () => { location.hash = `#/plugins/${peer.id}` } })),
-  ].filter(Boolean)
+      }))) : h('p', { class: 'text-secondary' }, 'Nenhuma conversa ainda.')))
+}
+
+async function bring(peer) {
+  toast('Procurando conversas no computador…')
+  const { sessions } = await conexao.ask(peer.id, 'GET', '/agente/sessoes')
+  if (!sessions.length) return toast('Não há conversas do Claude Code fora do Taskfy.')
+  const take = (session) => async () => {
+    panel.close()
+    toast('Trazendo a conversa…')
+    const { thread } = await conexao.ask(peer.id, 'POST', '/agente/sessoes', { id: session.id })
+    await load(peer.id)
+    location.hash = `#/conversa/${peer.id}/${thread}`
+  }
+  const panel = sheet('Trazer uma conversa',
+    h('p', {}, 'Feitas no terminal ou no aplicativo do Claude do computador. O Taskfy continua em uma cópia, e a original fica como está.'),
+    h('div', { class: 'lista' }, sessions.map((session) => row({
+      title: session.title, detail: `${formatMoment(session.updated_at)} · ${session.folder.split(/[\\/]/).pop()}`, onclick: take(session),
+    }))))
 }
 
 function spending({ tokens, limit }, dollars) {
@@ -113,11 +158,15 @@ function spending({ tokens, limit }, dollars) {
 }
 
 function welcome() {
-  return card(bigEye(), h('h2', {}, `Sou a ${persona.name()}, e não preciso do computador`),
-    h('p', {}, 'Eu converso, pesquiso na internet e mexo nas suas tarefas, cadernos, cartões, treinos e arquivos direto deste celular.'),
+  return h('div', {}, card(bigEye(), h('h2', {}, 'Use o Claude do seu plano'),
+    h('p', {}, 'O Claude do plano mensal trabalha no seu computador, e você conversa com ele por aqui, sem chave e sem pagar por mensagem.'),
+    computers().length ? h('p', {}, 'Escolha o computador no alto desta tela.')
+      : button('Conectar o computador', () => { location.hash = '#/aparelhos' }, { kind: 'primary', icon: 'devices', class: 'btn btn-primary w-100' })),
+  card(h('h2', {}, 'Ou use sem o computador'),
+    h('p', {}, 'Eu também converso, pesquiso na internet e mexo nas suas tarefas, cadernos, cartões, treinos e arquivos direto deste celular.'),
     h('p', {}, 'Para isso, preciso de uma chave da Anthropic, a empresa que faz o Claude. O uso da chave é pago à parte, por mensagem, e você define o limite do mês.'),
     h('p', { class: 'text-secondary' }, 'O que você escrever, e o que eu precisar ler para responder, vai para a Anthropic.'),
-    button('Cadastrar a chave', setup, { kind: 'primary', class: 'btn btn-primary w-100' }))
+    button('Cadastrar a chave', setup, { class: 'btn btn-secondary w-100' })))
 }
 
 export function setup() {
@@ -169,11 +218,13 @@ function editProject(id, project) {
   const name = input({ value: project?.name ?? '', maxlength: 80, required: true })
   const folder = input({ value: project?.folder ?? '', maxlength: 400, autocapitalize: 'off', placeholder: 'D:\\Projetos\\site' })
   const instructions = textarea({ value: project?.instructions ?? '', rows: 4 })
+  const agents = overview(id)?.agents ?? []
+  const agent = select([['', persona.name()], ...agents.map((item) => [item.id, item.title])], project?.agent)
   const problem = h('p', { class: 'atrasada', role: 'alert' })
   const save = async () => {
     if (!name.reportValidity()) return
     try {
-      await conexao.ask(id, 'POST', '/agente/projeto', { id: project?.id, name: name.value, folder: folder.value, instructions: instructions.value })
+      await conexao.ask(id, 'POST', '/agente/projeto', { id: project?.id, name: name.value, folder: folder.value, instructions: instructions.value, agent: agent.value })
     } catch (error) {
       problem.textContent = error.message
       return
@@ -184,6 +235,7 @@ function editProject(id, project) {
   const panel = sheet(project ? 'Editar projeto' : 'Novo projeto', field('Nome', name),
     field('Pasta', folder, 'O caminho de uma pasta que já existe no computador. Pode ficar vazio.'),
     field('Instruções', instructions, 'O que o agente deve saber em todas as conversas deste projeto.'),
+    agents.length > 0 && field('Agente', agent),
     problem, button('Salvar', save, { kind: 'primary', class: 'btn btn-primary w-100' }))
 }
 

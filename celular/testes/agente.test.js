@@ -54,6 +54,30 @@ test('uma conversa começa no celular, pergunta antes de apagar e termina', asyn
   assert.deepEqual((await conexao.ask(device, 'GET', '/agente')).threads, [])
 })
 
+test('agentes, anexos, cópias e projetos pelo celular', async () => {
+  const { id } = await conexao.ask(device, 'POST', '/agente/perfis', { title: 'Professor', instructions: 'Explique com perguntas.' })
+  const about = await conexao.ask(device, 'GET', '/agente')
+  assert.deepEqual(about.agents, [{ id, title: 'Professor' }])
+  const { path } = await conexao.ask(device, 'POST', '/agente/anexo', { name: 'nota.txt', data: btoa('oi') })
+  assert.match(path, /anexos.+nota\.txt$/)
+  const { thread } = await send({ engine: 'claude', mode: 'ask', agent: id, text: 'Oi' })
+  const first = await until(async () => { const answer = await read(thread, 0); return answer.asked.length && answer })
+  assert.equal(first.thread.agent, id)
+  await assert.rejects(conexao.ask(device, 'POST', `/agente/conversa/${thread}`, { agent: '' }), /Espere/)
+  await conexao.ask(device, 'POST', '/agente/resposta', { thread, request: first.asked[0].id, option: 'deny' })
+  await until(async () => !(await read(thread, 0)).busy)
+  const copy = (await conexao.ask(device, 'POST', '/agente/copia', { thread })).thread
+  await conexao.ask(device, 'POST', `/agente/conversa/${copy}`, { agent: '', project_id: about.projects[0].id })
+  const moved = (await conexao.ask(device, 'GET', '/agente')).threads.find((item) => item.id === copy)
+  assert.deepEqual([moved.agent, moved.project_id], ['', about.projects[0].id])
+  const { sessions: [session] } = await conexao.ask(device, 'GET', '/agente/sessoes')
+  const brought = (await conexao.ask(device, 'POST', '/agente/sessoes', { id: session.id })).thread
+  assert.equal((await read(brought, 0)).messages.at(-1).text, 'Corrigi.')
+  for (const one of [thread, copy, brought]) await conexao.ask(device, 'DELETE', `/agente/conversa/${one}`)
+  await conexao.ask(device, 'DELETE', `/agente/perfis/${id}`)
+  assert.deepEqual((await conexao.ask(device, 'GET', '/agente/perfis')).agents, [])
+})
+
 test('um plugin é encontrado, instalado e removido', async () => {
   const list = async () => (await conexao.ask(device, 'GET', '/agente/plugins')).installed.map((item) => item.name)
   const { found: [plugin] } = await conexao.ask(device, 'GET', '/agente/plugins?busca=fotos')

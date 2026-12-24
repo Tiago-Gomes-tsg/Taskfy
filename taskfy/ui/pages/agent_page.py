@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from pathlib import Path
+
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, QTimer, Signal
+from PySide6.QtGui import QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -17,11 +19,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from taskfy.core.errors import TaskfyError
+from taskfy.core.errors import TaskfyError, ValidationError
 from taskfy.core.models.entities import AgentMessage, AgentProject, AgentThread
-from taskfy.core.services.agent_service import MODES
+from taskfy.core.services.agent_service import ATTACHMENT_LIMIT, MODES
+from taskfy.core.text import fold
+from taskfy.core.time_utils import format_moment
 from taskfy.integrations.agents.engines import ENGINES
 from taskfy.integrations.agents.events import Command, PermissionAsked
+from taskfy.integrations.agents.sessions import Session
 from taskfy.ui.agent_remote import AgentDoor, RemoteComputer
 from taskfy.ui.agent_runner import AgentRunner
 from taskfy.ui.agent_state import ERROR, IDLE, LISTENING, SPEAKING, THINKING, WAITING, AgentState
@@ -44,6 +49,7 @@ from taskfy.ui.components.widgets import (
     page_layout,
     refills,
     row,
+    run_busy,
     scroll_column,
     tab_bar,
     toast,
@@ -51,9 +57,11 @@ from taskfy.ui.components.widgets import (
 from taskfy.ui.motion import Dots
 from taskfy.ui.pages.agent_panels import ConnectionsPanel, SpendingPanel
 from taskfy.ui.pages.agent_plugins import PluginsPanel
+from taskfy.ui.pages.agent_profiles import ProfilesPanel
 from taskfy.ui.pages.deck_panel import show_menu
 from taskfy.ui.themes import theme
-from taskfy.ui.utils.file_picker import pick_folder
+from taskfy.ui.utils.file_picker import pick_any_files, pick_folder
+from taskfy.ui.utils.worker import run_in_background
 
 SHOWN = 30  # Messages drawn at first. Long conversations show the rest on request.
 
@@ -62,6 +70,7 @@ class Composer(QPlainTextEdit):
     """Enter sends, Shift+Enter breaks the line."""
 
     submitted = Signal()
+    given = Signal(object)  # Files dropped or pasted: (name, path) or (name, bytes).
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         enter = event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
@@ -69,6 +78,68 @@ class Composer(QPlainTextEdit):
             self.submitted.emit()
             return
         super().keyPressEvent(event)
+
+
+    def canInsertFromMimeData(self, source) -> bool:  # noqa: N802
+        return source.hasImage() or source.hasUrls() or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source) -> None:  # noqa: N802
+        files = [Path(url.toLocalFile()) for url in source.urls() if url.isLocalFile()]
+        if files:
+            self.given.emit([(path.name, path) for path in files])
+        elif source.hasImage() and not source.hasText():
+            data = QByteArray()
+            buffer = QBuffer(data)
+            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+            QImage(source.imageData()).save(buffer, "PNG")
+            self.given.emit([("imagem.png", bytes(data))])
+        else:
+            super().insertFromMimeData(source)
+
+
+class SessionDialog(QWidget):
+    """Conversations with Claude Code that began outside Taskfy, to go on with one here."""
+
+    closed = Signal()
+    chosen = Signal(str)
+
+    def __init__(self, sessions: list[Session], place: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("InlineModal")
+        self.setFixedSize(620, 500)
+        self.sessions = sessions
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Buscar pelo começo da conversa ou pela pasta")
+        self.search.setAccessibleName("Buscar conversas")
+        self.search.textChanged.connect(self._fill)
+        scroll, self.items = scroll_column()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 18, 22, 18)
+        root.setSpacing(12)
+        root.addWidget(label("Trazer uma conversa", "DialogTitle"))
+        root.addWidget(
+            label(
+                f"São as conversas com o Claude Code feitas {place}, no terminal ou no aplicativo do Claude. O Taskfy"
+                " continua em uma cópia, e a original fica como está."
+            )
+        )
+        root.addWidget(self.search)
+        root.addWidget(scroll, 1)
+        root.addLayout(row(1, button("Fechar", self.closed.emit)))
+        self.initial_focus = self.search
+        self._fill()
+
+    def _fill(self, *_args) -> None:
+        clear_layout(self.items)
+        words = fold(self.search.text()).split()
+        found = [item for item in self.sessions if all(word in fold(f"{item.title} {item.folder}") for word in words)]
+        for item in found:
+            use = button("Trazer", lambda chosen=item.id: self.chosen.emit(chosen), "download")
+            when = format_moment(item.updated_at)
+            self.items.addWidget(PluginsPanel._line(item.title, when, item.folder, use))
+        if not found:
+            self.items.addWidget(label("Nada encontrado." if self.sessions else "Nenhuma conversa fora do Taskfy."))
+        self.items.addStretch(1)
 
 
 class CommandDialog(QWidget):
@@ -221,6 +292,7 @@ class AgentPage(QWidget):
         self.thread_id: int | None = None
         self.project_id: int | None = None  # Of the conversation that is open or about to start.
         self.engine = ""
+        self._agent = ""  # Of the user, for the conversation that is about to start.
         self._opening: int | None = None
         self._views: dict[int, ToolStep] = {}
         self._writing: AgentText | None = None
@@ -239,19 +311,23 @@ class AgentPage(QWidget):
         self.tabs = tab_bar(
             (
                 ("chat", "Conversas", "agent"),
-                ("spending", "Gastos", "wallet"),
+                ("profiles", "Agentes", "profile"),
                 ("plugins", "Plugins", "tools"),
+                ("spending", "Gastos", "wallet"),
                 ("connections", "Conexões", "devices"),
             ),
             self.show_tab,
         )
         self.panels = {
             "chat": self._build_chat(),
+            "profiles": ProfilesPanel(self.service.profiles),
             "spending": SpendingPanel(self.service),
             "plugins": PluginsPanel(self.service.plugins),
             "connections": ConnectionsPanel(self.service, services.voice_service),
         }
         self.panels["plugins"].changed.connect(lambda: self.local_runner.close_idle(engine="claude"))
+        self.panels["profiles"].changed.connect(lambda: self.local_runner.close_idle(engine="claude"))
+        self.panels["profiles"].talk.connect(self.talk_to)
         self.panels["connections"].changed.connect(self._connections_changed)
         self.stack = QStackedWidget()
         for panel in self.panels.values():
@@ -271,6 +347,12 @@ class AgentPage(QWidget):
         self.computer_combo.setMaximumWidth(250)
         side_layout.addWidget(self.computer_combo)
         side_layout.addWidget(button("Nova conversa", self.new_conversation, "plus", primary=True))
+        self.thread_search = QLineEdit()
+        self.thread_search.setPlaceholderText("Buscar conversa")
+        self.thread_search.setAccessibleName("Buscar conversa")
+        self.thread_search.setClearButtonEnabled(True)
+        self.thread_search.textChanged.connect(lambda: self._refresh_threads())
+        side_layout.addWidget(self.thread_search)
         scroll, self.threads = scroll_column()
         self.threads.setSpacing(2)
         side_layout.addWidget(scroll, 1)
@@ -279,11 +361,15 @@ class AgentPage(QWidget):
         self.eye.hide()  # The conversation shows it. Before one, the big one is in the middle.
         side_layout.addWidget(self.eye)
         side_layout.addWidget(button("Novo projeto", lambda: self.edit_project(None), "folder"))
+        side_layout.addWidget(
+            button("Trazer conversa", self.show_sessions, "download", tooltip="Continuar aqui uma conversa do Claude Code")
+        )
 
         self.title = ElidedLabel("", "SectionTitle")
         self.more = button("", self._show_thread_menu, "more", tooltip="Opções da conversa")
         self.engine_combo = self._combo("IA", self._engine_chosen)
         self.model_combo = self._combo("Modelo", self._model_chosen)
+        self.agent_combo = self._combo("Agente", self._agent_chosen)
         self.mode_combo = self._combo("Permissões", self._mode_chosen)
         for key, text in MODES.items():
             self.mode_combo.addItem(text, key)
@@ -305,6 +391,14 @@ class AgentPage(QWidget):
         self.composer.setTabChangesFocus(True)
         self.composer.setAccessibleName("Mensagem")
         self.composer.submitted.connect(self.send)
+        self.composer.given.connect(self._attach)
+        self.attach_button = button("", self.pick_attachments, "upload", tooltip="Anexar arquivos")
+        self._files: list[tuple[str, str]] = []  # Name and path of what goes with the next message.
+        self.files_line = QWidget()
+        self.files_layout = row(spacing=6)
+        self.files_layout.setContentsMargins(0, 0, 0, 0)
+        self.files_line.setLayout(self.files_layout)
+        self.files_line.hide()
         self.skills_button = button("", lambda: self.show_commands(), "list", tooltip="Skills e comandos")
         self.send_button = button("Enviar", self.send, "right", primary=True)
         self.stop_button = button("Parar", self._stop, "stop")
@@ -322,7 +416,8 @@ class AgentPage(QWidget):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(action)
         self.mode_combo.setMinimumWidth(190)
-        choices = row(self.mode_combo, self.skills_button, 1)
+        self.agent_combo.setMinimumWidth(175)
+        choices = row(self.agent_combo, self.mode_combo, self.skills_button, self.attach_button, 1)
         choices.addWidget(self.voice)
         choices.addWidget(self.stop_button)
         choices.addWidget(self.send_button)
@@ -336,6 +431,7 @@ class AgentPage(QWidget):
         situation.setStretch(1, 1)
         right.addLayout(situation)
         right.addWidget(self.voice_level)
+        right.addWidget(self.files_line)
         right.addWidget(self.composer)
         right.addLayout(choices)
         body = row(side, right, spacing=16)
@@ -420,6 +516,7 @@ class AgentPage(QWidget):
         if device_id == (self.remote.device_id if self.remote else ""):
             return
         self._listen(False)
+        self._drop_files()  # They were sent to the other computer.
         if self.remote:
             self.remote.close_all()
         if device_id:
@@ -459,15 +556,23 @@ class AgentPage(QWidget):
 
     def _refresh_threads(self) -> None:
         by_project: dict[int | None, list[AgentThread]] = {}
-        for thread in self.service.list_threads():
-            by_project.setdefault(thread.project_id, []).append(thread)
+        words = fold(self.thread_search.text()).split()
         projects = self.service.list_projects()
+        names = {project.id: project.name for project in projects}
+        everything = self.service.list_threads()
+        for thread in everything:
+            if all(word in fold(f"{thread.title} {names.get(thread.project_id, '')}") for word in words):
+                by_project.setdefault(thread.project_id, []).append(thread)
+        if words:
+            projects = [project for project in projects if project.id in by_project]
+        self.thread_search.setVisible(bool(words) or len(everything) > 5)
         # Working agents report many times a second, and most reports do not change this list.
         shown = (
             self.runner,
             theme.color("text"),
             self.thread_id,
             projects,
+            words,
             [
                 (item.id, item.title, item.project_id, self._thread_state(item.id))
                 for items in by_project.values()
@@ -483,6 +588,8 @@ class AgentPage(QWidget):
                 self._add_group(project.name, project, by_project.get(project.id, []))
             if None in by_project:
                 self._add_group("Sem projeto", None, by_project[None])
+            if words and not by_project:
+                self.threads.addWidget(label("Nenhuma conversa encontrada."))
             self.threads.addStretch(1)
 
     def _add_group(self, name: str, project: AgentProject | None, threads: list[AgentThread]) -> None:
@@ -543,7 +650,11 @@ class AgentPage(QWidget):
     def edit_project(self, project: AgentProject | None) -> None:
         def save(values: dict) -> None:
             saved = self.service.save_project(
-                project.id if project else None, values["name"], values["folder"], values["instructions"]
+                project.id if project else None,
+                values["name"],
+                values["folder"],
+                values["instructions"],
+                values["agent"],
             )
             if self.remote:
                 toast(self, f"Projeto enviado para {self.remote.name}.")
@@ -567,6 +678,13 @@ class AgentPage(QWidget):
                     project.instructions if project else "",
                     kind="text",
                     hint="O que o agente deve saber em todas as conversas deste projeto",
+                ),
+                Field(
+                    "agent",
+                    "Agente",
+                    project.agent if project else "",
+                    kind="choice",
+                    options=tuple((name, key) for key, name in self._agents(project.agent if project else "")),
                 ),
             ],
             save,
@@ -605,6 +723,8 @@ class AgentPage(QWidget):
 
     def new_conversation(self, project_id: int | None = None) -> None:
         self.thread_id, self.project_id = None, project_id
+        project = next((item for item in self.service.list_projects() if item.id == project_id), None)
+        self._agent = project.agent if project else ""
         self.engine = ""
         self._be_silent()
         if self.remote:
@@ -627,9 +747,11 @@ class AgentPage(QWidget):
             empty.action_requested.connect(self.remote.poll)
         elif installed:
             project = next((item for item in self.service.list_projects() if item.id == self.project_id), None)
+            agent = dict(self._agents(self._agent))[self._agent] if self._agent and self.engine == "claude" else ""
             place = f" Eu trabalho na pasta {project.folder}." if project and project.folder else ""
             empty = EmptyState(
-                f"Nova conversa em {project.name}" if project else f"Sou a {self.state.name}. O que vamos fazer?",
+                f"Conversa com {agent}" if agent else f"Nova conversa em {project.name}" if project
+                else f"Sou a {self.state.name}. O que vamos fazer?",
                 f"Peça para tocar uma música, abrir um programa, estudar um Caderno ou organizar o dia.{place}"
                 " Antes de apagar, fechar ou enviar algo, eu peço a sua confirmação.",
                 projection=False,
@@ -712,9 +834,22 @@ class AgentPage(QWidget):
         self.engine_combo.setCurrentIndex(self.engine_combo.findData(self.engine))
         self.engine_combo.setEnabled(not thread and len(engines) > 1)
         self._fill_models(thread.model if thread else "")
+        self._fill_agents(thread.agent if thread else self._agent)
         if thread:
             self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(thread.mode)))
         self._refresh_state()
+
+    def _agents(self, chosen: str = "") -> list[tuple[str, str]]:
+        """Id and name of each agent. The one of Taskfy itself has no id."""
+        found = [("", self.state.name), *((item.id, item.title) for item in self.service.list_profiles())]
+        return found if chosen in dict(found) else [*found, (chosen, "Agente removido")]
+
+    def _fill_agents(self, chosen: str) -> None:
+        self.agent_combo.clear()
+        for key, name in self._agents(chosen):
+            self.agent_combo.addItem(name, key)
+        self.agent_combo.setCurrentIndex(self.agent_combo.findData(chosen))
+        self.agent_combo.setVisible(self.engine == "claude" and self.agent_combo.count() > 1)
 
     def _fill_models(self, chosen: str) -> None:
         models = self.service.offer(self.engine)[0] if self.engine else []
@@ -743,7 +878,7 @@ class AgentPage(QWidget):
         self.stop_button.setVisible(busy)
         # One button to send at a time.
         self.send_button.setVisible(not busy and self.voice.state not in {"listening", "thinking"})
-        for widget in (self.composer, self.send_button, self.skills_button, self.mode_combo, self.voice):
+        for widget in (self.composer, self.send_button, self.skills_button, self.attach_button, self.mode_combo, self.voice):
             widget.setEnabled(bool(self.engine))
         name = ENGINES[self.engine].name if self.engine else ""
         self.composer.setPlaceholderText(
@@ -824,7 +959,7 @@ class AgentPage(QWidget):
 
     def send(self) -> None:
         self._aloud = False
-        text = self.composer.toPlainText().strip()
+        text = self._with_files(self.composer.toPlainText().strip())
         if not text or not self.engine or (self.thread_id and self.runner.busy(self.thread_id)):
             return
         if self.service.limit_reached():
@@ -852,6 +987,7 @@ class AgentPage(QWidget):
                     text,
                     self.model_combo.currentData() or "",
                     self.mode_combo.currentData(),
+                    self._agent,
                 )
                 self._clear_messages()
                 self.messages.addStretch(1)
@@ -866,6 +1002,7 @@ class AgentPage(QWidget):
             toast(self, str(exc))
             return
         self.composer.clear()
+        self._drop_files()
         if created:
             self._refresh_controls()
 
@@ -878,14 +1015,16 @@ class AgentPage(QWidget):
             "engine": self.engine,
             "model": self.model_combo.currentData() or "",
             "mode": self.mode_combo.currentData(),
+            "agent": self._agent,
             "text": text,
         }
         before = self.thread_id
 
         def sent(thread_id: int) -> None:
             self.send_button.setEnabled(True)
-            if self.composer.toPlainText().strip() == text:
+            if self._with_files(self.composer.toPlainText().strip()) == text:
                 self.composer.clear()
+                self._drop_files()
             if remote is self.remote and self.thread_id == before and not before:
                 self._opening = thread_id
                 remote.poll()
@@ -895,6 +1034,54 @@ class AgentPage(QWidget):
             toast(self, last_line(error, "A mensagem não foi enviada."))
 
         remote.send(message, sent, fail)
+
+    # Files that go with the next message
+
+    def pick_attachments(self) -> None:
+        if files := pick_any_files(self, "Anexar arquivos"):
+            self._attach([(path.name, path) for path in files])
+
+    def _attach(self, given: list[tuple[str, Path | bytes]]) -> None:
+        service = self.service
+
+        def keep() -> list[tuple[str, str]]:
+            kept = []
+            for name, content in given:
+                if isinstance(content, Path):
+                    if not content.is_file():
+                        raise ValidationError(f"{name} não é um arquivo. Para uma pasta, crie um projeto.")
+                    if content.stat().st_size > ATTACHMENT_LIMIT:
+                        raise ValidationError(f"{name} passa de {ATTACHMENT_LIMIT // 1024 // 1024} MB.")
+                    content = content.read_bytes()
+                kept.append((name, service.keep_attachment(name, content)))
+            return kept
+
+        def done(kept: list[tuple[str, str]]) -> None:
+            if service is self.service:
+                self._files += kept
+                self._show_files()
+
+        run_in_background(self, keep, done, lambda error: toast(self, last_line(error, "O arquivo não foi anexado.")))
+
+    def _show_files(self) -> None:
+        clear_layout(self.files_layout)
+        for item in self._files:
+            name = item[0] if len(item[0]) <= 28 else f"{item[0][:27]}…"
+            self.files_layout.addWidget(
+                button(name, lambda item=item: self._drop_files(item), "close", tooltip=f"Tirar {item[0]}")
+            )
+        self.files_layout.addStretch(1)
+        self.files_line.setVisible(bool(self._files))
+
+    def _drop_files(self, item: tuple[str, str] | None = None) -> None:
+        self._files = [other for other in self._files if item and other != item]
+        self._show_files()
+
+    def _with_files(self, text: str) -> str:
+        if not self._files:
+            return text
+        paths = "\n".join(f"- {path}" for _name, path in self._files)
+        return f"{text or 'Veja os arquivos.'}\n\nArquivos anexados:\n{paths}"
 
     def _stop(self) -> None:
         if self.thread_id:
@@ -915,6 +1102,26 @@ class AgentPage(QWidget):
     def _model_chosen(self) -> None:
         if self.thread_id:
             self.runner.set_model(self.thread_id, self.model_combo.currentData() or "")
+
+    def talk_to(self, agent: str) -> None:
+        """A new conversation of this computer with one of the user's agents."""
+        self.use_computer("")
+        self.new_conversation()
+        self.engine, self._agent = "claude", agent
+        self._show_welcome()
+        self.show_tab("chat")
+        self.composer.setFocus()
+
+    def _agent_chosen(self) -> None:
+        self._agent = self.agent_combo.currentData()
+        if self.thread_id:
+            try:
+                self.runner.set_agent(self.thread_id, self._agent)
+            except TaskfyError as exc:
+                toast(self, str(exc))
+                self._refresh_controls()
+        else:
+            self._show_welcome()
 
     def _mode_chosen(self) -> None:
         if self.thread_id:
@@ -941,11 +1148,77 @@ class AgentPage(QWidget):
         dialog.chosen.connect(use)
 
     def _show_thread_menu(self) -> None:
-        show_menu(
+        actions = [("Renomear", "edit", self.rename), ("Excluir conversa", "delete", self.confirm_delete)]
+        if self.engine == "claude":
+            actions.insert(1, ("Continuar em uma cópia", "copy", self.branch))
+        if self.service.list_projects():
+            actions.insert(1, ("Mudar de projeto", "folder", self.move))
+        show_menu(self, self.more, actions)
+
+    def move(self) -> None:
+        thread = self._thread()
+
+        def save(values: dict) -> None:
+            self.runner.move(thread.id, values["project"])
+            self.project_id = values["project"]
+            self._refresh_threads()
+
+        projects = (("Sem projeto", None), *((item.name, item.id) for item in self.service.list_projects()))
+        open_form(
             self,
-            self.more,
-            [("Renomear", "edit", self.rename), ("Excluir conversa", "delete", self.confirm_delete)],
+            "Mudar de projeto",
+            [
+                Field("project", "Projeto", thread.project_id, kind="choice", options=projects),
+                Field("note", "", "A próxima mensagem já usa a pasta e as instruções do projeto escolhido.", kind="note"),
+            ],
+            save,
+            "Mudar",
         )
+
+    def branch(self) -> None:
+        """Try another way from here, without losing this conversation."""
+        service, thread_id = self.service, self.thread_id
+        run_busy(
+            self,
+            "Copiando a conversa...",
+            lambda: service.branch_thread(thread_id),
+            lambda copy: self._open_copy(service, copy, "Esta é a cópia. A outra conversa ficou como estava."),
+            "A conversa não foi copiada.",
+        )
+
+    def show_sessions(self) -> None:
+        service = self.service
+
+        def show(found: object) -> None:
+            place = f"em {self.remote.name}" if self.remote else "neste computador"
+            dialog = SessionDialog(found, place)
+            overlay = open_modal(self, dialog)
+            dialog.closed.connect(overlay.close)
+
+            def bring(session_id: str) -> None:
+                overlay.close()
+                run_busy(
+                    self,
+                    "Trazendo a conversa...",
+                    lambda: service.bring_session(session_id),
+                    lambda thread: self._open_copy(service, thread, "Conversa trazida. Escreva para continuar."),
+                    "A conversa não foi trazida.",
+                )
+
+            dialog.chosen.connect(bring)
+
+        run_busy(self, "Procurando conversas...", service.list_sessions, show, "As conversas não abriram.")
+
+    def _open_copy(self, service: object, thread: AgentThread | int, text: str) -> None:
+        if service is not self.service:
+            return
+        if self.remote:
+            self.new_conversation()
+            self._opening = int(thread)
+            self.remote.poll()
+        else:
+            self.open_thread(thread.id)
+        toast(self, text)
 
     def rename(self) -> None:
         def save(values: dict) -> None:

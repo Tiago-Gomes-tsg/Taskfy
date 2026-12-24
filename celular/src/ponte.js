@@ -22,6 +22,8 @@ export const ponte = {
   request: (options) => call('request', options),
   find: async () => (await call('find')).devices,
   streamUrl: async (options) => (await call('streamUrl', options)).url,
+  // Um endereço que leva bytes direto à página. O caminho vai em `p`.
+  directUrl: async (options) => (await call('directUrl', options)).url,
   download: (options) => call('download', options),
   downloads: async () => (await call('downloads')).files,
   localUrl: async (sha256) => (await call('localUrl', { sha256 })).url,
@@ -46,7 +48,6 @@ export const ponte = {
   // A ligação com o aplicativo fechado. `ask`: pede antes para mostrar o aviso fixo. Veja src/ligacao.js.
   linkSet: (choices, ask) => call('linkSet', { choices, ask }),
   linkState: () => call('linkState'),
-  linkApps: async () => (await call('linkApps')).apps,
   // A música continua com a tela apagada, com os botões do sistema. No navegador não há o que fazer.
   playing: (state) => native?.playing(state).catch(() => {}),
   stopped: () => native?.stopped(),
@@ -56,5 +57,12 @@ export const ponte = {
   hear: async () => (await call('hear')).text,
   stopHearing: (forget = false) => call('stopHearing', { forget }),
   onVoice: (listener) => native?.addListener('voice', listener),
+  // A tela do celular não apaga enquanto a pessoa usa a do computador.
+  awake: (on) => native?.awake({ on }).catch(() => {}),
+  // Mostra a tela deste celular em um computador. O Android pergunta antes, toda vez.
+  showScreen: (options) => call('showScreen', options),
+  hideScreen: () => call('hideScreen'),
+  screenState: () => call('screenState'),
+  onScreen: (listener) => native?.addListener('screen', listener),
   bars: (light) => native && SystemBars.setStyle({ style: light ? 'LIGHT' : 'DARK' }).catch(() => {}),
 }

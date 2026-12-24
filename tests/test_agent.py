@@ -22,8 +22,15 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton
 
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
-from taskfy.core.errors import IntegrationUnavailableError, TaskfyError, ValidationError
+from taskfy.core.database.connection import close_connections, connection_scope, initialize_database
+from taskfy.core.errors import (
+    IntegrationUnavailableError,
+    NotFoundError,
+    TaskfyError,
+    ValidationError,
+)
 from taskfy.core.persona import persona
+from taskfy.core.repositories.agent_repository import AgentRepository
 from taskfy.core.vault import Vault
 from taskfy.integrations.agents import bridge
 from taskfy.integrations.agents.acp import AcpAgent
@@ -63,10 +70,11 @@ from taskfy.link.service import LinkService
 from taskfy.ui.agent_hands import AgentHands
 from taskfy.ui.agent_remote import ALLOWED
 from taskfy.ui.agent_runner import KEEP_OPEN
+from taskfy.ui.components.form_dialog import FormDialog
 from taskfy.ui.components.message_view import MarkdownText
 from taskfy.ui.components.modal_overlay import ModalOverlay
 from taskfy.ui.dialogs.confirm_dialog import ConfirmDialog
-from taskfy.ui.pages.agent_page import PermissionCard
+from taskfy.ui.pages.agent_page import PermissionCard, SessionDialog
 from taskfy.ui.utils.worker import run_in_background
 from taskfy.ui.windows.main_window import MainWindow
 
@@ -126,6 +134,14 @@ for line in sys.stdin:
 @pytest.fixture()
 def services(tmp_path):
     return build_services(AppConfig.for_testing(tmp_path / "dados"))
+
+
+@pytest.fixture(autouse=True)
+def claude_home(tmp_path, monkeypatch):
+    """Nothing here reads or writes the agents and conversations of the real Claude Code."""
+    home = tmp_path / "claude"
+    monkeypatch.setattr("taskfy.core.services.agent_service.CLAUDE_HOME", home)
+    return home
 
 
 @pytest.fixture()
@@ -437,6 +453,124 @@ def test_a_key_is_not_sent_to_another_server(service):
     assert not service.hermes_settings()["has_key"]
 
 
+# Agents, copies and conversations from outside
+
+SESSION = "11111111-2222-3333-4444-555555555555"
+
+
+def write_session(home, folder) -> None:
+    lines = [
+        {"type": "mode", "mode": "default"},
+        {"type": "user", "cwd": str(folder), "isMeta": True, "message": {"content": "interno"}},
+        {"type": "user", "cwd": str(folder), "entrypoint": "claude-desktop",
+         "message": {"content": "Arrume o <b>menu</b><system-reminder>oculto</system-reminder>"}},
+        {"type": "assistant", "isSidechain": True, "message": {"content": [{"type": "text", "text": "subagente"}]}},
+        {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "Vou ler."}, {"type": "tool_use", "name": "Read", "input": {"file_path": "menu.css"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}},
+        {"type": "cost-state", "modelUsage": {"opus": {"inputTokens": 100, "outputTokens": 50}}},
+    ]  # fmt: skip
+    place = home / "projects" / "D--site"
+    place.mkdir(parents=True)
+    text = "\n".join(json.dumps(line, separators=(",", ":")) for line in lines) + "\n{quebrada"
+    (place / f"{SESSION}.jsonl").write_text(text, encoding="utf-8")
+    (place / "22222222-2222-3333-4444-555555555555.jsonl").write_text(
+        '{"type":"user","entrypoint":"sdk-cli","message":{"content":"de um programa"}}\n', encoding="utf-8"
+    )
+
+
+def test_agents_are_files_of_claude_code(service, claude_home):
+    saved = service.profiles.save("", 'Professor "Zé"', "Quando for história", "Explique.\n---\nCom calma.", "haiku", "")
+    assert saved.id == "professor-ze" and service.list_profiles() == [saved]
+    path = claude_home / "agents" / "professor-ze.md"
+    path.write_text(path.read_text(encoding="utf-8").replace("model:", "color: blue\nskills:\n  - pdf\nmodel:"), "utf-8")
+    service.profiles.save(saved.id, "Professora", "", "Explique.", "", "Read")
+    text = path.read_text(encoding="utf-8")
+    assert "color: blue\nskills:\n  - pdf\n" in text and "model" not in text and service.profiles.get(saved.id).title == "Professora"
+    with pytest.raises(ValidationError):
+        service.profiles.save("", "Professor Zé", "", "x", "", "")
+    assert service.profiles.remove(saved.id).is_file() and not service.list_profiles()
+    for wrong in ("../fora", "--agents", ""):
+        with pytest.raises(NotFoundError):
+            service.profiles.remove(wrong)
+
+
+def test_an_agent_written_by_hand_is_read(service, claude_home):
+    (claude_home / "agents").mkdir(parents=True)
+    (claude_home / "agents" / "revisor.md").write_text(
+        "---\r\nname: revisor-de-texto\r\ndescription: >\r\n  Lê e\r\n  aponta\r\ntools:\r\n  - Read\r\n  - Grep\r\nmodel: inherit\r\n---\r\nVocê revisa.\r\n",
+        encoding="utf-8", newline="",
+    )
+    (claude_home / "agents" / "leia-me.md").write_text("Sem cabeçalho", encoding="utf-8")
+    [found] = service.list_profiles()
+    assert (found.id, found.title, found.description) == ("revisor-de-texto", "Revisor de texto", "Lê e aponta")
+    assert (found.tools, found.model, found.instructions) == ("Read, Grep", "", "Você revisa.")
+
+
+def test_a_conversation_opens_with_its_agent(service, monkeypatch):
+    launches = []
+    monkeypatch.setattr(service, "_program", lambda key: "x")
+    monkeypatch.setattr("taskfy.core.services.agent_service.ClaudeAgent", lambda _program, launch, _emit: launches.append(launch))
+    profile = service.profiles.save("", "Professor", "", "Explique.", "haiku", "")
+    project = service.save_project(None, "Escola", "", "Responda curto", profile.id)
+    assert service.save_project(project.id, "Escola", "", "Responda curto").agent == profile.id
+    thread = service.create_thread(project.id, "claude", "oi", "default", "ask", profile.id)
+    with pytest.raises(ValidationError):
+        service.branch_thread(thread.id)
+    service.update_thread(thread.id, session_id="s1", usage_total='[["opus", 1, 2, 3, 0]]')
+    service.add_message(thread.id, "user", "oi")
+    copy = service.branch_thread(thread.id)
+    service.open_agent(service.get_thread(thread.id), None)
+    service.open_agent(copy, None)
+    first, second = launches
+    assert (first.agent, first.model, first.session_id, first.fork) == ("professor", "", "s1", False)
+    assert (second.session_id, second.fork, copy.usage_total) == ("s1", True, '[["opus", 1, 2, 3, 0]]')
+    assert "Responda curto" in first.instructions and "Irmã" not in first.instructions
+    assert [item.text for item in service.list_messages(copy.id)] == ["oi"]
+    service.profiles.remove(profile.id)
+    with pytest.raises(ValidationError, match="removido"):
+        service.open_agent(copy, None)
+
+
+def test_a_conversation_from_the_terminal_goes_on_here(service, claude_home, tmp_path):
+    folder = tmp_path / "site"
+    folder.mkdir()
+    write_session(claude_home, folder)
+    [found] = service.list_sessions()
+    assert (found.id, found.title, found.folder) == (SESSION, "Arrume o <b>menu</b>", str(folder))
+    thread = service.bring_session(SESSION)
+    texts = [(item.role, item.text) for item in service.list_messages(thread.id)]
+    assert texts == [("user", "Arrume o <b>menu</b>"), ("agent", "Vou ler."), ("tool", "Ler: menu.css")]
+    [project] = service.list_projects()
+    assert (project.name, project.folder, thread.project_id) == ("site", str(folder.resolve()), project.id)
+    assert not service.list_sessions()  # Already here.
+    # What was spent before is not counted as spent here.
+    service.record_usage(service.get_thread(thread.id), (Tokens("opus", 130, 60),), True)
+    assert service.month_tokens() == 40
+    for wrong in ("../../segredo", "*"):
+        with pytest.raises(NotFoundError):
+            service.bring_session(wrong)
+
+
+def test_attachments_stay_in_their_folder(service):
+    path = Path(service.keep_attachment("..\\..\\C:foto?.png", b"x"))
+    assert path.is_relative_to(service.attachments) and path.name == "C_foto_.png"
+    assert Path(service.keep_attachment("...", b"x")).name == "arquivo"
+    with pytest.raises(ValidationError):
+        service.keep_attachment("vazio.txt", b"")
+
+
+def test_an_old_database_gets_the_new_columns(tmp_path):
+    path = tmp_path / "antigo.sqlite3"
+    initialize_database(path)
+    with connection_scope(path) as connection:
+        connection.execute("ALTER TABLE agent_threads DROP COLUMN agent")
+        connection.execute("INSERT INTO agent_threads (engine, title, created_at, updated_at) VALUES ('claude', 'x', '', '')")
+    initialize_database(path)
+    assert AgentRepository(path).list_threads()[0].agent == ""
+    close_connections(path)
+
+
 def test_offline_mode_blocks_the_agents(services):
     services.settings_service.set("privacy.offline_mode", "true")
     thread = services.agent_service.create_thread(None, "claude", "oi", "", "ask")
@@ -530,6 +664,50 @@ def test_a_conversation_is_shown_and_saved(window, page):
     assert page.model_combo.count() == 3  # Known from the last conversation.
     page.open_thread(page.service.list_threads()[0].id)
     assert len(page.findChildren(MarkdownText)) >= 2
+
+
+def test_an_agent_is_chosen_copied_and_moved_on_the_page(window, page, tmp_path):
+    service = page.service
+    assert not page.agent_combo.isVisible()
+    page.show_tab("profiles")
+    page.panels["profiles"].edit(None)
+    form = page.window().findChildren(FormDialog)[-1]
+    form.inputs["title"].setText("Professor")
+    form.inputs["instructions"].setPlainText("Explique com perguntas.")
+    form.submitted.emit()
+    QApplication.processEvents()  # The new line is only drawn now.
+    press(page.panels["profiles"], "Conversar")
+    assert page.agent_combo.isVisible() and page.agent_combo.currentText() == "Professor"
+    file = tmp_path / "nota.txt"
+    file.write_text("oi", encoding="utf-8")
+    page._attach([("nota.txt", file)])
+    until(lambda: page._files)
+    agent = start(page, "Leia")
+    said = agent.calls[0][1]
+    assert said.startswith("Leia\n\nArquivos anexados:\n- ") and said.endswith("nota.txt") and not page._files
+    first = page.thread_id
+    assert service.get_thread(first).agent == "professor" and service.get_thread(first).title == "Leia"
+    page.agent_combo.setCurrentIndex(0)
+    page._agent_chosen()  # Not while it answers.
+    assert page.agent_combo.currentText() == "Professor"
+    tell(agent, Started("s1"), TextBlock("Pronto"), TurnFinished())
+    page.branch()
+    until(lambda: page.thread_id != first)
+    assert roles(page)[-1] == ("agent", "Pronto")
+    project = service.save_project(None, "Escola", "", "")
+    page.runner.move(page.thread_id, project.id)
+    assert service.get_thread(page.thread_id).project_id == project.id
+    page.thread_search.setText("escola")
+    assert [item.accessibleName() for item in page.findChildren(QPushButton) if item.isCheckable() and "(cópia)" in item.accessibleName()]
+
+
+def test_a_conversation_is_brought_from_the_page(page, claude_home, tmp_path):
+    write_session(claude_home, tmp_path)
+    page.show_sessions()
+    until(lambda: page.window().findChildren(SessionDialog))
+    press(page.window().findChildren(SessionDialog)[-1], "Trazer")
+    until(lambda: page.thread_id)
+    assert roles(page)[0] == ("user", "Arrume o <b>menu</b>")
 
 
 def test_shift_enter_does_not_send(page):
@@ -1018,6 +1196,25 @@ def test_a_conversation_from_another_computer(page, services, other):
     assert texts == [("user", "Arrume o menu"), ("tool", "Ler menu.py"), ("agent", "Vou"), ("agent", "Pronto.")]
     assert "ok" in other.service.list_messages(other.thread_id)[1].detail
     assert [item.title for item in page.local_service.list_threads()] == ["Arrume o menu"]
+    # A copy, another project, an agent and a file, all from there.
+    professor = services.agent_service.profiles.save("", "Professor", "", "Explique.", "", "")
+    school = services.agent_service.save_project(None, "Escola", "", "")
+    answers: list = []
+    remote, thread = other.remote, other.thread_id
+    run_in_background(
+        other, lambda: (remote.branch_thread(thread), remote.keep_attachment("a.txt", b"oi"), remote.list_sessions()),
+        answers.append, answers.append,
+    )
+    until(lambda: answers)
+    copy, path, sessions = answers[0]
+    assert Path(path).read_bytes() == b"oi" and sessions == []
+    remote.poll()
+    until(lambda: remote.list_profiles() and any(item.id == copy for item in remote.list_threads()))
+    remote.move(copy, school.id)
+    remote.set_agent(copy, professor.id)
+    until(lambda: services.agent_service.get_thread(copy).agent == professor.id)
+    assert services.agent_service.get_thread(copy).project_id == school.id
+    services.agent_service.delete_thread(copy)
     # Deleting it there takes it away from here.
     thread = other.thread_id
     other.runner.delete_thread(thread)

@@ -113,6 +113,11 @@ def pick_folder(parent: QWidget, title: str, folder: Path) -> Path | None:
     return Path(path) if path else None
 
 
+def pick_any_files(parent: QWidget, title: str) -> list[Path]:
+    paths, _selected = QFileDialog.getOpenFileNames(parent, title, str(Path.home()))
+    return [Path(path) for path in paths]
+
+
 def pick_any_file(parent: QWidget, title: str) -> Path | None:
     path, _selected = QFileDialog.getOpenFileName(parent, title, str(Path.home()))
     return Path(path) if path else None

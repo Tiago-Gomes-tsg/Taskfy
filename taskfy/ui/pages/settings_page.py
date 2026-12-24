@@ -39,7 +39,7 @@ from taskfy.ui.components.widgets import (
 )
 from taskfy.ui.icons.icon_loader import icon
 from taskfy.ui.themes.palettes import PALETTES, palette_for
-from taskfy.ui.threat.mode import ON, PACE, PACES, pace_of
+from taskfy.ui.threat.mode import GAME, GAMES, ON, PACE, PACES, game_of, pace_of
 from taskfy.ui.threat.voice import VOLUME, volume_of
 from taskfy.ui.voice import NO_SOUND, Speaker
 
@@ -50,6 +50,7 @@ THEMES = [(palette.name, key) for key, palette in PALETTES.items()] + [("Seguir 
 class SettingsPage(QWidget):
     data_changed = Signal()
     tease_requested = Signal()
+    quit_requested = Signal()
 
     def __init__(self, services, parent=None):
         super().__init__(parent)
@@ -200,6 +201,12 @@ class SettingsPage(QWidget):
             self.threat_pace.addItem(text, key)
         self.threat_pace.setAccessibleName("De quanto em quanto tempo")
         self.threat_pace.currentIndexChanged.connect(lambda _index: self._save(PACE, self.threat_pace.currentData()))
+        self.threat_game = QComboBox()
+        self.threat_game.addItem("Sortear", "")
+        for key, (text, _best) in GAMES.items():
+            self.threat_game.addItem(text, key)
+        self.threat_game.setAccessibleName("Jogo do modo ameaça")
+        self.threat_game.currentIndexChanged.connect(lambda _index: self._save(GAME, self.threat_game.currentData()))
         self.threat_volume = QSlider(Qt.Orientation.Horizontal)
         self.threat_volume.setRange(0, 100)
         self.threat_volume.setPageStep(10)
@@ -208,9 +215,10 @@ class SettingsPage(QWidget):
         self.threat_volume.valueChanged.connect(lambda value: self._save(VOLUME, str(value)))
         return card(
             "Modo ameaça",
-            label("De vez em quando ela se vira contra você e a tela vira um jogo de nave. Esc sai na hora, e nada do que você fazia se perde."),
+            label("De vez em quando ela se vira contra você e a tela vira um jogo de nave ou de música. Esc sai na hora, e nada do que você fazia se perde."),
             self._switch("Aparecer sem avisar", ON, True),
             row(label("Frequência", "", wrap=False), 1, self.threat_pace),
+            row(label("Jogo", "", wrap=False), 1, self.threat_game),
             row(label("Volume dos sons", "", wrap=False), self.threat_volume),
             label("Tem sons assustadores. Fica desativado durante foco, estudo, treino, vídeo, conversa e outras tarefas, com um aviso no canto. Sem animações, só aparece quando você chama."),
             row(1, button("Provocar agora", self.tease_requested.emit, "gamepad")),
@@ -246,15 +254,22 @@ class SettingsPage(QWidget):
             lambda value: self._save("notifications.lead_minutes", str(value))
         )
         self.keep_running = self._switch(
-            "Continuar na bandeja ao fechar a janela", "runtime.keep_running_on_close", False
+            "Continuar ligado ao fechar a janela, no ícone ao lado do relógio", "runtime.keep_running_on_close", True
         )
-        self.start_minimized = self._switch("Iniciar minimizado na bandeja", "runtime.start_minimized", False)
+        self.start_minimized = self._switch("Abrir sem mostrar a janela", "runtime.start_minimized", False)
+        self.with_windows = self._switch("Abrir junto com o Windows, sem mostrar a janela", "runtime.start_with_windows", False)
         return card(
             "Avisos e segundo plano",
             self.background_notifications,
             row(label("Antecedência", "", wrap=False), 1, self.lead_minutes),
             self.keep_running,
             self.start_minimized,
+            self.with_windows,
+            label(
+                "Com o Taskfy ligado, o celular e os outros computadores não perdem a conexão com este. "
+                "Se o computador suspender, ela volta quando ele acordar."
+            ),
+            row(button("Sair do Taskfy", self.quit_requested.emit, "close"), 1),
         )[0]
 
     def _data(self) -> QWidget:
@@ -315,6 +330,7 @@ class SettingsPage(QWidget):
         self.privacy_mode.setChecked(profile.privacy_mode)
         self.agent_name.setText(clean_name(settings.get(NAME_SETTING)))
         self.threat_pace.setCurrentIndex(self.threat_pace.findData(pace_of(settings)))
+        self.threat_game.setCurrentIndex(self.threat_game.findData(game_of(settings)))
         self.threat_volume.setValue(volume_of(settings))
         self._show_tone(self.services.voice_service.tone())
         self._tone_wait.stop()

@@ -10,6 +10,7 @@ import { sendSometimes } from './saude.js'
 import { answerTouches, h, icon, iconButton, keepRows, loading, move } from './tela.js'
 import * as agenda from './telas/agenda.js'
 import * as agente from './telas/agente.js'
+import * as agentes from './telas/agentes.js'
 import * as mundo from './telas/mundo.js'
 import * as musica from './telas/musica.js'
 import * as anime from './telas/anime.js'
@@ -32,6 +33,7 @@ import * as leitor from './telas/leitor.js'
 import * as ler from './telas/ler.js'
 import * as lixeira from './telas/lixeira.js'
 import * as mais from './telas/mais.js'
+import * as aovivo from './telas/aovivo.js'
 import * as casa from './telas/casa.js'
 import * as papeis from './telas/papeis.js'
 import * as plugins from './telas/plugins.js'
@@ -50,7 +52,7 @@ import * as github from './telas/github.js'
 // parent (para onde o voltar vai), actions, full (sem a barra de baixo) e still (não se redesenha sozinha).
 const views = {
   academia, agenda, financas, github, hoje, tarefas, estudar, arquivos, mais, mundo, musica, anime, assistir, aparelhos, cadernos, calendario, categorias, ferramentas, foco, leitor, ler, lixeira,
-  ligacao: ligacaoTela, relatorio, revisar, agente, conversa, plugins, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify,
+  ligacao: ligacaoTela, relatorio, revisar, agente, agentes, conversa, plugins, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify, aovivo,
 }
 const tabs = [['hoje', 'Hoje', 'home'], ['tarefas', 'Tarefas', 'tasks'], ['estudar', 'Estudar', 'copy'], ['arquivos', 'Arquivos', 'folder'], ['mais', 'Mais', 'more']]
 
@@ -165,8 +167,8 @@ async function start() {
     show()
   })
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return
-    refresh()
+    // Ao sair também: o que acabou de mudar chega ao computador antes de o Android parar a página.
+    if (!document.hidden) refresh()
     conexao.sync()
   })
   setInterval(() => document.hidden || conexao.sync().then(guardar.run), 30_000)

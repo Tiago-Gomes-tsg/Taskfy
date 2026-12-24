@@ -120,6 +120,7 @@ class ControlDoor(Door):
             "battery": {"percent": round(battery.percent), "charging": bool(battery.power_plugged)} if battery else None,
             "power": control.power_actions(),
             "windows": control.WINDOWS,
+            "live": True,  # It shows the screen live, and receives the one of the phone.
             "screen": self._settings.get_bool(SCREEN),
             "waiting": {"action": self._waiting, "seconds": max(0, round(self._until - time.monotonic()))}
             if self._waiting

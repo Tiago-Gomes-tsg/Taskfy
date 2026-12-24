@@ -33,7 +33,7 @@ cd android
 .\gradlew.bat assembleRelease
 ```
 
-Saem dois arquivos em `android/app/build/outputs/apk`: `simples` e `avisos`. Só o segundo pede para ler os avisos do celular, e por isso o Play Protect pode recusar a instalação dele fora da loja. Um instala por cima do outro.
+O arquivo sai em `android/app/build/outputs/apk/release`.
 
 `TASKFY_ASSINATURA` aponta para um arquivo `.properties` com `arquivo`, `senha` e `nome` da chave que assina o aplicativo. A chave fica fora do repositório. O Android só atualiza um aplicativo assinado com a mesma chave, então guarde uma cópia dela.
 
@@ -41,7 +41,7 @@ Saem dois arquivos em `android/app/build/outputs/apk`: `simples` e `avisos`. Só
 
 - `src/dados.js`: registros, versões e gravação no aparelho.
 - `src/conexao.js`: entrada no grupo, sincronização e arquivos.
-- `src/ligacao.js`: as escolhas de avisos, copiar e colar e achar o celular. O trabalho com o aplicativo fechado é de `Ligacao.java`.
+- `src/ligacao.js`: as escolhas de continuar ligado, copiar e colar e achar o celular. O trabalho com o aplicativo fechado é de `Ligacao.java`.
 - `src/regras.js`, `src/tempo.js`, `src/adicionar.js`: as regras de tarefas, revisões e datas do PC. Uma mudança em `taskfy/core` precisa ser repetida aqui.
 - `src/blocos.js` e `src/marcacao.js`: o Markdown das respostas do agente.
 - `src/agente/`: o agente que roda no próprio celular. `aqui.js` responde aos mesmos endereços do agente do PC, e `ferramentas.js` é o que ele pode fazer. `src/ia.js` fala com a API do Claude, com a chave que a pessoa cadastra. O histórico só cresce: mudar uma mensagem, as instruções ou as ferramentas de uma conversa faz a API recusar.
@@ -61,7 +61,8 @@ Saem dois arquivos em `android/app/build/outputs/apk`: `simples` e `avisos`. Só
 - `src/fala.js` e `src/dizivel.js`: falar com o agente e a resposta lida em voz alta. O segundo repete as regras de `taskfy/core/speakable.py`.
 - `src/mundo/`: o globo. `globo.js` desenha, `ceu.js` e `contas.js` calculam, `fontes.js` busca os dados e `textos.js` conta sobre cada coisa. `src/mundo.json` traz os desenhos e as cores do PC, copiados por `ferramentas/temas.py`.
 - `src/livro.js`: EPUB, PDF, CBZ e texto.
-- `android/app/src/main/java/app/taskfy/celular/`: `Conexao`, `Internet`, `Fluxo`, `Baixar`, `Enviar` e `Volta` não usam o Android e são testadas no computador. `TaskfyLink` é o plugin, `Protecao` lê a proteção do celular, `Galeria` leva arquivos a outros aplicativos, `MusicaService` mantém a música com a tela apagada, `Voz` ouve e fala com o que já vem no Android, e `TelaCheia` abre os vídeos em tela cheia.
+- `android/app/src/main/java/app/taskfy/celular/`: `Conexao`, `Internet`, `Fluxo`, `Baixar`, `Enviar`, `Volta` e `Direto` não usam o Android e são testadas no computador. `TaskfyLink` é o plugin, `Protecao` lê a proteção do celular, `Galeria` leva arquivos a outros aplicativos, `TelaService` mostra a tela do celular em um computador, `MusicaService` mantém a música com a tela apagada, `Voz` ouve e fala com o que já vem no Android, e `TelaCheia` abre os vídeos em tela cheia.
+- `src/aovivo.js`: a tela do computador ao vivo, com o mouse, o teclado e o som. `src/toques.js` transforma os dedos em mouse, sem usar o navegador, e `src/telas/aovivo.js` desenha.
 - `src/telas/`: uma tela por arquivo, registradas em `src/main.js`.
 
 ## O que falta

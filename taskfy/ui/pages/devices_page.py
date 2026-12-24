@@ -125,6 +125,7 @@ class WaitDialog(QWidget):
 
 class DevicesPage(QWidget):
     data_changed = Signal()
+    navigate_requested = Signal(str)
 
     def __init__(self, services, parent=None):
         super().__init__(parent)
@@ -166,6 +167,10 @@ class DevicesPage(QWidget):
                 ),
                 self.control,
                 self.screen,
+                row(
+                    label("Usar a tela ao vivo, com mouse e teclado, é liberado aparelho por aparelho na página Tela remota."),
+                    button("Abrir Tela remota", lambda: self.navigate_requested.emit("remote"), "tv"),
+                ),
             )[0]
         )
 

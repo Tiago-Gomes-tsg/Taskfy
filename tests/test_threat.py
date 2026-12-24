@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import time
 import wave
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer
+from PySide6.QtCore import QObject, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -22,10 +23,12 @@ from taskfy.ui.threat import mode, sounds
 from taskfy.ui.windows.main_window import MainWindow
 
 
-def wait(milliseconds: int) -> None:
-    loop = QEventLoop()
-    QTimer.singleShot(milliseconds, loop.quit)
-    loop.exec()
+def until(check, seconds: float = 15) -> None:
+    end = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < end
+        QApplication.processEvents()
+        time.sleep(0.005)
 
 
 @pytest.fixture()
@@ -35,6 +38,7 @@ def window(tmp_path, monkeypatch):
     motion._state.update(on=True)
     services = build_services(AppConfig.for_testing(tmp_path))
     services.settings_service.set("threat.volume", "0")  # A test never makes noise.
+    services.settings_service.set("threat.game", "ship")
     created = MainWindow(services)
     created.threat._timer.stop()
     created.show()
@@ -178,12 +182,11 @@ def test_it_says_that_it_is_a_game_and_plays(window):
     assert show.phase == "play"
     QTest.keyPress(show, Qt.Key.Key_Left)
     before = show.game.x
-    wait(200)
-    assert show.game.x < before
+    until(lambda: show.game.x < before)
     show.grab()
     show.game._lose()
-    wait(60)
-    assert show.phase == "lost" and show.again.isVisible()
+    until(lambda: show.phase == "lost")
+    assert show.again.isVisible()
     show.again.click()
     assert show.phase == "play" and not show.game.over
 

@@ -73,9 +73,12 @@ O agente trabalha no computador, e os outros aparelhos usam os endereços de `ta
 
 - `GET /agente`: IAs, projetos, conversas com o estado (`waiting`, `busy` ou vazio) e tokens do mês.
 - `GET /agente/conversa/<id>?desde=0`: mensagens a partir de `desde`, o texto sendo escrito (`writing`) e o pedido que espera resposta (`asked`). `next` é o `desde` da próxima consulta. Uma mensagem de ferramenta volta quando muda.
-- `POST /agente/mensagem`: `{"thread": 1, "text": "oi"}`, ou `project`, `engine`, `model` e `mode` para começar uma conversa. Com o limite do mês atingido, só aceita com `over_limit`.
+- `POST /agente/mensagem`: `{"thread": 1, "text": "oi"}`, ou `project`, `engine`, `model`, `mode` e `agent` para começar uma conversa. Com o limite do mês atingido, só aceita com `over_limit`.
 - `POST /agente/resposta`: `{"thread": 1, "request": "id", "option": "allow"}`. `POST /agente/parar`: `{"thread": 1}`.
 - `POST` e `DELETE /agente/conversa/<id>`, `POST /agente/projeto`, `DELETE /agente/projeto/<id>`, `GET /agente/skills/<ia>`.
+- `POST /agente/conversa/<id>` muda `title`, `mode`, `model`, `project_id` e `agent`. `POST /agente/copia` com `{"thread": 1}` cria uma cópia.
+- `GET`, `POST` e `DELETE /agente/perfis`: os agentes que a pessoa criou. `POST /agente/anexo` com `name` e `data` (base64, até 20 MB) guarda um arquivo no computador e devolve o `path`, que vai no texto da mensagem.
+- `GET /agente/sessoes`: conversas do Claude Code feitas fora do Taskfy. `POST` com `{"id": "..."}` traz uma cópia.
 - `GET /agente/plugins?busca=texto` e `POST /agente/plugins` com `{"action": "install", "id": "nome@catalogo"}`.
 - `POST /agente/plugins/instalacao` com `{"ids": ["nome@catalogo"]}` instala vários, um depois do outro. `GET` no mesmo endereço mostra o andamento (`active` e `steps`, com o estado e o motivo de cada um). `DELETE` deixa de fora os que ainda estão na fila ou, com tudo terminado, limpa o resultado.
 
@@ -96,12 +99,38 @@ Endereços de `taskfy/ui/control_remote.py`. Todos respondem 403 até a pessoa l
 As funções das janelas ficam em `taskfy/integrations/system/desktop.py` e servem a qualquer parte do programa, fora da thread da interface: `list_windows()`, `focus_window(id)`, `minimize_window(id)` e `close_window(id)`, que devolve falso se a janela continuou aberta.
 - `restart` e `shutdown` esperam 30 segundos. Dá para cancelar pelo aparelho ou no próprio computador. Programas com algo por salvar podem impedir o desligamento, porque o Taskfy não força o fechamento.
 
-## Avisos, copiar e colar e achar o celular
+## Tela ao vivo
+
+Ver e usar a tela de um computador a partir do celular ou de outro computador (`taskfy/ui/screen_remote.py`). Vem desligada. Pede a permissão de controlar o computador e uma escolha por aparelho, `Só ver` ou `Ver e controlar`, feita na página Tela remota do próprio computador. Um aparelho por vez. Enquanto alguém vê, um aviso com o botão Encerrar fica por cima das janelas, e quem foi encerrado espera 60 segundos para voltar. Nenhum agente de IA tem uma ferramenta para isto, de propósito.
+
+- `POST /controle/ao-vivo/abrir`: `{session, control, screens: [{width, height}], rate}`. Os outros pedidos levam `session`.
+- `GET /controle/ao-vivo/quadro?session=&screen=&kind=&seen=`: espera até 1 segundo por uma mudança depois da imagem `seen`. `kind` é `fast`, `even` ou `sharp`. A resposta é binária: 4 bytes com o tamanho do cabeçalho, o cabeçalho em JSON (`number`, `screen`, `screens`, `cursor`, `note`, `width`, `height`, `parts: [[x, y, largura, altura, bytes]]`) e os pedaços em JPEG, na ordem. Com `seen=0` vem a tela inteira. Quem vê pede a próxima imagem só depois de desenhar, então uma rede lenta recebe menos imagens, nunca imagens atrasadas. `note` é `locked`, `administrator`, `failed` ou vazio.
+- `POST /controle/ao-vivo/mao` com `{session, screen, events}`, até 200 por pedido: `move`, `down`, `up` e `click` (`x` e `y` de 0 a 1, `button`, `with`), `wheel` (`x`, `y`), `key` (`key`, `with`) e `text` (`text`). Quem envia nunca repete um pedido que talvez tenha chegado.
+- `GET /controle/ao-vivo/som?session=&seen=`: no mesmo formato, com `{last, failed}` e o som em 16 bits, estéreo, a `rate` amostras por segundo.
+- `POST /controle/ao-vivo/copiar` com `{session, text}` guarda um texto para colar. Sem `text`, responde o que está copiado.
+- `POST /controle/ao-vivo/fechar`. Sem pedidos por 12 segundos, o acesso também termina.
+- `POST /celular/tela`: um JPEG da tela do celular no corpo. Responde `{go}`, falso quando o computador parou de ver. Um corpo vazio avisa que o celular parou. O computador só vê.
+
+Erros: 403 sem permissão ou logo depois de Encerrar, 409 com outro aparelho usando, 410 quando o acesso terminou.
+
+O Windows não deixa um programa comum ver nem tocar na tela de bloqueio e nos pedidos de administrador, e ignora os toques nas janelas abertas como administrador.
+
+## Continuar ligado, copiar e colar e achar o celular
 
 O celular só pergunta, nunca atende. Por isso ele deixa uma pergunta aberta no computador, que responde quando tem algo
 a dizer ou depois de 50 segundos. No PC, isso fica em `taskfy/link/phones.py` e `taskfy/ui/phone_door.py`. No celular,
-em `Linha.java` (a conversa), `Ligacao.java` (as escolhas e o que fazer), `LigacaoService.java` (o aviso fixo que
-mantém tudo vivo) e `AvisosService.java` (a leitura dos avisos).
+em `Linha.java` (a conversa), `Ligacao.java` (as escolhas e o que fazer) e `LigacaoService.java` (o aviso fixo que
+mantém tudo vivo com o aplicativo fechado).
+
+**No computador**, fechar a janela esconde o Taskfy no ícone ao lado do relógio, e a conexão continua. Sair do Taskfy,
+no menu do ícone ou em Configurações, encerra de verdade. Abrir junto com o Windows é opcional
+(`taskfy/integrations/system/startup.py`).
+
+**No celular**, a ligação começa sozinha com o primeiro computador e pode ser desligada em Mais, Celular e computador.
+Se ela cai, tenta de novo em segundos, depois a cada 2 minutos e, passada meia hora, a cada 10. Acender a tela, trocar de
+rede ou reiniciar o celular faz tentar na hora. O Android ainda pode encerrar tudo com Forçar parada, com Parar na lista
+de aplicativos ativos ou pelo limite de bateria do fabricante. Os dados sincronizam com o aplicativo aberto e no momento
+em que ele sai da tela.
 
 | Pedido | O que faz |
 |---|---|
@@ -111,17 +140,15 @@ mantém tudo vivo) e `AvisosService.java` (a leitura dos avisos).
 | `GET /celular/imagem/<id>` | Entrega a imagem que o computador copiou |
 
 A ligação leva `line` (a conversa conhecida), `done` (o último pedido feito), `wants` (o que o computador queria),
-`allows` (o que o celular permite), `notices` (`all`, `items` e `gone`), `results` e `wait` (quanto a resposta pode
-esperar). A resposta traz `line`, `wants` e `events`: `ring`, `quiet`, `reply`, `dismiss` e `clip`. Um pedido volta até
-o celular confirmar o número dele, e o celular faz cada número uma vez só. Novidades vão com `wait` 0, porque só valem
-como entregues depois da resposta. Os avisos ficam na memória do computador e somem quando o Taskfy fecha.
+`allows` (o que o celular permite), `results` e `wait` (quanto a resposta pode esperar). A resposta traz `line`,
+`wants` e `events`: `ring`, `quiet` e `clip`. Um pedido volta até
+o celular confirmar o número dele, e o celular faz cada número uma vez só. `results` vai com
+`wait` 0, porque só vale como entregue depois da resposta.
 
-Cada parte precisa estar ligada nos dois aparelhos. Só saem do celular os avisos dos aplicativos escolhidos. Um aviso
-que parece ter um código ou uma senha vai sem o texto, e o que parece ser uma senha não é copiado sozinho: as regras
-estão em `taskfy/core/private_text.py` e `Segredos.java`, conferidas com os mesmos exemplos.
+Copiar e colar precisa estar ligado nos dois aparelhos. O que parece ser uma senha não é copiado sozinho: as regras estão em `taskfy/core/private_text.py` e `Segredos.java`, conferidas com os mesmos exemplos.
 
-O aplicativo tem duas versões, com a mesma assinatura. A `simples` não pede para ler os avisos, porque o Play Protect
-pode recusar a instalação de quem pede isso fora da loja. A `avisos` pede. Uma instala por cima da outra.
+As notificações do celular não são lidas nem mandadas, por escolha. Um aplicativo antigo que ainda as mande é ignorado, e
+elas não são guardadas.
 
 ## Fora de casa
 

@@ -21,7 +21,7 @@ export function render(place) {
       row({ name: 'devices', title: 'Controlar o computador', detail: 'Janelas, tela, programas, som e desligar', onclick: go('controle') })),
     linked > 0 && h('h2', { class: 'secao' }, 'No computador'),
     linked > 0 && h('div', { class: 'lista' },
-      row({ name: 'phone', title: 'Celular e computador', detail: ligacao.on() ? 'Avisos, copiar e colar e achar o celular' : 'Avisos e copiar e colar, desligados', onclick: go('ligacao') }),
+      row({ name: 'phone', title: 'Celular e computador', detail: ligacao.on() ? 'Ligados mesmo com o aplicativo fechado' : 'Ligação, copiar e colar e achar o celular', onclick: go('ligacao') }),
       row({ name: 'routine', title: 'Rotinas', detail: 'Um toque prepara o computador e a casa', onclick: go('rotinas') }),
       row({ name: 'broadcast', title: 'Discord e OBS', detail: 'Microfone, cenas e gravação', onclick: go('transmissao') }),
       row({ name: 'lamp', title: 'Casa', detail: 'Luzes, tomadas e TV', onclick: go('casa') }),
@@ -96,12 +96,14 @@ function threat() {
   wanted.addEventListener('change', () => dados.set('threat', wanted.checked))
   const pace = select(Object.entries(ameaca.PACES).map(([key, [text]]) => [key, text]), ameaca.pace())
   pace.addEventListener('change', () => dados.set('threatPace', pace.value))
+  const game = select([['', 'Sortear'], ...Object.entries(ameaca.GAMES).map(([key, [text]]) => [key, text])], ameaca.game())
+  game.addEventListener('change', () => dados.set('threatGame', game.value))
   const loud = h('input', { type: 'range', class: 'form-range', min: 0, max: 100, step: 5, value: volume() })
   loud.addEventListener('change', () => dados.set('threatVolume', Number(loud.value)))
   const { close } = sheet('Modo ameaça',
-    h('p', {}, 'De vez em quando ela se vira contra você e a tela vira um jogo de nave. O botão Voltar sai na hora, e nada do que você fazia se perde.'),
+    h('p', {}, 'De vez em quando ela se vira contra você e a tela vira um jogo de nave ou de música. O botão Voltar sai na hora, e nada do que você fazia se perde.'),
     h('div', { class: 'lista' }, row({ title: 'Aparecer sem avisar', end: h('span', { class: 'form-switch' }, wanted) })),
-    field('Frequência', pace), field('Volume dos sons', loud, 'Tem sons assustadores. Não muda o volume do celular.'),
+    field('Frequência', pace), field('Jogo', game), field('Volume dos sons', loud, 'Tem sons assustadores. Não muda o volume do celular.'),
     h('p', { class: 'text-secondary' }, 'Fica desativado durante foco, revisão, leitura, vídeo, treino, conversa e outras tarefas, com um aviso no canto. Com as animações do celular desligadas, só aparece quando você chama.'),
     h('div', { class: 'acoes' }, button('Provocar agora', () => {
       close()

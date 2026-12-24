@@ -368,6 +368,7 @@ class AgentProject:
     folder: str
     instructions: str
     created_at: str
+    agent: str = ""  # Of the new conversations of this project. Empty for the agent of Taskfy.
 
     @classmethod
     def from_row(cls, row: Row) -> AgentProject:
@@ -386,6 +387,7 @@ class AgentThread:
     usage_total: str
     created_at: str
     updated_at: str
+    agent: str = ""
 
     @classmethod
     def from_row(cls, row: Row) -> AgentThread:

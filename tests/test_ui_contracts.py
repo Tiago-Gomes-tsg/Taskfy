@@ -95,12 +95,12 @@ def test_runtime_preferences_are_saved_from_settings(qt_app, services):
     try:
         settings = window.pages["settings"]
         settings.refresh()
-        settings.keep_running.setChecked(True)
+        settings.keep_running.setChecked(False)
         settings.start_minimized.setChecked(True)
         settings.background_notifications.setChecked(False)
         qt_app.processEvents()
 
-        assert services.settings_service.get_bool("runtime.keep_running_on_close") is True
+        assert services.settings_service.get_bool("runtime.keep_running_on_close", True) is False
         assert services.settings_service.get_bool("runtime.start_minimized") is True
         assert services.settings_service.get_bool("runtime.background_notifications", True) is False
         assert window.tray is not None

@@ -29,11 +29,17 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- A ligação com o computador com o aplicativo fechado. Só liga depois que a pessoa permite. -->
+        <!-- A ligação com o computador com o aplicativo fechado. Só liga com um computador conectado, e a pessoa pode desligar. -->
         <service
             android:name=".LigacaoService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- A tela deste celular em um computador. O Android pergunta à pessoa toda vez. -->
+        <service
+            android:name=".TelaService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <receiver
             android:name=".LigarReceiver"
@@ -101,6 +107,10 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Só para perguntar se a pessoa quer tirar o limite de bateria do Taskfy. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Tela deste celular no computador -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- Leitura do QR code, câmera e testes. O sistema pergunta na hora do uso. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -110,11 +120,6 @@
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
-        </intent>
-        <!-- A lista de aplicativos em que a pessoa escolhe de quais quer ver os avisos. -->
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
     <uses-feature android:name="android.hardware.camera" android:required="false" />

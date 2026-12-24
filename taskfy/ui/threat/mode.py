@@ -28,7 +28,9 @@ from taskfy.ui.themes import theme
 
 ON = "threat.on"
 PACE = "threat.pace"
-BEST = "threat.best"
+GAME = "threat.game"
+# Each game with its name and where its record is. Without a choice, one of them is drawn each time.
+GAMES = {"ship": ("Nave", "threat.best"), "music": ("Música", "threat.best_music")}
 # Minutes of use between two appearances, on average, and the fewest of them.
 PACES = {"rare": ("Raramente", 240, 60), "normal": ("Às vezes", 90, 25), "often": ("Toda hora", 25, 8)}
 USUAL_PACE = "normal"
@@ -48,11 +50,18 @@ BUSY_PAGES = {
     "security": "a Segurança está aberta",
     "camera": "a Câmera está aberta",
     "devices": "Aparelhos está aberto",
+    "remote": "a Tela remota está aberta",
     "phone": "Celular está aberto",
     "evolution": "a Autoevolução está aberta",
     "account": "a Conta está aberta",
     "backup": "o Backup está aberto",
 }
+
+
+def game_of(settings) -> str:
+    """Empty when it is drawn each time."""
+    game = settings.get(GAME, "")
+    return game if game in GAMES else ""
 
 
 def pace_of(settings) -> str:
@@ -236,8 +245,6 @@ class ThreatMode(QObject):
         self._noise.prepare(volume_of(self.settings), lambda: self._open(asked))
 
     def _open(self, asked: bool) -> None:
-        from taskfy.ui.threat.show import ThreatShow
-
         self._starting = False
         # The sounds took a moment, and the user may have started something else.
         if self.show or self._dialog_open() or (not asked and (not self._in_front() or self.reason() or self._bad_moment())):
@@ -247,20 +254,25 @@ class ThreatMode(QObject):
         self.notice.hide()
         eye = window.companion
         start = QRect(eye.pos(), eye.size()) if eye.isVisible() else None
-        self.show = ThreatShow(window.centralWidget(), window.agent_state.name, self._noise, best=self.best(), start=start)
-        self.show.closed.connect(lambda best: self._closed(best, asked))
+        game = game_of(self.settings) or self.chance.choice(list(GAMES))
+        if game == "music":
+            from taskfy.ui.threat.music_show import MusicShow as Show
+        else:
+            from taskfy.ui.threat.show import ThreatShow as Show
+        self.show = Show(window.centralWidget(), window.agent_state.name, self._noise, best=self.best(game), start=start)
+        self.show.closed.connect(lambda best: self._closed(game, best, asked))
 
-    def best(self) -> int:
+    def best(self, game: str) -> int:
         try:
-            return int(self.settings.get(BEST, "0"))
+            return int(self.settings.get(GAMES[game][1], "0"))
         except (TypeError, ValueError):
             return 0
 
-    def _closed(self, best: int, asked: bool) -> None:
+    def _closed(self, game: str, best: int, asked: bool) -> None:
         self.show = None
         self._before = time.monotonic()
-        if best > self.best():
-            self.settings.set(BEST, str(best))
+        if best > self.best(game):
+            self.settings.set(GAMES[game][1], str(best))
         if not asked and not self._dialog_open():
             self.window.toast(f"{self.window.agent_state.name} voltou ao normal.", "Não aparecer mais", self.turn_off)
 

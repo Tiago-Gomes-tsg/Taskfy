@@ -18,17 +18,17 @@ class AgentRepository(BaseRepository):
             row = connection.execute("SELECT * FROM agent_projects WHERE id = ?", (project_id,)).fetchone()
         return AgentProject.from_row(row) if row else None
 
-    def save_project(self, project_id: int | None, name: str, folder: str, instructions: str) -> int:
+    def save_project(self, project_id: int | None, name: str, folder: str, instructions: str, agent: str = "") -> int:
         with self.scope() as connection:
             if project_id is None:
                 cursor = connection.execute(
-                    "INSERT INTO agent_projects (name, folder, instructions, created_at) VALUES (?, ?, ?, ?)",
-                    (name, folder, instructions, utc_now_iso()),
+                    "INSERT INTO agent_projects (name, folder, instructions, agent, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (name, folder, instructions, agent, utc_now_iso()),
                 )
                 return int(cursor.lastrowid)
             connection.execute(
-                "UPDATE agent_projects SET name = ?, folder = ?, instructions = ? WHERE id = ?",
-                (name, folder, instructions, project_id),
+                "UPDATE agent_projects SET name = ?, folder = ?, instructions = ?, agent = ? WHERE id = ?",
+                (name, folder, instructions, agent, project_id),
             )
         return project_id
 
@@ -48,20 +48,20 @@ class AgentRepository(BaseRepository):
             row = connection.execute("SELECT * FROM agent_threads WHERE id = ?", (thread_id,)).fetchone()
         return AgentThread.from_row(row) if row else None
 
-    def create_thread(self, project_id: int | None, engine: str, title: str, model: str, mode: str) -> int:
+    def create_thread(self, project_id: int | None, engine: str, title: str, model: str, mode: str, agent: str = "") -> int:
         now = utc_now_iso()
         with self.scope() as connection:
             cursor = connection.execute(
                 """
-                INSERT INTO agent_threads (project_id, engine, title, model, mode, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO agent_threads (project_id, engine, title, model, mode, agent, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (project_id, engine, title, model, mode, now, now),
+                (project_id, engine, title, model, mode, agent, now, now),
             )
         return int(cursor.lastrowid)
 
-    def update_thread(self, thread_id: int, **changes: str) -> None:
-        allowed = {"title", "session_id", "model", "mode", "usage_total", "updated_at"}
+    def update_thread(self, thread_id: int, **changes: str | int | None) -> None:
+        allowed = {"project_id", "agent", "title", "session_id", "model", "mode", "usage_total", "updated_at"}
         columns = [name for name in changes if name in allowed]
         with self.scope() as connection:
             connection.execute(
@@ -91,6 +91,15 @@ class AgentRepository(BaseRepository):
             )
             connection.execute("UPDATE agent_threads SET updated_at = ? WHERE id = ?", (now, thread_id))
         return int(cursor.lastrowid)
+
+    def add_messages(self, thread_id: int, messages: list[tuple[str, str, str]]) -> None:
+        """Role, text and detail of the messages of a conversation that began somewhere else."""
+        now = utc_now_iso()
+        with self.scope() as connection:
+            connection.executemany(
+                "INSERT INTO agent_messages (thread_id, role, text, detail, created_at) VALUES (?, ?, ?, ?, ?)",
+                [(thread_id, *message, now) for message in messages],
+            )
 
     def update_message(self, message_id: int, text: str, detail: str) -> None:
         with self.scope() as connection:

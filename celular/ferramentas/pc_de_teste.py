@@ -152,9 +152,9 @@ class FakeAgent:
 
     def __init__(self, emit):
         self.emit = emit
-        emit(events.Started("sessao"))
 
     def prompt(self, text: str) -> None:
+        self.emit(events.Started("sessao"))
         self.emit(events.ToolStarted("t1", "Ler: notas.txt", "file_path: notas.txt"))
         self.emit(events.ToolFinished("t1", True, "Comprar pão"))
         options = (events.Option("allow", "Permitir"), events.Option("deny", "Recusar", allow=False))
@@ -229,6 +229,7 @@ def start_control(services, app, root: Path) -> None:
         make_song(root / f"{name}.wav", 20, 20)
     app.audio.enqueue([root / "Chuva calma.wav", root / "Trilha para estudar.wav"])
     app.control = control_remote.ControlDoor(services, app.audio)
+    start_remote(services, app)
     start_leisure(services, app, root)
 
 
@@ -355,19 +356,110 @@ def start_world(services) -> None:
 def start_app():
     """Uma interface sem janela. A área de transferência dela é só dela, nunca a deste computador."""
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QApplication
 
-    return QGuiApplication([])
+    return QApplication([])
 
 
 def start_phone(services, app) -> None:
-    from taskfy.integrations.system import session
     from taskfy.ui.phone_door import PhoneDoor
 
-    session.is_locked = lambda: False
     app.phone, app.said = PhoneDoor(services), []
     app.phone.said.connect(lambda text, address: app.said.append([text, address]))
-    app.phone.arrived.connect(lambda new: app.said.extend([f"{item.name}: {item.text}", ""] for item in new))
+
+
+def start_remote(services, app) -> None:
+    """A tela ao vivo de mentira: nada aqui vê a tela, mexe no mouse, digita nem ouve este computador."""
+    import numpy as np
+    from PySide6.QtGui import QGuiApplication
+
+    from taskfy.integrations.system import hands, loopback, screen
+    from taskfy.ui.screen_remote import ScreenDoor
+
+    down, across = np.mgrid[0:720, 0:1280]
+    picture = np.stack([across // 6, down // 4, (across + down) // 8 + 40, across * 0 + 255], axis=2).astype(np.uint8)
+    picture[200:520, 340:940] = 245
+    picture[200:236, 340:940] = (120, 70, 40, 255)
+
+    class Grabber:
+        def __init__(self, monitor):
+            self.monitor = monitor
+
+        def grab(self):
+            moving = picture[: self.monitor.height, : self.monitor.width].copy()
+            place = int(time.monotonic() * 60) % 500
+            moving[400:440, 360 + place : 400 + place] = (60, 160, 30, 255)
+            return moving
+
+        def close(self):
+            pass
+
+    class Listener:
+        failed = False
+
+        def after(self, seen, wait=1.0):
+            time.sleep(0.05)
+            return seen + 1, b"\1\0\2\0" * 1200
+
+        def close(self):
+            pass
+
+    def send(items) -> int:
+        for item in items:
+            mouse, key = item.what.mouse, item.what.key
+            if item.kind == 0:
+                data = mouse.data if mouse.data < 2**31 else mouse.data - 2**32
+                app.touched.append(["mouse", mouse.flags & 0x1FFF, data])
+            elif key.flags & 4:
+                app.touched.append(["letter", chr(key.scan), bool(key.flags & 2)])
+            else:
+                app.touched.append(["key", key.code, bool(key.flags & 2)])
+        return len(items)
+
+    app.touched = []
+    screen.monitors = lambda: [screen.Monitor(0, 0, 1280, 720, True), screen.Monitor(1280, 0, 640, 480)]
+    screen.cursor = lambda: (640, 180)
+    screen.out_of_reach = screen.front_is_administrator = lambda: False
+    screen.stay_awake = lambda: None
+    screen.Grabber, loopback.Listener, hands.send = Grabber, Listener, send
+    hands._whole_desktop = lambda: (0, 0, 1920, 720)
+    hands._swapped = lambda: False
+    app.remote = ScreenDoor(services)
+    app.remote.sign.tell = lambda _name, _controls: None
+    app.remote.sign.show = lambda: None
+    app.shown = []
+    app.remote.phone_showed.connect(lambda _device, _name, image: app.shown.append([image.width(), image.height()]))
+    app.clipboard = QGuiApplication.clipboard
+
+
+def remote_command(services, app, value) -> object:
+    name, *values = value
+    device = next((peer.device_id for peer in services.link.devices()), "")
+
+    def work(_request) -> dict:
+        if name == "allow":
+            app.remote.allow(device, *values)
+        elif name == "stop":
+            app.remote.stop()
+        elif name == "again":
+            app.remote._closed_until.clear()
+        elif name == "stop_phone":
+            app.remote.stop_phone(device)
+        elif name == "copy":
+            app.clipboard().setText(*values)
+        elif name == "copied":
+            return {"answer": app.clipboard().text()}
+        return {}
+
+    if name == "touched":
+        touched, app.touched[:] = list(app.touched), []
+        return touched
+    if name == "shown":
+        shown, app.shown[:] = list(app.shown), []
+        return shown
+    if name == "open":
+        return app.remote.session is not None
+    return app.remote._here(work)(None).get("answer")
 
 
 def phone_command(app, value) -> object:
@@ -378,9 +470,8 @@ def phone_command(app, value) -> object:
     if name == "turn":
         return door.turn(*values)
     if name == "see":
-        notices = [[item.key, item.name, item.title, item.text, item.can_reply, item.hidden] for item in door.phones.notices()]
         said, app.said = app.said, []
-        return {"notices": notices, "said": said, "allows": [part for part in ("notices", "clip", "ring") if door.phones.allows(phone, part)]}
+        return {"said": said, "allows": [part for part in ("clip", "ring") if door.phones.allows(phone, part)]}
     if name in ("copy", "paint"):
 
         def copy(_request) -> dict:
@@ -401,6 +492,8 @@ def phone_command(app, value) -> object:
 def start_agent(services, app):
     """O agente vive na thread da interface, então o programa precisa de uma."""
     from taskfy.integrations.agents.plugins import Plugin
+    from taskfy.integrations.agents.profiles import ClaudeProfiles
+    from taskfy.integrations.agents.sessions import ClaudeSessions
     from taskfy.ui.agent_remote import ALLOWED, AgentDoor
     from taskfy.ui.agent_runner import AgentRunner
 
@@ -409,6 +502,15 @@ def start_agent(services, app):
     service._program = lambda key: "x" if key == "claude" else ""
     service.settings.set(ALLOWED, "true")
     service.remember_offer("claude", (("default", "Padrão"),), (events.Command("revisar", "Revisa o código"),))
+    service.profiles = ClaudeProfiles(service.folder / "claude" / "agents", service.folder / "removidos")
+    service.sessions = ClaudeSessions(service.folder / "claude" / "projects")
+    outside = service.sessions.folder / "C--site"
+    outside.mkdir(parents=True)
+    lines = [{"type": "user", "cwd": "", "message": {"content": "Corrija o menu do site"}},
+             {"type": "assistant", "message": {"content": [{"type": "text", "text": "Corrigi."}]}}]
+    (outside / "11111111-2222-3333-4444-555555555555.jsonl").write_text(
+        "\n".join(json.dumps(line, separators=(",", ":")) for line in lines), encoding="utf-8"
+    )
     service.save_project(None, "Site da escola", "", "Responda curto")
     found = {
         "a@loja": Plugin("a@loja", "notas", "loja", "Escreve notas", "1.0", installed=True, enabled=True),
@@ -489,6 +591,8 @@ def main() -> None:
                 return [[item.text, item.place] for item in split(value, "p. 1")]
             if command == "phone":
                 return phone_command(app, value)
+            if command == "remote":
+                return remote_command(services, app, value)
             if command == "controlled":
                 return app.done
             if command == "control":
@@ -598,6 +702,8 @@ def main() -> None:
 
         if "--com-agente" in sys.argv or "--com-celular" in sys.argv:
             app = start_app()
+            from PySide6.QtCore import QMetaObject, Qt
+
             start_phone(services, app)
             if "--com-agente" in sys.argv:
                 start_agent(services, app)
@@ -605,7 +711,8 @@ def main() -> None:
 
             def listen_and_quit() -> None:
                 listen()
-                app.quit()
+                # Com janelas, o programa só fecha se o pedido chegar pela thread da interface.
+                QMetaObject.invokeMethod(app, "quit", Qt.ConnectionType.QueuedConnection)
 
             Thread(target=listen_and_quit, daemon=True).start()
             app.exec()

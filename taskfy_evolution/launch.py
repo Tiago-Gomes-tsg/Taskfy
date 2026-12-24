@@ -62,10 +62,10 @@ def confirm(store: Store) -> bool:
     return bool(store.read()["trial"]) and store.update(change)
 
 
-def open_again(after: int) -> None:
+def open_again(after: int, *more: str) -> None:
     """Start Taskfy again. The new one waits for the process `after` to end."""
     subprocess.Popen(
-        [*runtime.own_command(), AFTER, str(after)],
+        [*runtime.own_command(), AFTER, str(after), *more],
         env=runtime.user_env(),
         cwd=Path.home() if runtime.FROZEN else runtime.ROOT,
         close_fds=True,

@@ -145,6 +145,12 @@ public class LigacaoService extends Service {
         }).start();
     }
 
+    /** A pessoa tirou o Taskfy da lista dos abertos. A ligação continua. */
+    @Override
+    public void onTaskRemoved(Intent intent) {
+        Ligacao.de(this).conferir();
+    }
+
     @Override
     public void onDestroy() {
         if (atual == this) atual = null;

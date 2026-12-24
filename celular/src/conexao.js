@@ -208,6 +208,38 @@ export const ask = async (id, method, path, data) =>
   id === HERE ? (await import('./agente/aqui.js')).ask(method, path, data) : attempt(id, async (target) =>
     parseReply(await ponte.request({ ...target, method, path, body: data === undefined ? undefined : JSON.stringify(data) })))
 
+/**
+ * Um caminho para muitos pedidos seguidos ao mesmo aparelho. O primeiro, `path`, acha o endereço e a senha.
+ * `get` devolve bytes sem passar por texto. `post` nunca se repete sozinho.
+ */
+export const direct = (id, path) => attempt(id, async (target) => {
+  const post = async (where, data) => parseReply(await ponte.request({ ...target, method: 'POST', path: where, body: JSON.stringify(data) }))
+  const answer = await post(path, {})
+  const url = await ponte.directUrl(target)
+  return {
+    answer, post,
+    async get(where) {
+      const reply = await (await fetch(`${url}?p=${encodeURIComponent(where)}`, { cache: 'no-store' })).arrayBuffer()
+      // Os dois primeiros bytes são o número da resposta do outro aparelho.
+      const status = new DataView(reply).getUint16(0)
+      const body = reply.slice(2)
+      if (status >= 400) parseReply({ status, body: new TextDecoder().decode(body) })
+      online.set(id, Date.now())
+      return body
+    },
+  }
+})
+
+/** O computador passa a ver a tela deste celular, até alguém parar. Devolve se a pessoa deixou. */
+export async function showScreen(id) {
+  // Primeiro acha o endereço, para o Android perguntar uma vez só.
+  const target = await attempt(id, async (found) => {
+    parseReply(await ponte.request({ ...found, method: 'GET', path: '/controle' }))
+    return found
+  })
+  return (await ponte.showScreen({ ...target, name: peers().find((peer) => peer.id === id)?.name })).on
+}
+
 // Sincronizar
 
 export function sync() {

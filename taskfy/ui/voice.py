@@ -80,6 +80,32 @@ class Microphone(QObject):
         return sound
 
 
+def open_output(parent: QObject, rate: int, volume: float, buffer: int):
+    """A place to write sound of 16 bits, with the rate and the channels it takes. `buffer` is in microseconds."""
+    try:
+        from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+    except ImportError:
+        return None
+    device = QMediaDevices.defaultAudioOutput()
+    if device.isNull():
+        return None
+    audio = QAudioFormat()
+    audio.setSampleRate(rate)
+    audio.setChannelCount(1)
+    audio.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+    if not device.isFormatSupported(audio):
+        audio = device.preferredFormat()
+        audio.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+    sink = QAudioSink(device, audio, parent)
+    sink.setBufferSize(audio.bytesForDuration(buffer))
+    sink.setVolume(volume)
+    stream = sink.start()
+    if stream is None:
+        sink.deleteLater()
+        return None
+    return sink, stream, audio.sampleRate(), audio.channelCount()
+
+
 class Speaker(QObject):
     """Reads aloud with the voice of the eye, which is made here. The first sentence starts while the others are made."""
 
@@ -144,28 +170,10 @@ class Speaker(QObject):
         return True
 
     def _open(self, volume: float) -> bool:
-        try:
-            from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
-        except ImportError:
+        if not (output := open_output(self, DATA["rate"], volume, 300_000)):
             return False
-        device = QMediaDevices.defaultAudioOutput()
-        if device.isNull():
-            return False
-        audio = QAudioFormat()
-        audio.setSampleRate(DATA["rate"])
-        audio.setChannelCount(1)
-        audio.setSampleFormat(QAudioFormat.SampleFormat.Int16)
-        if not device.isFormatSupported(audio):
-            audio = device.preferredFormat()
-            audio.setSampleFormat(QAudioFormat.SampleFormat.Int16)
-        self._rate, self._channels = audio.sampleRate(), audio.channelCount()
-        self._sink = QAudioSink(device, audio, self)
-        self._sink.setBufferSize(audio.bytesForDuration(300_000))
-        self._sink.setVolume(volume)
-        self._stream = self._sink.start()
-        if self._stream is None:
-            self._close()
-        return self._sink is not None
+        self._sink, self._stream, self._rate, self._channels = output
+        return True
 
     def _fit(self, sound: bytes, rate: int) -> bytes:
         """In the rate and the channels of an output that only takes its own."""

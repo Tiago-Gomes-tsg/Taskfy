@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "taskfy"
-version = "2.26.1"
+version = "2.27.0"
 description = "Taskfy desktop local-first task manager with focus, calendar, music, books and flashcards."
 requires-python = ">=3.11"
 dependencies = [

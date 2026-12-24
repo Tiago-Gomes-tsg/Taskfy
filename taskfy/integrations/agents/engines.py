@@ -66,6 +66,9 @@ ENGINES = {
 }
 
 
+PLANS = {"pro": "Pro", "max": "Max", "ultra": "Ultra", "team": "Team", "enterprise": "Enterprise"}
+
+
 def find_program(name: str) -> str:
     """Path of a program, also when it was installed after Taskfy started and PATH is outdated.
 
@@ -102,7 +105,8 @@ def open_console(program: str, *arguments: str) -> None:
     )
 
 
-def claude_signed_in(program: str) -> bool:
+def claude_signed_in(program: str) -> str:
+    """The plan of the account, or how else it is signed in. Empty when it is not."""
     try:
         answer = subprocess.run(
             [program, "auth", "status"],
@@ -115,9 +119,22 @@ def claude_signed_in(program: str) -> bool:
             creationflags=NO_WINDOW,
             check=False,
         )
-        return bool(json.loads(answer.stdout).get("loggedIn"))
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return False
+        found = json.loads(answer.stdout)
+        return str(found.get("subscriptionType") or found.get("authMethod") or "conta") if found.get("loggedIn") else ""
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return ""
+
+
+def claude_note(account: str) -> str:
+    """What pays for the messages. A key on the computer is used by Claude Code before the plan."""
+    if any(clean_env().get(name) for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")):
+        return (
+            "Há uma chave de API nas variáveis do Windows (ANTHROPIC_API_KEY), e o Claude Code a usa antes do plano."
+            " Para usar só o plano, apague essa variável e abra o Taskfy de novo."
+        )
+    if account in PLANS:
+        return f"Usando o seu plano {PLANS[account]}, dentro dos limites dele. Nenhuma chave de API é usada."
+    return "Conectado."
 
 
 class HermesHome:

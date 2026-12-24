@@ -10,6 +10,7 @@ import psutil
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
+from taskfy.integrations.system import startup
 from taskfy_evolution.launch import open_again
 
 GIB = 1024**3
@@ -86,7 +87,8 @@ class EvolutionWatch(QObject):
         return not (working or focus or self.window.audio_controller.is_playing() or self.window._modal_open())
 
     def restart(self) -> None:
-        open_again(os.getpid())
+        # Whoever left it in the tray does not want a window to appear.
+        open_again(os.getpid(), *([] if self.window.isVisible() else [startup.FLAG]))
         self.window.quit_from_tray()
 
     def _closing(self) -> None:

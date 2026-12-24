@@ -70,6 +70,64 @@ def controlled(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def pretend_screen(monkeypatch):
+    """The tests must never see the screen, move the mouse, type or listen on the computer that runs them."""
+    import numpy as np
+
+    from taskfy.integrations.system import hands, loopback, screen
+
+    class Pretend:
+        monitors = [screen.Monitor(0, 0, 640, 384, True), screen.Monitor(640, 0, 320, 320)]
+        picture = np.full((384, 640, 4), 90, np.uint8)
+        cursor = (320, 96)
+        locked = administrator = False
+        done: list = []
+        open = 0
+
+    pretend = Pretend()
+    pretend.done = []
+
+    class Grabber:
+        def __init__(self, monitor):
+            self.monitor = monitor
+            pretend.open += 1
+
+        def grab(self):
+            return pretend.picture[: self.monitor.height, : self.monitor.width]
+
+        def close(self):
+            pretend.open -= 1
+
+    class Listener:
+        failed = False
+
+        def __init__(self):
+            pretend.done.append("listen")
+
+        def after(self, seen, wait=1.0):
+            return seen + 1, b"\1\0\2\0" * 100
+
+        def close(self):
+            pretend.done.append("deaf")
+
+    def send(items):
+        pretend.done += items
+        return len(items)
+
+    monkeypatch.setattr(screen, "monitors", lambda: list(pretend.monitors))
+    monkeypatch.setattr(screen, "cursor", lambda: pretend.cursor)
+    monkeypatch.setattr(screen, "out_of_reach", lambda: pretend.locked)
+    monkeypatch.setattr(screen, "front_is_administrator", lambda: pretend.administrator)
+    monkeypatch.setattr(screen, "stay_awake", lambda: None)
+    monkeypatch.setattr(screen, "Grabber", Grabber)
+    monkeypatch.setattr(loopback, "Listener", Listener)
+    monkeypatch.setattr(hands, "send", send)
+    monkeypatch.setattr(hands, "_whole_desktop", lambda: (0, 0, 960, 384))
+    monkeypatch.setattr(hands, "_swapped", lambda: False)
+    return pretend
+
+
+@pytest.fixture(autouse=True)
 def asked_outside(monkeypatch):
     """The tests must never open a game, change the wallpaper, or sign in on the computer that runs them."""
     from taskfy.core.services import spotify_service

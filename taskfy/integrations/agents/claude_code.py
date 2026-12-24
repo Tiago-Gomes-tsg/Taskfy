@@ -86,7 +86,11 @@ class ClaudeAgent:
         if launch.model:
             arguments += ["--model", launch.model]
         if launch.session_id:
-            arguments += ["--resume", launch.session_id]
+            arguments += ["--resume", launch.session_id, *(["--fork-session"] if launch.fork else [])]
+        if launch.agent:
+            arguments += ["--agent", launch.agent]
+        if launch.reads:
+            arguments += ["--add-dir", launch.reads]
         if launch.instructions:
             path = folder / "instrucoes.md"
             path.write_text(launch.instructions, encoding="utf-8")
@@ -250,16 +254,7 @@ class ClaudeAgent:
 
     def _finish(self, message: dict) -> None:
         self._busy = False
-        usage = tuple(
-            Tokens(
-                model,
-                int(item.get("inputTokens") or 0) + int(item.get("cacheCreationInputTokens") or 0),
-                int(item.get("outputTokens") or 0),
-                int(item.get("cacheReadInputTokens") or 0),
-                float(item.get("costUSD") or 0),
-            )
-            for model, item in (message.get("modelUsage") or {}).items()
-        )
+        usage = read_usage(message.get("modelUsage") or {})
         error = ""
         if message.get("is_error") and not self._stopping:
             error = str(message.get("result") or "") or "\n".join(map(str, message.get("errors") or []))
@@ -340,6 +335,19 @@ _VERBS = {
 
 def needs_login(error: str) -> bool:
     return any(mark in error.lower() for mark in ("/login", "not logged in", "failed to authenticate"))
+
+
+def read_usage(models: dict[str, dict]) -> tuple[Tokens, ...]:
+    return tuple(
+        Tokens(
+            model,
+            int(item.get("inputTokens") or 0) + int(item.get("cacheCreationInputTokens") or 0),
+            int(item.get("outputTokens") or 0),
+            int(item.get("cacheReadInputTokens") or 0),
+            float(item.get("costUSD") or 0),
+        )
+        for model, item in models.items()
+    )
 
 
 def tool_title(name: str, tool_input: dict) -> str:

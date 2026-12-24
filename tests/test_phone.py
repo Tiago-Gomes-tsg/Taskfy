@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QMimeData
 from PySide6.QtGui import QColor, QGuiApplication, QImage
-from PySide6.QtWidgets import QApplication, QLineEdit
+from PySide6.QtWidgets import QApplication
 
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
@@ -20,17 +20,12 @@ from taskfy.link.errors import LinkError
 from taskfy.link.http import open_request
 from taskfy.link.phones import Phones
 from taskfy.link.service import LinkService
-from taskfy.ui import phone_door
-from taskfy.ui.phone_door import CLIP, NOTICES, OURS, POPUP, PhoneDoor, is_secret, pack
+from taskfy.ui.phone_door import CLIP, OURS, PhoneDoor, is_secret, pack
 from taskfy.ui.windows.main_window import MainWindow
 
 PHONE, TOKEN = "a" * 32, "t" * 43
 SAMPLES = json.loads((Path(__file__).parents[1] / "celular/testes/segredos.json").read_text("utf-8"))
-ALL = {"notices": True, "clip": True, "ring": True}
-
-
-def notice(key="1", **values) -> dict:
-    return {"key": key, "app": "com.zap", "name": "Zap", "title": "Ana", "text": "Oi!", "when": 1766000000000, "reply": True} | values
+ALL = {"clip": True, "ring": True}
 
 
 # What must not travel
@@ -50,7 +45,7 @@ def test_codes_and_passwords_are_noticed():
 def phones():
     told = []
     made = Phones(lambda: dict(made.on), lambda *news: told.append(news))
-    made.on, made.told = {"notices": True, "clip": True}, told
+    made.on, made.told = {"clip": True}, told
     return made
 
 
@@ -60,9 +55,8 @@ def ask(phones, hold=0.0, **data):
 
 def test_a_new_phone_learns_the_line_at_once(phones):
     start = time.monotonic()
-    answer = phones.answer(PHONE, {"allows": ALL, "notices": {"items": [notice()]}}, 30)
+    answer = phones.answer(PHONE, {"allows": ALL}, 30)
     assert answer == {"line": phones.id, "wants": phones.on, "events": []} and time.monotonic() - start < 1
-    assert phones.notices() == []  # It sends everything again, now that it knows the line.
 
 
 def test_the_question_waits_until_there_is_something(phones):
@@ -80,9 +74,9 @@ def test_the_question_waits_until_there_is_something(phones):
         assert waiting.result(3)["events"] == []  # The newer question let the older one go.
         waiting = pool.submit(ask, phones, 10)
         time.sleep(0.1)
-        phones.on["notices"] = False
+        phones.on["clip"] = False
         phones.review()
-        assert waiting.result(3)["wants"] == {"notices": False, "clip": True}
+        assert waiting.result(3)["wants"] == {"clip": False}
 
 
 def test_an_old_ring_does_not_sound_later(phones, monkeypatch):
@@ -94,27 +88,16 @@ def test_an_old_ring_does_not_sound_later(phones, monkeypatch):
     assert [event.get("text") for event in ask(phones)["events"]] == ["b"]
 
 
-def test_notices_come_go_and_only_the_new_ones_are_told(phones):
-    ask(phones, notices={"all": True, "items": [notice(), notice("2", title="Beto")]})
-    assert not [value for subject, value in phones.told if subject == "new"]
-    assert {item.title for item in phones.notices()} == {"Ana", "Beto"}
-    ask(phones, notices={"items": [notice(text="Oi! Tudo bem?"), notice("2", title="Beto")], "gone": []})
-    [new] = [value for subject, value in phones.told if subject == "new"]
-    assert [item.text for item in new] == ["Oi! Tudo bem?"]
-    ask(phones, notices={"gone": ["1"], "items": [notice("3", hidden=True, text="123456")]})
-    assert {item.key: item.text for item in phones.notices()} == {"2": "Oi!", "3": ""}
-    phones.on["notices"] = False
-    phones.review()
-    ask(phones, notices={"all": True, "items": [notice()]})
-    assert phones.notices() == []
-
-
 def test_strange_data_from_the_phone_breaks_nothing(phones):
-    for bad in ("x", {"items": "x", "gone": 3}, {"items": [1, {}, {"key": ""}, {"key": "k", "when": "x"}]}):
-        ask(phones, notices=bad, allows="x", results="x", done="x")
-    assert [item.key for item in phones.notices()] == ["k"]
-    ask(phones, notices={"items": [notice(str(n), text="x" * 9000) for n in range(300)]})
-    assert len(phones.notices()) == 200 and len(phones.notices()[0].text) == 4000
+    ask(phones, allows="x", results="x", done="x")
+    assert not phones.allows(PHONE, "clip")
+
+
+def test_an_older_phone_app_that_sends_notifications_is_ignored(phones):
+    """They stay on the phone by choice, and nothing of them is kept here."""
+    answer = ask(phones, allows={"notices": True, "ring": True}, notices={"all": True, "items": [{"key": "1", "text": "segredo"}]})
+    assert answer["wants"] == {"clip": True} and phones.allows(PHONE, "ring")
+    assert "segredo" not in repr(vars(phones)) and "segredo" not in repr(phones.told)
 
 
 # In the window
@@ -135,7 +118,6 @@ def window(tmp_path, monkeypatch):
     assert app.platformName() != "windows"  # Otherwise this would use the real clipboard.
     monkeypatch.setattr(discovery, "own_addresses", lambda: ["127.0.0.1"])
     monkeypatch.setattr(LinkService, "_work", lambda self: None)
-    monkeypatch.setattr(phone_door.session, "is_locked", lambda: False)
     services = build_services(AppConfig.for_testing(tmp_path))
     link = services.link
     link._preferred_port, link._host, link._discovery_port = 0, "127.0.0.1", 0
@@ -211,9 +193,9 @@ def settle(seconds=0.4):
 def test_nothing_is_on_before_the_person_allows(window):
     pair(window)
     copy("segredo do trabalho")
-    assert poll(window, notices={"all": True, "items": [notice()]})["wants"] == {"notices": False, "clip": False}
+    assert poll(window)["wants"] == {"clip": False}
     settle()
-    assert window.phone_door.phones.notices() == [] and clips(window) == []
+    assert clips(window) == []
     with pytest.raises(LinkError, match="Ligue Copiar e colar"):
         call(window, "POST", "/celular/copiar", {"text": "oi"})
     assert QGuiApplication.clipboard().text() == "segredo do trabalho"
@@ -291,48 +273,6 @@ def test_secret_marks_and_heavy_pictures():
     assert pack(image)[1] == "image/png"
 
 
-def test_notices_appear_are_answered_and_dismissed(window):
-    pair(window)
-    window.show_page("phone")
-    page, door = window.pages["phone"], window.phone_door
-    page.show_notices.click()
-    poll(window, notices={"all": True, "items": []})
-    poll(window, notices={"items": [notice()]})
-    wait(lambda: ("Zap: Ana", "Oi!", "phone") in window.said, 3)
-    [field] = page.list.parentWidget().findChildren(QLineEdit)
-    field.setText("Já vou")
-    field.setFocus()
-    [shown] = door.phones.notices()
-    page.reply(shown, field)
-    events = poll(window)["events"]
-    assert [(item["kind"], item["key"], item["text"]) for item in events] == [("reply", "1", "Já vou")]
-    assert not page._drafts  # The field itself may be gone: the list is drawn again.
-    poll(window, done=events[0]["n"], results=[{"ok": False, "text": "O Zap não aceitou a resposta."}])
-    assert any("não aceitou" in str(item) for item in window.said)
-    door.dismiss(shown)
-    assert [item["kind"] for item in poll(window, done=events[0]["n"])["events"]] == ["dismiss"]
-    assert door.phones.notices() == []
-
-
-def test_a_locked_screen_and_the_switch_keep_popups_away(window, monkeypatch):
-    pair(window)
-    door = window.phone_door
-    door.turn(NOTICES, True)
-    poll(window)
-    monkeypatch.setattr(phone_door.session, "is_locked", lambda: True)
-    poll(window, notices={"items": [notice()]})
-    settle(1.4)
-    monkeypatch.setattr(phone_door.session, "is_locked", lambda: False)
-    door.turn(POPUP, False)
-    poll(window, notices={"items": [notice("2")]})
-    settle(1.4)
-    assert window.said == [] and len(door.phones.notices()) == 2
-    door.turn(POPUP, True)
-    poll(window, notices={"items": [notice("3"), notice("4", hidden=True)]})
-    wait(lambda: window.said, 3)
-    assert window.said == [("2 avisos do celular", "Zap", "phone")]
-
-
 def test_ringing_needs_the_phone_near_and_allowing(window):
     pair(window)
     door = window.phone_door
@@ -358,15 +298,13 @@ def test_the_agent_copies_to_the_phone_only_when_allowed(window):
     assert clips(window) == ["lista de compras"]
 
 
-def test_a_removed_phone_takes_its_notices_away(window):
+def test_a_removed_phone_leaves_the_page(window):
     pair(window)
-    window.phone_door.turn(NOTICES, True)
-    poll(window, notices={"all": True, "items": [notice()]})
-    assert window.phone_door.phones.notices()
+    poll(window)
     window.show_page("phone")
     window.services.link.remove_device(PHONE)
-    wait(lambda: not window.phone_door.phones.notices())
-    assert window.pages["phone"].none.isVisible()
+    wait(lambda: window.pages["phone"].none.isVisible())
+    assert not window.phone_door.phones.met(PHONE)
 
 
 def test_the_door_answers_a_phone_even_with_everything_off(window):

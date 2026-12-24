@@ -1,11 +1,12 @@
 package app.taskfy.celular;
 
 import android.Manifest;
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -18,6 +19,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.view.WindowManager;
+import androidx.activity.result.ActivityResult;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeWebViewClient;
@@ -27,6 +29,7 @@ import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -116,6 +119,8 @@ public class TaskfyLink extends Plugin {
             data.put("seconds", seconds);
             notifyListeners("media", data);
         };
+        TelaService.aviso = (on, name, reason) ->
+            notifyListeners("screen", new JSObject().put("on", on).put("name", name).put("reason", reason));
     }
 
     @Override
@@ -123,6 +128,7 @@ public class TaskfyLink extends Plugin {
         if (voz != null) voz.fechar();
         cancelarEntrada();
         MusicaService.aviso = null;
+        TelaService.aviso = null;
         getContext().stopService(new Intent(getContext(), MusicaService.class));
         trabalho.shutdownNow();
     }
@@ -393,6 +399,82 @@ public class TaskfyLink extends Plugin {
         call.resolve(new JSObject().put("url", RAIZ + "usar/" + token));
     }
 
+    // A tela do computador ao vivo
+
+    private static final String AO_VIVO = "/controle/ao-vivo/";
+
+    @PluginMethod
+    public void directUrl(PluginCall call) {
+        String token = UUID.randomUUID().toString();
+        abertos.put(token, call.getData());
+        call.resolve(new JSObject().put("url", RAIZ + "direto/" + token));
+    }
+
+    private static WebResourceResponse direto(JSObject options, String path) throws IOException {
+        if (options == null || path == null || !path.startsWith(AO_VIVO)) throw new FileNotFoundException();
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        InputStream stream = new Direto(() -> abrir(options, "GET", path, null, null));
+        return new WebResourceResponse("application/octet-stream", null, 200, "OK", headers, stream);
+    }
+
+    /** A tela não apaga enquanto a pessoa usa a do computador. */
+    @PluginMethod
+    public void awake(PluginCall call) {
+        if (Boolean.TRUE.equals(call.getBoolean("on", false))) passando.add(AO_VIVO);
+        else passando.remove(AO_VIVO);
+        acesa();
+        call.resolve();
+    }
+
+    // A tela deste celular no computador
+
+    /** Sem a permissão dos avisos não haveria o botão Parar à vista, então ela vem primeiro. */
+    @PluginMethod
+    public void showScreen(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= 33 && getPermissionState("avisos") != PermissionState.GRANTED) {
+            requestPermissionForAlias("avisos", call, "depoisDoAvisoDaTela");
+        } else perguntarTela(call);
+    }
+
+    @PermissionCallback
+    private void depoisDoAvisoDaTela(PluginCall call) {
+        if (getPermissionState("avisos") == PermissionState.GRANTED) perguntarTela(call);
+        else call.reject("Permita as notificações do Taskfy, para o aviso com o botão Parar aparecer enquanto o computador vê este celular.");
+    }
+
+    private void perguntarTela(PluginCall call) {
+        Intent question = getContext().getSystemService(MediaProjectionManager.class).createScreenCaptureIntent();
+        startActivityForResult(call, question, "depoisDaTela");
+    }
+
+    @ActivityCallback
+    private void depoisDaTela(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.resolve(new JSObject().put("on", false));
+            return;
+        }
+        try {
+            Intent start = TelaService.comecar(getContext(), result.getResultCode(), result.getData(), call.getData().toString());
+            ContextCompat.startForegroundService(getContext(), start);
+            call.resolve(new JSObject().put("on", true));
+        } catch (IllegalStateException error) {
+            call.reject("O Android não deixou mostrar a tela. Tente de novo.", error);
+        }
+    }
+
+    @PluginMethod
+    public void hideScreen(PluginCall call) {
+        TelaService.parar(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void screenState(PluginCall call) {
+        call.resolve(new JSObject().put("on", !TelaService.vendo.isEmpty()).put("name", TelaService.vendo));
+    }
+
     // Sites e servidores que a pessoa adicionou
 
     private static HttpURLConnection abrirSite(JSObject options, String range) throws IOException {
@@ -535,6 +617,7 @@ public class TaskfyLink extends Plugin {
             long total;
             InputStream stream;
             if (parts[0].equals("imagem")) return imagem(abertos.get(parts[1]));
+            if (parts[0].equals("direto")) return direto(abertos.get(parts[1]), request.getUrl().getQueryParameter("p"));
             if (parts[0].equals("arquivo")) {
                 File file = arquivo(parts[1]);
                 JSONObject item;
@@ -757,30 +840,11 @@ public class TaskfyLink extends Plugin {
     public void linkState(PluginCall call) {
         emSegundoPlano(call, () -> {
             Context context = getContext();
-            // Quem acabou de dar o acesso volta para cá, e a ligação começa sem reabrir o aplicativo.
             Ligacao.de(context).iniciar();
             return new JSObject()
-                .put("reads", Ligacao.sabeLer(context))
-                .put("access", Ligacao.podeLer(context))
                 .put("shows", NotificationManagerCompat.from(context).areNotificationsEnabled())
                 .put("free", context.getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(context.getPackageName()))
                 .put("computers", Ligacao.de(context).estado());
-        });
-    }
-
-    /** Os aplicativos que aparecem na tela inicial, para a pessoa escolher. */
-    @PluginMethod
-    public void linkApps(PluginCall call) {
-        emSegundoPlano(call, () -> {
-            PackageManager manager = getContext().getPackageManager();
-            Map<String, JSObject> found = new HashMap<>();
-            Intent open = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-            for (ResolveInfo item : manager.queryIntentActivities(open, 0)) {
-                String id = item.activityInfo.packageName;
-                if (id.equals(getContext().getPackageName()) || found.containsKey(id)) continue;
-                found.put(id, new JSObject().put("id", id).put("name", item.activityInfo.applicationInfo.loadLabel(manager).toString()));
-            }
-            return new JSObject().put("apps", new JSArray(found.values()));
         });
     }
 

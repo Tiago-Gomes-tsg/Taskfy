@@ -10,11 +10,16 @@ test('o aplicativo mira a versão do Android escolhida', () => {
   assert.match(ler('variables.gradle'), /targetSdkVersion = 36\b/);
 });
 
-// O Play Protect pode recusar, fora da loja, a instalação de quem pede para ler os avisos ou o SMS.
-test('só a versão com avisos pede para ler os avisos, e nenhuma pede SMS ou acessibilidade', () => {
-  const comum = ler('app/src/main/AndroidManifest.xml');
-  const avisos = ler('app/src/avisos/AndroidManifest.xml');
-  assert.doesNotMatch(comum, /NOTIFICATION_LISTENER|_SMS|ACCESSIBILITY/);
-  assert.match(avisos, /BIND_NOTIFICATION_LISTENER_SERVICE/);
-  assert.doesNotMatch(avisos, /_SMS|ACCESSIBILITY/);
+// O Play Protect pode recusar, fora da loja, a instalação de quem pede para ler as notificações ou o SMS. E as
+// notificações ficam só no celular, por escolha.
+test('o aplicativo não pede para ler notificações, SMS nem a tela dos outros', () => {
+  const pedidos = ler('app/src/main/AndroidManifest.xml');
+  assert.doesNotMatch(pedidos, /NOTIFICATION_LISTENER|_SMS|ACCESSIBILITY/);
+  assert.doesNotMatch(ler('app/build.gradle'), /productFlavors/);
 });
+
+test('a tela do celular só é mostrada por um serviço do tipo certo, fechado para outros aplicativos', () => {
+  const comum = ler('app/src/main/AndroidManifest.xml')
+  assert.match(comum, /FOREGROUND_SERVICE_MEDIA_PROJECTION/)
+  assert.match(comum, /"\.TelaService"\s+android:exported="false"\s+android:foregroundServiceType="mediaProjection"/)
+})

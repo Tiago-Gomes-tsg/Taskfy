@@ -27,6 +27,7 @@ def main() -> int:
         from PySide6.QtWidgets import QApplication
 
         from taskfy.app.single_instance import SingleInstance
+        from taskfy.integrations.system import startup
         from taskfy.ui.fonts import app_font
         from taskfy.ui.windows.main_window import MainWindow
     except ImportError as exc:
@@ -54,8 +55,10 @@ def main() -> int:
         except OSError:
             logging.getLogger(__name__).exception("A conexão com os outros aparelhos não pôde ser ligada")
     instance.activated.connect(window.open_by_person)
-    if window.should_start_minimized():
-        window.start_minimized_to_tray()
+    if startup.FLAG in sys.argv[1:]:
+        window.start_with_windows()
+    elif window.should_start_minimized():
+        window.hide()
     else:
         window.show()
     QTimer.singleShot(1500, window.prepare_agent)

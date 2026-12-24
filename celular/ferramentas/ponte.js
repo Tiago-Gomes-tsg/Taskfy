@@ -52,7 +52,7 @@ async function openSite({ url, login, authorization, body }, range) {
   throw new Error(reply.status === 404 ? 'O site não encontrou esta página.' : `O site respondeu com um erro (${reply.status}).`)
 }
 
-export function ponte({ folder = '.ponte', discoveryPort = 47811, linkAccess = true } = {}) {
+export function ponte({ folder = '.ponte', discoveryPort = 47811 } = {}) {
   let linked = {}
   const safe = (sha256) => {
     if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('Arquivo inválido.')
@@ -93,6 +93,20 @@ export function ponte({ folder = '.ponte', discoveryPort = 47811, linkAccess = t
       const token = randomBytes(18).toString('hex')
       streams.set(token, options)
       return { url: `/__ponte/usar/${token}` }
+    },
+    async directUrl(options) {
+      const token = randomBytes(18).toString('hex')
+      streams.set(token, options)
+      return { url: `/__ponte/direto/${token}` }
+    },
+    async showScreen() {
+      throw new Error('Só o aplicativo do celular mostra a tela dele.')
+    },
+    async hideScreen() {
+      return {}
+    },
+    async screenState() {
+      return { on: false, name: '' }
     },
     async download({ sha256, name, size, kind, title, ...options }) {
       fs.mkdirSync(folder, { recursive: true })
@@ -175,16 +189,13 @@ export function ponte({ folder = '.ponte', discoveryPort = 47811, linkAccess = t
     async settings() {
       return {}
     },
-    // No navegador não há avisos nem aplicativo fechado. As telas usam estes fatos inventados.
+    // No navegador não existe aplicativo fechado. As telas usam estes fatos inventados.
     async linkSet({ choices }) {
       linked = choices
       return {}
     },
     async linkState() {
-      return { reads: true, access: linkAccess, shows: true, free: false, computers: (linked.peers ?? []).map(({ id }) => ({ id, on: true, problem: '' })) }
-    },
-    async linkApps() {
-      return { apps: [['com.whatsapp', 'WhatsApp'], ['com.nu.production', 'Nubank'], ['org.telegram.messenger', 'Telegram'], ['com.google.android.gm', 'Gmail'], ['com.azure.authenticator', 'Authenticator']].map(([id, name]) => ({ id, name })) }
+      return { shows: true, free: false, computers: (linked.peers ?? []).map(({ id }) => ({ id, on: true, problem: '' })) }
     },
     async downloads() {
       return { files: Object.values(index()) }
@@ -203,10 +214,24 @@ export function ponte({ folder = '.ponte', discoveryPort = 47811, linkAccess = t
   }
 
   async function answer(request, response, next) {
-    const [, root, action, id] = request.url.split('/')
+    const { pathname, searchParams } = new URL(request.url, 'http://ponte')
+    const [, root, action, id] = pathname.split('/')
     if (root !== '__ponte') return next()
     try {
-      if (action === 'usar') {
+      if (action === 'direto') {
+        // Como em Direto.java: dois bytes com o número da resposta e depois o corpo.
+        const prefix = Buffer.alloc(2)
+        response.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+        try {
+          const reply = await connect({ ...streams.get(id), method: 'GET', path: searchParams.get('p') })
+          prefix.writeUInt16BE(reply.statusCode)
+          response.write(prefix)
+          reply.pipe(response)
+        } catch (error) {
+          prefix.writeUInt16BE(599)
+          response.end(Buffer.concat([prefix, Buffer.from(JSON.stringify({ error: error.message }))]))
+        }
+      } else if (action === 'usar') {
         const { headers, ...options } = streams.get(id)
         const range = request.headers.range
         const reply = await connect({ ...options, headers: { ...headers, ...(range ? { Range: range } : {}) } })

@@ -302,8 +302,11 @@ def parse_range(value: str, size: int) -> tuple[int, int] | None:
 class Response:
     """Open reply of another device. Close it, or use it in a `with`."""
 
-    def __init__(self, connection: http.client.HTTPSConnection, raw: http.client.HTTPResponse):
+    def __init__(
+        self, connection: http.client.HTTPSConnection, raw: http.client.HTTPResponse, sent: dict[str, str] | None = None
+    ):
         self._connection = connection
+        self._sent = sent or {}
         self._raw = raw
         self.status = raw.status
         self.headers = raw.headers
@@ -316,6 +319,12 @@ class Response:
 
     def close(self) -> None:
         self._connection.close()
+
+    def keep(self) -> tuple[http.client.HTTPSConnection, dict[str, str]]:
+        """The connection and what identified this device in it, for other requests. See `line.py`."""
+        # By itself it would connect again without looking at the certificate.
+        self._connection.auto_open = 0
+        return self._connection, self._sent
 
     def read(self, size: int | None = None) -> bytes:
         try:
@@ -371,7 +380,7 @@ def open_request(
     try:
         connection.sock.settimeout(timeout)
         connection.request(method, path, body=body, headers=headers or {})
-        response = Response(connection, connection.getresponse())
+        response = Response(connection, connection.getresponse(), headers)
     except (OSError, http.client.HTTPException) as exc:
         connection.close()
         raise UnreachableError() from exc

@@ -16,10 +16,13 @@ export async function load(url, context, next) {
 const { Game, BOSS_LIFE, WAVES } = await import('../src/ameaca/jogo.js')
 const { make, RATE } = await import('../src/ameaca/som.js')
 const { default: RECIPES } = await import('../src/ameaca/sons.json', { with: { type: 'json' } })
-const { BUSY, chance, PACES, reason } = await import('../src/ameaca/modo.js')
+const { AHEAD, chart, lengthOf, MusicGame, SONGS } = await import('../src/ameaca/musica.js')
+const { compose } = await import('../src/ameaca/compor.js')
+const { BUSY, chance, GAMES, PACES, reason } = await import('../src/ameaca/modo.js')
 const dados = await import('../src/dados.js')
 const estado = await import('../src/olho/estado.js')
 
+const songBook = 'from taskfy.ui.threat import music, mode; import json, dataclasses; '
 const python = (code) => JSON.parse(execFileSync(process.env.TASKFY_PYTHON, ['-c', code], {
   cwd: path.resolve(import.meta.dirname, '../..'), encoding: 'utf8', maxBuffer: 1e8, env: { ...process.env, PYTHONUTF8: '1', PYTHONPATH: '.' },
 }))
@@ -116,4 +119,76 @@ test('vem no tempo prometido, e nunca antes do mínimo', () => {
     total += used
   }
   assert.ok(Math.abs(total / times - PACES.normal[1]) < 3)
+})
+
+test('o jogo de música é o mesmo do PC, com as mesmas notas', () => {
+  const book = python(`${songBook}print(json.dumps([[music.length_of(song), [[note.time, note.lane, note.long] for note in music.chart(song)]] for song in music.SONGS]))`)
+  SONGS.forEach((song, at) => {
+    assert.ok(Math.abs(lengthOf(song) - book[at][0]) < 1e-9)
+    assert.deepEqual(chart(song).map(({ time, lane, long }) => [time, lane, long].map((value) => Number(value.toFixed(6)))), book[at][1].map((note) => note.map((value) => Number(value.toFixed(6)))))
+  })
+  assert.deepEqual(Object.keys(GAMES), python(`${songBook}print(json.dumps(list(mode.GAMES)))`))
+  assert.ok(AHEAD > 1)
+})
+
+test('o jogo de música dá os mesmos pontos do PC, passo a passo', () => {
+  // As mesmas ordens dos dois lados: acerta com atraso, deixa passar uma a cada `skip` e às vezes solta antes.
+  const wanted = python(`${songBook}
+out = []
+for number, song in enumerate(music.SONGS):
+    for late, skip in ((0.02, 1000), (0.09, 6), (0.13, 2)):
+        game = music.MusicGame(song); waiting = list(enumerate(game.notes)); ends = []; step = 0
+        while not game.over:
+            step += 1; now = step / 60 - 1
+            game.advance(now)
+            for one in [one for one in ends if one[0] <= now]:
+                game.release(one[1], now); ends.remove(one)
+            while waiting and waiting[0][1].time + late <= now:
+                at, note = waiting.pop(0)
+                if at % skip == skip - 1: continue
+                game.press(note.lane, now)
+                ends.append((note.time + note.long * (0.3 if at % 5 == 0 else 1) + 0.05, note.lane))
+            if step % 200 == 0: game.press(step // 200 % 4, now)
+            if step % 120 == 0 or game.over: out.append([game.score, game.combo, game.longest, game.right, round(game.energy, 6), game.over, len(game.said), len(game.held)])
+print(json.dumps(out))`)
+  const found = []
+  for (const song of SONGS) {
+    for (const [late, skip] of [[0.02, 1000], [0.09, 6], [0.13, 2]]) {
+      const game = new MusicGame(song)
+      const waiting = [...game.notes.entries()]
+      let ends = []
+      let step = 0
+      while (!game.over) {
+        step += 1
+        const now = step / 60 - 1
+        game.advance(now)
+        for (const [when, lane] of ends) if (when <= now) game.release(lane, now)
+        ends = ends.filter(([when]) => when > now)
+        while (waiting.length && waiting[0][1].time + late <= now) {
+          const [at, note] = waiting.shift()
+          if (at % skip === skip - 1) continue
+          game.press(note.lane, now)
+          ends.push([note.time + note.long * (at % 5 === 0 ? 0.3 : 1) + 0.05, note.lane])
+        }
+        if (step % 200 === 0) game.press((step / 200) % 4, now)
+        if (step % 120 === 0 || game.over) found.push([game.score, game.combo, game.longest, game.right, Number(game.energy.toFixed(6)), game.over, game.said.length, game.held.size])
+      }
+    }
+  }
+  assert.deepEqual(found, wanted)
+  assert.ok(found.some((row) => row[5] === 'won') && found.some((row) => row[5] === 'lost'))
+})
+
+test('as músicas são feitas aqui, e nunca estouram', () => {
+  for (const song of SONGS) {
+    const [band, lead] = compose(song)
+    assert.equal(band.length, Math.round((lengthOf(song) + 1.5) * RATE))
+    let peak = 0
+    for (let at = 0; at < band.length; at += 1) peak = Math.max(peak, Math.abs(band[at] + lead[at]))
+    assert.ok(peak > 0.5 && peak <= 1, `${song.name}: ${peak}`)
+    for (const { time } of chart(song).slice(0, 20)) {
+      const start = Math.round(time * RATE)
+      assert.ok(lead.slice(start, start + 400).some((value) => Math.abs(value) > 0.05), `${song.name} em ${time}`)
+    }
+  }
 })

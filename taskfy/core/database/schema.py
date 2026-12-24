@@ -348,6 +348,7 @@ CREATE TABLE IF NOT EXISTS agent_projects (
     name TEXT NOT NULL UNIQUE,
     folder TEXT NOT NULL DEFAULT '',
     instructions TEXT NOT NULL DEFAULT '',
+    agent TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -360,6 +361,7 @@ CREATE TABLE IF NOT EXISTS agent_threads (
     model TEXT NOT NULL DEFAULT '',
     mode TEXT NOT NULL DEFAULT 'ask',
     usage_total TEXT NOT NULL DEFAULT '',
+    agent TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -535,3 +537,9 @@ DEFAULT_TEMPLATES = [
     ("Leitura", "Leitura", "Ler e registrar aprendizados principais.", 25),
     ("Projeto pessoal", "Avançar projeto pessoal", "Executar uma entrega pequena e concreta.", 50),
 ]
+
+# Added after the table first existed: (table, column, type).
+NEW_COLUMNS = (
+    ("agent_projects", "agent", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_threads", "agent", "TEXT NOT NULL DEFAULT ''"),
+)

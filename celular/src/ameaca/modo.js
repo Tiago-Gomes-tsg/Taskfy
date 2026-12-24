@@ -19,7 +19,11 @@ export const BUSY = {
   controle: 'você controla o computador', aparelhos: 'Aparelhos está aberto',
 }
 
+// Os jogos, com o nome e onde fica o recorde. Sem escolha, um deles é sorteado a cada vez.
+export const GAMES = { ship: ['Nave', 'threatBest'], music: ['Música', 'threatBestMusic'] }
+
 export const on = () => dados.get('threat') !== false
+export const game = () => (GAMES[dados.get('threatGame')] ? dados.get('threatGame') : '')
 export const pace = () => (PACES[dados.get('threatPace')] ? dados.get('threatPace') : 'normal')
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 const page = () => location.hash.slice(2).split('/')[0]
@@ -126,16 +130,18 @@ export async function call(asked = false) {
   chip.hidden = true
   const eye = document.getElementById('olho')?.getBoundingClientRect()
   const start = eye?.width ? [eye.x + eye.width / 2, eye.y + eye.height / 2, eye.width] : [innerWidth - 60, innerHeight - 110, 100]
-  const old = Number(dados.get('threatBest') ?? 0)
+  const kind = game() || (Math.random() < 0.5 ? 'ship' : 'music')
+  const record = GAMES[kind][1]
+  const old = Number(dados.get(record) ?? 0)
   document.body.classList.add('ameacada')
   showing = show({
-    name: persona.name(), best: old, start,
+    kind, name: persona.name(), best: old, start,
     closed(best) {
       showing = null
       before = performance.now()
       document.body.classList.remove('ameacada')
       companhia.settings.review()
-      if (best > old) dados.set('threatBest', best)
+      if (best > old) dados.set(record, best)
       if (!asked) toast(`${persona.name()} voltou ao normal.`, 'Não aparecer mais', () => dados.set('threat', false))
     },
   })

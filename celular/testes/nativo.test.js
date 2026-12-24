@@ -32,7 +32,7 @@ let peer
 let song
 before(async () => {
   const source = path.join(root, 'android/app/src/main/java/app/taskfy/celular')
-  const files = ['Conexao', 'Fluxo', 'Baixar', 'Internet', 'Enviar', 'Volta', 'Linha', 'Segredos'].map((name) => path.join(source, `${name}.java`))
+  const files = ['Conexao', 'Direto', 'Fluxo', 'Baixar', 'Internet', 'Enviar', 'Volta', 'Linha', 'Segredos'].map((name) => path.join(source, `${name}.java`))
   execFileSync(java('javac'), ['-encoding', 'UTF-8', '-nowarn', '-cp', json, '-d', folder, ...files, path.join(root, 'testes/nativo/Prova.java')], { stdio: ['ignore', 'inherit', 'pipe'] })
   ;[pc, bridge] = await Promise.all([startPc('--com-dados', '--com-celular'), startBridge(), dados.open('nativo')])
   const { port, code } = conexao.readInvitation((await pc.run('code')).text)
@@ -60,6 +60,14 @@ test('só fala com quem tem a identidade certa', async () => {
   assert.match(await run('pedir', port, peer.fingerprint, device, 'x'.repeat(43), '/library', ''), /^401 .*error/)
   const facts = JSON.stringify({ facts: { kind: 'phone', name: 'Ligação', booted_at: '2026-12-20T08:00:00Z' } })
   assert.match(await run('pedir', ...who(), '/saude', facts), /^200 .*checks/)
+})
+
+test('a resposta em bytes traz o número antes do corpo e aproveita a conexão', async () => {
+  const before = await pc.run('connections')
+  assert.match(await run('direto', ...who(), '/library'), /^200 (\d+) 200 \1 200 \1 $/)
+  assert.equal((await pc.run('connections')) - before, 1)
+  assert.match(await run('direto', ...who(), '/nada'), /^404 /)
+  assert.match(await run('direto', 1, ...who().slice(1), '/library'), /^599 /)
 })
 
 test('vários pedidos seguidos usam a mesma conexão', async () => {
@@ -169,41 +177,22 @@ const until = async (check) => {
   throw new Error('Não aconteceu.')
 }
 
-test('os avisos chegam ao PC só depois de ligados lá, e a resposta volta uma vez', async () => {
+test('um pedido do PC solta a pergunta que espera, é feito uma vez só, e o que deu errado volta', async () => {
   const app = phone()
-  const notice = (title, text, more) => ({ app: 'com.zap', name: 'Zap', title, text, when: Date.now(), reply: true, hidden: false, ...more })
   try {
-    await app.say('aviso', 'a', notice('Ana', 'Oi'))
     assert.equal((await app.say('falar', 0)).answer, '')
     await app.say('falar', 0)
-    assert.deepEqual((await see()).notices, [])
-    await pc.run('phone', ['turn', 'phone.notices', true])
-    await app.say('falar', 0)
-    await app.say('falar', 0)
-    let now = await see()
-    assert.deepEqual([now.notices, now.said, now.allows], [[['a', 'Zap', 'Ana', 'Oi', true, false]], [], ['notices', 'clip', 'ring']])
-    // Um aviso novo aparece mesmo com a pergunta longa aberta. O que sai do celular sai do PC.
+    assert.deepEqual((await see()).allows, ['clip', 'ring'])
     await app.say('esperar')
-    await app.say('aviso', 'b', notice('', '', { hidden: true }))
-    await app.say('aviso', 'c', notice('Bia', 'Chegou?'))
-    await app.say('sumiu', 'a')
-    await app.say('falar', 0)
-    now = await see()
-    assert.deepEqual(now.notices.map((item) => item[0]).sort(), ['b', 'c'])
-    assert.deepEqual(await until(async () => { const { said } = await see(); return said.length && said.map(([text]) => text) }), ['Zap: ', 'Zap: Chegou?'])
-    await app.say('esperar')
-    await pc.run('phone', ['reply', 'c', 'Sim'])
-    const { done } = await until(async () => { const found = await app.say('nada'); return found.done.length && found })
-    assert.deepEqual(kinds(done), [['reply', 'Sim']])
-    await pc.run('phone', ['reply', 'c', 'falha'])
     await pc.run('phone', ['push', 'ring'])
-    assert.deepEqual(kinds((await app.say('falar', 0)).done), [['reply', 'falha'], ['ring', '']])
+    const { done } = await until(async () => { const found = await app.say('nada'); return found.done.length && found })
+    assert.deepEqual(kinds(done), [['ring', '']])
     assert.deepEqual((await app.say('falar', 0)).done, [])
-    await until(async () => (await see()).said.some(([text]) => text === 'O Zap não aceitou a resposta.'))
-    await pc.run('phone', ['turn', 'phone.notices', false])
+    await app.say('recusar')
+    await pc.run('phone', ['push', 'quiet'])
+    await app.say('falar', 5)
     await app.say('falar', 0)
-    await app.say('falar', 0)
-    assert.deepEqual((await see()).notices, [])
+    await until(async () => (await see()).said.some(([text]) => text === 'O celular não deixou.'))
   } finally {
     app.stop()
   }

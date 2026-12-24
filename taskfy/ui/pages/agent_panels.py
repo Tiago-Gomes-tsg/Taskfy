@@ -282,7 +282,7 @@ class ConnectionsPanel(QWidget):
         badge.setProperty("state", tone)
         texts.addLayout(row(label(engine.name, "TaskTitle", wrap=False), badge, 1))
         texts.addWidget(label(engine.account))
-        if state and state.installed and (not state.ready or key in {"codex", "grok"}):
+        if state and state.installed and (not state.ready or key != "hermes"):
             texts.addWidget(label(state.note))
         layout = row(texts)
         layout.setStretch(0, 1)

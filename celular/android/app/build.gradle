@@ -11,8 +11,8 @@ android {
         applicationId "app.taskfy.celular"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 13
-        versionName "0.12.1"
+        versionCode 14
+        versionName "0.13.0"
         resourceConfigurations += ['pt', 'pt-rBR']
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -33,13 +33,6 @@ android {
                 keyPassword dados.senha
             }
         }
-    }
-    // As duas têm os mesmos dados e a mesma assinatura, e uma instala por cima da outra. A versão `avisos` pede para
-    // ler os avisos do celular, e por isso o Play Protect pode recusar a instalação dela fora da loja.
-    flavorDimensions = ["acesso"]
-    productFlavors {
-        simples { dimension "acesso" }
-        avisos { dimension "acesso" }
     }
     buildTypes {
         release {

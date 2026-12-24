@@ -4,6 +4,7 @@ import { cave } from '../holo.js'
 import { drawing, MENACE, RAGE, RAMP } from '../olho/desenho.js'
 import { button, h } from '../tela.js'
 import { CHARGE, Game, MINIONS, SHIP, STEP, TALL, WAVES } from './jogo.js'
+import { KEYS, stage } from './palco.js'
 import * as som from './som.js'
 
 const OMEN = 5.4 // Segundos antes de o jogo começar.
@@ -102,7 +103,15 @@ function torn() {
 }
 
 /** Abre o modo ameaça. `closed` recebe os pontos quando a pessoa sai. */
-export function show({ name, best = 0, start, closed }) {
+export function show({ kind = 'ship', name, best = 0, start, closed }) {
+  // O jogo de música usa o mesmo olho, a mesma tela e o mesmo fim.
+  const music = kind === 'music' ? stage({
+    clock: () => clock,
+    paused: () => Boolean(paused) || phase !== 'play',
+    size: () => ({ width, height }),
+    shake: () => { [shake, red] = [max(shake, 0.35), max(red, 0.45)] },
+    letters: (...all) => letters(...all),
+  }) : null
   const canvas = h('canvas', { 'aria-hidden': 'true' })
   const pen = canvas.getContext('2d')
   const head = h('p', { class: 'ameaca-placar' })
@@ -110,7 +119,7 @@ export function show({ name, best = 0, start, closed }) {
   const leave = button('Sair', () => dialog.close(), { kind: 'ameaca' })
   const again = button('Jogar de novo', () => begin(), { kind: 'ameaca', hidden: true })
   const said = h('p', { class: 'visually-hidden', role: 'status' })
-  const dialog = h('dialog', { class: 'ameaca', 'aria-label': `Modo ameaça, um jogo com a ${name}. Voltar sai.` }, canvas,
+  const dialog = h('dialog', { class: 'ameaca', 'aria-label': `Modo ameaça, um jogo ${music ? 'de música ' : ''}com a ${name}. Voltar sai.` }, canvas,
     h('header', {}, head, som.noise.loud > 0 && mute, leave), again, said)
   let phase = calm() ? 'play' : 'omen'
   let paused = ''
@@ -133,11 +142,17 @@ export function show({ name, best = 0, start, closed }) {
   function begin() {
     again.hidden = true
     ;[phase, since, debt, finger] = ['play', clock, 0, null]
-    const size = field(width, height - thumb)
-    game = new Game(size.width, size.height, 1 + floor(Math.random() * 0x7ffffffe))
-    measure()
-    som.play('drone')
-    said.textContent = 'O jogo começou. Arraste o dedo para mover a nave.'
+    if (music) {
+      music.begin()
+      game = music.game
+      said.textContent = `A música ${game.song.name} começou. Toque nas colunas.`
+    } else {
+      const size = field(width, height - thumb)
+      game = new Game(size.width, size.height, 1 + floor(Math.random() * 0x7ffffffe))
+      measure()
+      som.play('drone')
+      said.textContent = 'O jogo começou. Arraste o dedo para mover a nave.'
+    }
     leave.focus({ preventScroll: true })
   }
 
@@ -159,6 +174,11 @@ export function show({ name, best = 0, start, closed }) {
   }
 
   function play(passed) {
+    if (music) {
+      music.play(passed)
+      if (game.over) end()
+      return
+    }
     const held = (...all) => all.some((key) => keys.has(key))
     const move = held('ArrowRight', 'd') - held('ArrowLeft', 'a')
     debt = min(0.1, debt + passed)
@@ -181,22 +201,27 @@ export function show({ name, best = 0, start, closed }) {
       shake = 0.7
     }
     game.said.length = 0
-    if (game.over) {
-      ;[phase, since] = [game.over, clock]
-      best = max(best, game.score)
-      som.stop()
-      som.play(game.over)
-      som.say(game.over === 'lost' ? 'Peguei você.' : 'Eu volto.')
-      shake = 1
-      keys.clear()
-      finger = null
-      again.hidden = false
-      said.textContent = `${game.over === 'lost' ? 'Peguei você' : 'Ela fechou o olho'}. ${game.score} pontos.`
-    } else if (clock > nextTaunt) {
+    if (game.over) end()
+    else if (clock > nextTaunt) {
       taunt = [TAUNTS[floor(Math.random() * TAUNTS.length)], clock]
       nextTaunt = clock + 14 + Math.random() * 10
       som.play('whisper')
     }
+  }
+
+  const ending = () => (game.over === 'lost' ? 'Peguei você' : music ? 'Ela foi derrotada' : 'Ela fechou o olho')
+
+  function end() {
+    ;[phase, since] = [game.over, clock]
+    best = max(best, game.score)
+    som.stop()
+    som.play(game.over)
+    som.say(game.over === 'lost' ? 'Peguei você.' : music ? 'Não. A minha música acabou.' : 'Eu volto.')
+    shake = 1
+    keys.clear()
+    finger = null
+    again.hidden = false
+    said.textContent = `${ending()}. ${game.score} pontos.`
   }
 
   function pause(reason) {
@@ -204,6 +229,7 @@ export function show({ name, best = 0, start, closed }) {
     paused = reason
     keys.clear()
     finger = null
+    if (phase === 'play') music?.pause()
     som.stop()
     tears?.place.getAnimations({ subtree: true }).forEach((one) => one.pause())
     paint()
@@ -214,7 +240,8 @@ export function show({ name, best = 0, start, closed }) {
     paused = ''
     before = performance.now()
     tears?.place.getAnimations({ subtree: true }).forEach((one) => one.play())
-    if (phase === 'omen' || phase === 'play') som.play('drone')
+    if (music && phase === 'play') music.resume()
+    else if (phase === 'omen' || phase === 'play') som.play('drone')
     cancelAnimationFrame(asked)
     asked = requestAnimationFrame(tick)
   }
@@ -248,7 +275,7 @@ export function show({ name, best = 0, start, closed }) {
     ;[width, height] = [dialog.clientWidth || innerWidth, dialog.clientHeight || innerHeight]
     // Em pé sobra um lugar embaixo da nave para o dedo não ficar em cima dela.
     thumb = height > width ? min(110, height * 0.13) : 0
-    if (game) {
+    if (game && !music) {
       cell = min(width / game.width, (height - thumb) / game.height)
       left = (width - cell * game.width) / 2
       top = height - thumb - cell * game.height
@@ -263,11 +290,14 @@ export function show({ name, best = 0, start, closed }) {
     scene = eyePicture = eyeDrawing = null
   }
 
+  /** O próprio olho é o inimigo agora. */
+  const boss = () => !music && game?.wave === WAVES
+
   function eyePlace() {
     const usual = min(width * (height > width ? 0.92 : 0.52), height * 0.4 * 2.15)
     const rest = [width / 2, height > width ? height * 0.2 : height * 0.27]
     if (game && phase !== 'omen') {
-      if (game.wave < WAVES) return [...rest, usual]
+      if (!boss()) return [...rest, usual]
       return [left + game.eyeX * cell, top + game.eyeY * cell, game.eyeHalf * 2.6 * cell]
     }
     const goal = [width / 2, height * 0.42, min(width * 1.02, height * 0.62 * 2.15)]
@@ -282,25 +312,25 @@ export function show({ name, best = 0, start, closed }) {
 
   function drawEye(wide) {
     const began = performance.now()
-    const boss = game?.wave === WAVES
     const tall = max(9, round((wide * ratio) / 44))
     eyeCell = [max(5, round(tall * 0.55)), tall]
     const columns = max(12, floor((wide * ratio) / eyeCell[0]))
     const rows = max(6, round((columns * eyeCell[0]) / 2.15 / eyeCell[1]))
     if (eyeDrawing?.columns !== columns || eyeDrawing.rows !== rows) eyeDrawing = Object.assign(drawing(columns, rows, eyeCell), { columns, rows })
     if (eyePicture?.width !== columns * eyeCell[0] || eyePicture.height !== rows * eyeCell[1]) eyePicture = paper(columns * eyeCell[0], rows * eyeCell[1])
-    const goal = phase === 'play' && game ? [clip((game.x - game.eyeX) / 40, -1, 1) * 0.55, -0.2]
+    const goal = phase === 'play' && music ? music.gaze() : phase === 'play' && game ? [clip((game.x - game.eyeX) / 40, -1, 1) * 0.55, -0.2]
       : [phase === 'omen' && clock < 2.8 ? 0.5 * sin(clock * 1.7) : 0, phase === 'omen' ? 0 : -0.05]
     gaze = gaze.map((value, axis) => value + (goal[axis] - value) * 0.3)
     let lid = 1
     if (phase === 'omen') lid = clip((clock - 0.9) / 1.1, 0.02)
     else if (phase === 'won') lid = clip(1 - (clock - since) / 1.6, 0.02)
-    else if (phase === 'play' && boss) lid = game.eyeOpen() ? 1 : 0.12
+    else if (phase === 'play' && music) lid = music.lid()
+    else if (phase === 'play' && boss()) lid = game.eyeOpen() ? 1 : 0.12
     const { light, signs, warm } = eyeDrawing.draw(RAGE, MENACE, clock, clock * 0.9, gaze, lid, 0.3 + 0.3 * sin(clock * 2.1))
     const ink = eyePicture.getContext('2d')
     ink.clearRect(0, 0, eyePicture.width, eyePicture.height)
     Object.assign(ink, { font: mono(tall), textAlign: 'center', textBaseline: 'middle' })
-    const hurt = boss ? game.eyeHurt / 0.25 : 0
+    const hurt = music ? music.ache() : boss() ? game.eyeHurt / 0.25 : 0
     const inks = [0, 1, 2, 3, 4].map((step) => `rgb(255 ${32 + 26.5 * step} ${32 + 7 * step})`)
     for (let at = 0; at < light.length; at += 1) {
       if (light[at] < 0.02) continue
@@ -321,7 +351,7 @@ export function show({ name, best = 0, start, closed }) {
       drawEye(max(90, wide))
       eyeAt = clock
     }
-    let strength = phase !== 'play' || game?.wave === WAVES ? 1 : 0.62
+    let strength = phase !== 'play' || boss() ? 1 : 0.62
     if (phase === 'won') strength = clip(1 - (clock - since) / 2.2)
     const tall = wide / 2.15
     const glow = pen.createRadialGradient(0, 0, 0, 0, 0, wide * 0.6)
@@ -337,6 +367,15 @@ export function show({ name, best = 0, start, closed }) {
     pen.globalAlpha = strength
     pen.drawImage(eyePicture, x - wide / 2, y - tall / 2, wide, tall)
     pen.globalAlpha = 1
+  }
+
+  /** Letras em um lugar da tela, no tamanho que a distância pede. */
+  function letters(rows, color, wideCell, x, y, size) {
+    const key = `${color}${rows.join('')}${wideCell}`
+    if (!sprites.has(key)) sprites.set(key, sprite(rows, color, wideCell, ratio))
+    const picture = sprites.get(key)
+    const [wide, tall] = [(picture.width / ratio) * size, (picture.height / ratio) * size]
+    pen.drawImage(picture, x - wide / 2, y - tall / 2, wide, tall)
   }
 
   function put(rows, color, x, y) {
@@ -394,7 +433,7 @@ export function show({ name, best = 0, start, closed }) {
   }
 
   function words() {
-    const lines = game ? `${'♥'.repeat(game.lives) || '-'}  onda ${game.wave}/${WAVES}  ${game.score} pontos${best ? `  recorde ${best}` : ''}` : ''
+    const lines = game && music ? music.score() + (best ? `  recorde ${best}` : '') : game ? `${'♥'.repeat(game.lives) || '-'}  onda ${game.wave}/${WAVES}  ${game.score} pontos${best ? `  recorde ${best}` : ''}` : ''
     const text = `MODO AMEAÇA · é só um jogo${lines && `\n${lines}`}`
     if (head.textContent !== text) head.textContent = text
     if (paused) {
@@ -409,7 +448,8 @@ export function show({ name, best = 0, start, closed }) {
         const age = clock - when
         if (age >= 0 && age < 2.3) write(line.slice(0, floor(age * 26)).padEnd(line.length), height * 0.72, 26, BONE, min(1, (2.3 - age) * 3))
       }
-    } else if (phase === 'play') {
+    } else if (phase === 'play' && music) music.words(write)
+    else if (phase === 'play') {
       const age = clock - since
       if (age < 2.6) {
         const strength = min(1, (2.6 - age) * 2)
@@ -420,7 +460,7 @@ export function show({ name, best = 0, start, closed }) {
       const [line, when] = taunt
       if (clock - when < 2.6) write(line, height * 0.56, 20, FIRE, min(1, (2.6 - clock + when) * 1.5) * 0.8)
     } else {
-      write(phase === 'won' ? 'ELA FECHOU O OLHO' : 'PEGUEI VOCÊ', height * 0.5, 52, phase === 'won' ? BONE : BLOOD)
+      write(ending().toUpperCase(), height * 0.5, 52, phase === 'won' ? BONE : BLOOD)
       write(`${game.score} pontos${game.score && game.score >= best ? ', seu recorde' : ''}`, height * 0.57, 20, BONE)
     }
   }
@@ -437,7 +477,8 @@ export function show({ name, best = 0, start, closed }) {
     pen.globalAlpha = 1
     if (shake && !calm()) pen.translate(sin(clock * 61) * shake ** 2 * 6, cos(clock * 47) * shake ** 2 * 6)
     paintEye()
-    if (game) paintGame()
+    if (music && phase === 'play') music.paint(pen)
+    else if (game && !music) paintGame()
     if (red) {
       pen.fillStyle = `rgb(190 0 10 / ${0.35 * red})`
       pen.fillRect(-20, -20, width + 40, height + 40)
@@ -450,7 +491,13 @@ export function show({ name, best = 0, start, closed }) {
 
   canvas.addEventListener('pointerdown', (event) => {
     if (paused) return resume()
-    if (phase !== 'play' || finger) return
+    if (phase !== 'play') return
+    if (music) {
+      event.preventDefault()
+      canvas.setPointerCapture?.(event.pointerId)
+      return music.press(event.pointerId, music.laneAt(event.clientX))
+    }
+    if (finger) return
     canvas.setPointerCapture?.(event.pointerId)
     // A nave acompanha o movimento, e não o lugar: o dedo pode ficar longe dela.
     finger = { id: event.pointerId, from: event.clientX, ship: game.x, goal: game.x }
@@ -462,7 +509,10 @@ export function show({ name, best = 0, start, closed }) {
     const inside = clip(finger.goal, 4, game.width - 4)
     if (inside !== finger.goal) Object.assign(finger, { from: event.clientX, ship: inside, goal: inside })
   })
-  for (const kind of ['pointerup', 'pointercancel']) canvas.addEventListener(kind, (event) => { if (finger?.id === event.pointerId) finger = null })
+  for (const kind of ['pointerup', 'pointercancel']) canvas.addEventListener(kind, (event) => {
+    music?.release(event.pointerId)
+    if (finger?.id === event.pointerId) finger = null
+  })
   dialog.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') return
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
@@ -472,13 +522,20 @@ export function show({ name, best = 0, start, closed }) {
     }
     if (key === 'm' && som.noise.loud) changeSound()
     if (key === 'p') pause('Pausado')
-    if (phase !== 'play' || ![' ', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'a', 'd', 'w'].includes(key)) return
+    if (phase === 'play' && music && key in KEYS) {
+      event.preventDefault()
+      if (!event.repeat) music.press(key, KEYS[key])
+      return
+    }
+    if (music || phase !== 'play' || ![' ', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'a', 'd', 'w'].includes(key)) return
     event.preventDefault() // Espaço atira, em vez de apertar o botão Sair.
     keys.add(key)
   })
   dialog.addEventListener('keyup', (event) => {
-    if (event.key === ' ' && phase === 'play') event.preventDefault()
-    keys.delete(event.key.length === 1 ? event.key.toLowerCase() : event.key)
+    if (event.key === ' ' && phase === 'play' && !music) event.preventDefault()
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
+    keys.delete(key)
+    music?.release(key)
   })
   const hidden = () => document.hidden && pause('Pausado')
   document.addEventListener('visibilitychange', hidden)
@@ -487,6 +544,7 @@ export function show({ name, best = 0, start, closed }) {
     cancelAnimationFrame(asked)
     document.removeEventListener('visibilitychange', hidden)
     window.removeEventListener('resize', measure)
+    music?.stop()
     som.rest()
     dialog.remove()
     closed(best)
@@ -506,5 +564,5 @@ export function show({ name, best = 0, start, closed }) {
   if (phase === 'omen') som.play('whisper')
   else begin()
   asked = requestAnimationFrame(tick)
-  return { dialog, pause, resume, close: () => dialog.open && dialog.close(), state: () => ({ phase, paused, game, clock }), jump: (to) => { clock = to } }
+  return { dialog, pause, resume, close: () => dialog.open && dialog.close(), state: () => ({ phase, paused, game, clock, music }), jump: (to) => { clock = to } }
 }

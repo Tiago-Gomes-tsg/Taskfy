@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+import secrets
 import subprocess
 import threading
 import urllib.error
@@ -8,6 +10,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC
+from itertools import chain, count
 from pathlib import Path
 
 from taskfy.core.errors import (
@@ -25,11 +28,12 @@ from taskfy.core.services.settings_service import SettingsService
 from taskfy.core.time_utils import local_now, utc_now_iso
 from taskfy.core.vault import Vault
 from taskfy.integrations.agents.acp import AcpAgent
-from taskfy.integrations.agents.claude_code import ClaudeAgent, needs_login
+from taskfy.integrations.agents.claude_code import ClaudeAgent, needs_login, read_usage, tool_title
 from taskfy.integrations.agents.engines import (
     ENGINES,
     OPENROUTER,
     HermesHome,
+    claude_note,
     claude_signed_in,
     find_program,
     open_console,
@@ -39,11 +43,17 @@ from taskfy.integrations.agents.engines import (
 from taskfy.integrations.agents.events import Command, Event, Launch, Tokens
 from taskfy.integrations.agents.plugins import ClaudePlugins
 from taskfy.integrations.agents.process import NO_WINDOW, clean_env, kill_tree
+from taskfy.integrations.agents.profiles import AgentProfile, ClaudeProfiles
+from taskfy.integrations.agents.sessions import ClaudeSessions, Session
 from taskfy.integrations.agents.tools_google import CHANGES, FREE_SETTING
 from taskfy.integrations.agents.tools_server import VAULT_SETTING
 
 HERMES_KEY = "agent_hermes_key"
 CLAUDE_READY = "agent.claude_ready"
+CLAUDE_HOME = Path.home() / ".claude"
+FORK = "copia:"  # Before a session id: the next message goes on from a copy of that session.
+BROUGHT = 1000  # Messages shown of a conversation that began outside. Claude itself knows all of it.
+ATTACHMENT_LIMIT = 20 * 1024 * 1024
 MODES = {"ask": "Perguntar antes de agir", "edits": "Aceitar edições de arquivos", "plan": "Só planejar"}
 GUIDE = (
     "O Taskfy é a central de comando do usuário no computador e no celular. As ferramentas "
@@ -75,6 +85,8 @@ class AgentService:
         self.hermes = HermesHome(folder)
         # How the tools of a conversation reach the open window. Filled by it.
         self.window_env: Callable[[], dict[str, str]] = dict
+        self.profiles = ClaudeProfiles(CLAUDE_HOME / "agents", folder / "agentes-removidos")
+        self.sessions = ClaudeSessions(CLAUDE_HOME / "projects")
         self.plugins = ClaudePlugins(lambda: self._program("claude"), folder)
 
     # Projects and conversations
@@ -85,13 +97,18 @@ class AgentService:
     def name(self) -> str:
         return clean_name(self.settings.get(NAME_SETTING))
 
-    def save_project(self, project_id: int | None, name: str, folder: str, instructions: str) -> AgentProject:
+    def save_project(self, project_id: int | None, name: str, folder: str, instructions: str, agent: str | None = None) -> AgentProject:
         name = clean_limited_text(name, 80, "um nome para o projeto", required=True)
         folder = folder.strip()
         if folder and not Path(folder).is_dir():
             raise ValidationError("A pasta do projeto não existe.")
+        if agent is None:  # Not chosen, so it stays as it is.
+            before = self.agents.get_project(project_id) if project_id else None
+            agent = before.agent if before else ""
+        elif agent:
+            self.profiles.get(agent)
         with unique_name("um projeto"):
-            saved = self.agents.save_project(project_id, name, folder, instructions.strip()[:20_000])
+            saved = self.agents.save_project(project_id, name, folder, instructions.strip()[:20_000], agent)
         return self.agents.get_project(saved)
 
     def delete_project(self, project_id: int) -> None:
@@ -106,12 +123,15 @@ class AgentService:
             raise NotFoundError("Esta conversa não existe mais.")
         return thread
 
-    def create_thread(self, project_id: int | None, engine: str, first_message: str, model: str, mode: str):
+    def create_thread(self, project_id: int | None, engine: str, first_message: str, model: str, mode: str, agent: str = ""):
         if engine not in ENGINES:
             raise ValidationError("Escolha uma IA.")
-        title = " ".join(first_message.split())
+        if agent:
+            self.profiles.get(agent)
+        title = " ".join(first_message.partition("\n\nArquivos anexados:")[0].split())
         title = title if len(title) <= 60 else title[:59].rstrip() + "…"
-        thread_id = self.agents.create_thread(project_id, engine, title or "Nova conversa", model, mode)
+        agent = agent if engine == "claude" else ""
+        thread_id = self.agents.create_thread(project_id, engine, title or "Nova conversa", model, mode, agent)
         return self.get_thread(thread_id)
 
     def rename_thread(self, thread_id: int, title: str) -> None:
@@ -121,6 +141,88 @@ class AgentService:
 
     def update_thread(self, thread_id: int, **changes: str) -> None:
         self.agents.update_thread(thread_id, **changes)
+
+    # The program of the conversation reads these when it opens, so it has to be closed after a change.
+
+    def move_thread(self, thread_id: int, project_id: int | None) -> None:
+        if project_id and not self.agents.get_project(project_id):
+            raise NotFoundError("Este projeto não existe mais.")
+        self.agents.update_thread(thread_id, project_id=project_id)
+
+    def set_agent(self, thread_id: int, agent: str) -> None:
+        if agent:
+            self.profiles.get(agent)
+            if self.get_thread(thread_id).engine != "claude":
+                raise ValidationError("Os seus agentes funcionam com o Claude.")
+        self.agents.update_thread(thread_id, agent=agent)
+
+    def branch_thread(self, thread_id: int) -> AgentThread:
+        """A copy of a conversation, to try another way without losing this one."""
+        thread = self.get_thread(thread_id)
+        if thread.engine != "claude":
+            raise ValidationError("Só as conversas com o Claude podem continuar em uma cópia.")
+        if not thread.session_id:
+            raise ValidationError("Espere a primeira resposta desta conversa.")
+        title = f"{thread.title[:110]} (cópia)"
+        copy = self.agents.create_thread(
+            thread.project_id, "claude", title, thread.model, thread.mode, thread.agent
+        )
+        messages = [(item.role, item.text, item.detail) for item in self.agents.list_messages(thread_id)]
+        self.agents.add_messages(copy, messages)
+        self.agents.update_thread(copy, session_id=FORK + thread.session_id.removeprefix(FORK), usage_total=thread.usage_total)
+        return self.get_thread(copy)
+
+    # Conversations with Claude Code that began outside Taskfy
+
+    def list_sessions(self) -> list[Session]:
+        return self.sessions.list({item.session_id.removeprefix(FORK) for item in self.agents.list_threads()})
+
+    def bring_session(self, session_id: str) -> AgentThread:
+        """Go on here, from a copy, with a conversation from the terminal or from the Claude app of this computer."""
+        found = self.sessions.get(session_id)
+        messages = self.sessions.messages(session_id, tool_title)
+        if not found or not messages:
+            raise NotFoundError("Esta conversa não está mais neste computador.")
+        thread = self.create_thread(self._project_of(found.folder), "claude", found.title, "", "ask")
+        self.agents.add_messages(thread.id, [(role, text, "") for role, text in messages[-BROUGHT:]])
+        spent = [[t.model, t.input, t.output, t.cached, t.cost_usd] for t in read_usage(self.sessions.spent(session_id))]
+        self.agents.update_thread(thread.id, session_id=FORK + session_id, usage_total=json.dumps(spent))
+        return self.get_thread(thread.id)
+
+    def _project_of(self, folder: str) -> int | None:
+        """The project of a folder. One is created for a folder that has none, so Claude keeps working in it."""
+        if not folder or not Path(folder).is_dir():
+            return None
+        projects = self.agents.list_projects()
+        path = Path(folder).resolve()
+        for project in projects:
+            if project.folder and Path(project.folder).resolve() == path:
+                return project.id
+        name, used = (path.name or str(path))[:70], {project.name for project in projects}
+        options = chain([name], (f"{name} {number}" for number in count(2)))
+        name = next(option for option in options if option not in used)
+        return self.save_project(None, name, str(path), "").id
+
+    # Files the user sends with a message
+
+    def keep_attachment(self, name: str, data: bytes) -> str:
+        """Keep a file where the agent can read it, and return its path."""
+        if not data or len(data) > ATTACHMENT_LIMIT:
+            raise ValidationError(f"Envie um arquivo de até {ATTACHMENT_LIMIT // 1024 // 1024} MB.")
+        name = re.sub(r"[^\w. ()-]+", "_", Path(name.replace("\\", "/")).name).strip(". ")[-100:] or "arquivo"
+        folder = self.attachments / f"{local_now():%Y%m%d}-{secrets.token_hex(4)}"
+        folder.mkdir(parents=True)
+        (folder / name).write_bytes(data)
+        return str(folder / name)
+
+    @property
+    def attachments(self) -> Path:
+        return self.folder / "anexos"
+
+    # Agents of the user
+
+    def list_profiles(self) -> list[AgentProfile]:
+        return self.profiles.list()
 
     def delete_thread(self, thread_id: int) -> None:
         self.agents.delete_thread(thread_id)
@@ -159,12 +261,19 @@ class AgentService:
         """Start the program of a conversation. `emit` is called from another thread."""
         self._require_online()
         project = self.agents.get_project(thread.project_id) if thread.project_id else None
+        profile = self._profile(thread)
+        attachments = self.attachments
+        attachments.mkdir(parents=True, exist_ok=True)
         launch = Launch(
             folder=self._work_folder(project),
-            session_id=thread.session_id,
-            model=thread.model,
+            session_id=thread.session_id.removeprefix(FORK),
+            fork=thread.session_id.startswith(FORK),
+            agent=profile.id if profile else "",
+            reads=str(attachments),
+            # The model of the agent is used, unless one was chosen for the conversation.
+            model="" if profile and profile.model and thread.model == "default" else thread.model,
             mode=thread.mode,
-            instructions="\n\n".join(filter(None, (persona(self.name()), GUIDE, project.instructions if project else ""))),
+            instructions="\n\n".join(filter(None, ("" if profile else persona(self.name()), GUIDE, project.instructions if project else ""))),
             tools_command=tools_command(),
             tools_env=tools_env(self.data_dir) | self.window_env(),
             may=lambda name: name in CHANGES and self.settings.get_bool(FREE_SETTING),
@@ -183,6 +292,14 @@ class AgentService:
             return AcpAgent([program, *engine.arguments], launch, emit)
         except OSError as exc:
             raise IntegrationUnavailableError(f"Não foi possível abrir {engine.name}: {exc}") from exc
+
+    def _profile(self, thread: AgentThread) -> AgentProfile | None:
+        if not thread.agent:
+            return None
+        try:
+            return self.profiles.get(thread.agent)
+        except NotFoundError:
+            raise ValidationError("O agente desta conversa foi removido. Escolha outro para continuar.") from None
 
     def _work_folder(self, project: AgentProject | None) -> str:
         if project and project.folder:
@@ -213,8 +330,10 @@ class AgentService:
         ready, note = bool(program), "Pronto para usar."
         if not program:
             note = "Não instalado."
-        elif key == "claude" and not self.note_claude(claude_signed_in(program)):
-            ready, note = False, "Instalado. Falta entrar com a sua conta Claude."
+        elif key == "claude":
+            account = claude_signed_in(program)
+            ready = self.note_claude(bool(account))
+            note = claude_note(account) if ready else "Instalado. Falta entrar com a sua conta Claude."
         elif key == "hermes" and not self.hermes_settings()["model"]:
             ready, note = False, "Instalado. Falta escolher o modelo."
         elif key in {"codex", "grok"}:

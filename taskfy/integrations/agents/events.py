@@ -118,9 +118,12 @@ class Launch:
 
     folder: str
     session_id: str = ""
+    fork: bool = False  # Go on from a copy of `session_id`, which stays as it is.
+    agent: str = ""  # Name of an agent of the user, see profiles.py.
     model: str = ""
     mode: str = "ask"  # ask, edits or plan
     instructions: str = ""
+    reads: str = ""  # One more folder it may read: the attachments.
     # Command that starts the Taskfy tools (MCP over stdio), and its environment.
     tools_command: list[str] = field(default_factory=list)
     tools_env: dict[str, str] = field(default_factory=dict)

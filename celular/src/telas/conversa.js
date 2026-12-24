@@ -17,7 +17,8 @@ let aloud = ''
 const HERE = 'aqui'
 const goBack = () => { location.hash = '#/agente' }
 
-export async function render(place, device, id, project) {
+export async function render(place, device, id, chosenProject, chosenAgent) {
+  const project = chosenProject === '0' ? '' : chosenProject
   const about = overview(device) ?? await load(device)
   const fresh = id === 'nova'
   const messages = h('div', { class: 'conversa', role: 'log', 'aria-label': 'Conversa' })
@@ -52,12 +53,19 @@ export async function render(place, device, id, project) {
   engine.addEventListener('change', fillModels)
   fillModels()
   const mode = select(about.modes, 'ask')
+  const own = about.projects.find((item) => String(item.id) === project)
+  const agent = select(agentsOf(about), chosenAgent ?? own?.agent ?? '')
+  const files = attachments(device)
   if (fresh) {
-    const name = about.projects.find((item) => String(item.id) === project)?.name
-    messages.append(bigEye(), h('h2', { class: 'text-center' }, `Sou a ${persona.name()}. O que vamos fazer?`), h('p', { class: 'text-secondary' }, device === HERE
+    const name = own?.name
+    const heading = h('h2', { class: 'text-center' })
+    const greet = () => { heading.textContent = agent.value ? `Conversa com ${agent.selectedOptions[0].text}` : `Sou a ${persona.name()}. O que vamos fazer?` }
+    agent.addEventListener('change', greet)
+    greet()
+    messages.append(bigEye(), heading, h('p', { class: 'text-secondary' }, device === HERE
       ? 'Eu trabalho neste celular, com a sua chave, e peço a sua confirmação antes de apagar algo.'
       : `${name ? `Projeto ${name}. ` : ''}Eu trabalho no computador e peço a sua confirmação antes de apagar algo ou enviar para a internet.`),
-      ...(device === HERE ? [] : [field('IA', engine)]), field('Modelo', model), field('Permissões', mode))
+      ...(device === HERE ? [] : [field('IA', engine)]), about.agents?.length > 0 && field('Agente', agent), field('Modelo', model), field('Permissões', mode))
   }
 
   const sendButton = button('Enviar', () => send(), { kind: 'primary', class: 'btn btn-primary' })
@@ -66,6 +74,7 @@ export async function render(place, device, id, project) {
     await update()
   }, { icon: 'stop', hidden: true })
   const skills = iconButton('Skills e comandos', 'list', () => chooseSkill(device, thread(device, id)?.engine ?? engine.value, text), { hidden: device === HERE })
+  const attach = iconButton('Anexar arquivos', 'upload', files.pick, { hidden: device === HERE || !about.agents })
   const engineNow = () => thread(device, id)?.engine ?? engine.value
   const here = `#/conversa/${device}/${id}`
   const talk = falar({
@@ -83,7 +92,7 @@ export async function render(place, device, id, project) {
     // Com algo já escrito, ou com o agente trabalhando, a pessoa decide quando enviar.
     done: (started) => (started || busy ? text.focus() : send(true)),
   })
-  const foot = h('div', { class: 'escrever' }, problem, asking, status, talk.meter, text, h('div', { class: 'botoes' }, skills, h('span', {}), talk.button, stopButton, sendButton))
+  const foot = h('div', { class: 'escrever' }, problem, asking, status, talk.meter, files.view, text, h('div', { class: 'botoes' }, skills, attach, h('span', {}), talk.button, stopButton, sendButton))
   text.addEventListener('input', () => {
     text.style.height = 'auto'
     text.style.height = `${Math.min(160, text.scrollHeight + 2)}px`
@@ -91,7 +100,8 @@ export async function render(place, device, id, project) {
 
   async function send(spoken = false) {
     aloud = ''
-    const content = text.value.trim()
+    const typed = text.value.trim()
+    const content = files.with(typed)
     if (!content) return text.focus()
     let over = false
     if (about.limit && (overview(device) ?? about).tokens >= about.limit) {
@@ -99,14 +109,15 @@ export async function render(place, device, id, project) {
       if (!over) return
     }
     const message = fresh
-      ? { project: project ? Number(project) : null, engine: engine.value, model: model.value, mode: mode.value }
+      ? { project: project ? Number(project) : null, engine: engine.value, model: model.value, mode: mode.value, agent: agent.value }
       : { thread: Number(id) }
     const answer = await conexao.ask(device, 'POST', '/agente/mensagem', { ...message, text: content, over_limit: over })
     if (spoken) {
       aloud = String(answer.thread ?? id)
       last = null // O que já estava na tela não é a resposta.
     }
-    if (text.value.trim() === content) text.value = ''
+    if (text.value.trim() === typed) text.value = ''
+    files.clear()
     text.style.height = ''
     if (fresh) {
       await load(device).catch(() => {})
@@ -249,6 +260,46 @@ function permission(request, reply) {
   return box
 }
 
+const agentsOf = (about) => [['', persona.name()], ...(about.agents ?? []).map((item) => [item.id, item.title])]
+
+/** Arquivos do celular que vão com a próxima mensagem. Eles são guardados no computador, onde o agente lê. */
+function attachments(device) {
+  const LIMIT = 20 * 1024 * 1024
+  let list = []
+  const view = h('div', { class: 'anexos', hidden: true })
+  const draw = () => {
+    view.hidden = !list.length
+    view.replaceChildren(...list.map((item) => button(item.name, () => { list = list.filter((other) => other !== item); draw() }, { icon: 'close', 'aria-label': `Tirar ${item.name}` })))
+  }
+  const read = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result.split(',')[1] ?? '')
+    reader.onerror = () => reject(new Error(`Não foi possível ler ${file.name}.`))
+    reader.readAsDataURL(file)
+  })
+  const add = async (chosen) => {
+    for (const file of chosen) {
+      if (!file.size || file.size > LIMIT) { warn(`${file.name} precisa ter até 20 MB.`); continue }
+      toast(`Enviando ${file.name}…`)
+      try {
+        const { path } = await conexao.ask(device, 'POST', '/agente/anexo', { name: file.name, data: await read(file) })
+        list.push({ name: file.name, path })
+      } catch (error) { warn(error.message) }
+      draw()
+    }
+  }
+  const pick = () => {
+    const picker = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => { picker.remove(); add([...picker.files]) } })
+    document.body.append(picker)
+    picker.click()
+  }
+  return {
+    view, pick,
+    clear: () => { list = []; draw() },
+    with: (text) => (list.length ? `${text || 'Veja os arquivos.'}\n\nArquivos anexados:\n${list.map((item) => `- ${item.path}`).join('\n')}` : text),
+  }
+}
+
 async function chooseSkill(device, engine, text) {
   const { commands } = await conexao.ask(device, 'GET', `/agente/skills/${engine}`)
   if (!commands.length) return toast('As skills aparecem aqui depois da primeira mensagem.')
@@ -277,9 +328,26 @@ function menu(device, id) {
   const mode = select(about.modes, now.mode)
   const models = about.engines.find((item) => item.key === now.engine)?.models ?? []
   const model = select([...(models.some(([value]) => value === now.model) ? [] : [[now.model, now.model || 'Modelo padrão']]), ...models], now.model)
+  const claude = now.engine === 'claude' && Boolean(about.agents)
+  const agents = agentsOf(about)
+  const agent = select(agents.some(([key]) => key === (now.agent ?? '')) ? agents : [...agents, [now.agent, 'Agente removido']], now.agent)
+  const project = select([['', 'Sem projeto'], ...about.projects.map((item) => [String(item.id), item.name])], String(now.project_id ?? ''))
+  const branch = async () => {
+    panel.close()
+    toast('Copiando a conversa…')
+    try {
+      const copy = await conexao.ask(device, 'POST', '/agente/copia', { thread: Number(id) })
+      await load(device)
+      location.hash = `#/conversa/${device}/${copy.thread}`
+      toast('Esta é a cópia. A outra conversa ficou como estava.')
+    } catch (error) { warn(error.message) }
+  }
   const save = async () => {
     if (!name.reportValidity()) return
-    const changes = Object.fromEntries(Object.entries({ title: name.value.trim(), mode: mode.value, model: model.value }).filter(([key, value]) => value !== now[key]))
+    const wanted = { title: name.value.trim(), mode: mode.value, model: model.value }
+    if (about.agents) wanted.project_id = project.value ? Number(project.value) : null
+    if (claude) wanted.agent = agent.value
+    const changes = Object.fromEntries(Object.entries(wanted).filter(([key, value]) => value !== now[key]))
     if (Object.keys(changes).length) {
       await conexao.ask(device, 'POST', `/agente/conversa/${id}`, changes)
       await load(device)
@@ -297,5 +365,7 @@ function menu(device, id) {
     } catch (error) { warn(error.message) }
   }
   const panel = sheet('Opções da conversa', field('Nome', name), field('Modelo', model), field('Permissões', mode),
+    claude && agents.length > 1 && field('Agente', agent), about.agents && about.projects.length > 0 && field('Projeto', project),
+    claude && button('Continuar em uma cópia', branch, { icon: 'copy', class: 'btn btn-secondary w-100 mb-3' }),
     h('div', { class: 'acoes' }, button('Excluir', remove, { kind: 'danger', icon: 'delete' }), button('Salvar', save, { kind: 'primary' })))
 }
