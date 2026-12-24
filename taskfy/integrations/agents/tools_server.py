@@ -276,7 +276,7 @@ TOOLS = [
     ),
     tool("mudar_voz", "Muda a voz com que você fala no computador e no celular. Só o que vier muda. Sem nada, conta como ela está.", False,
          velocidade=number("De 50 a 200 por cento. O normal é 100"), tom=number("De 0, grave, a 100, agudo. O normal é 50"),
-         robo=number("De 0, quase uma pessoa, a 100, só máquina. O normal é 60")),
+         robo=number("De 0, quase uma pessoa, a 100, só máquina. O normal é 100")),
     *MORE,
     *GOOGLE,
 ]  # fmt: skip

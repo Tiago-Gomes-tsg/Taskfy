@@ -3,19 +3,27 @@ import * as dados from '../dados.js'
 import * as estado from '../olho/estado.js'
 import { pieces, RATE, speak, tone } from './robo.js'
 
-export const USUAL = { speed: 100, pitch: 50, robot: 60 }
+export const USUAL = { speed: 100, pitch: 50, robot: 100 }
+// O nível normal da primeira versão. Era guardado junto com qualquer outro controle, então não é uma escolha e vira o normal de hoje.
+// Quem escolhe este nível agora tem 61 guardado. O PC faz igual, em voice_service.py.
+const FIRST_ROBOT = 60
 const LIMITS = { speed: [50, 200], pitch: [0, 100], robot: [0, 100] }
 
 /** Como a voz está. É um registro só, igual em todos os aparelhos. */
 export function settings() {
-  const saved = dados.list('voice')[0] ?? {}
+  const saved = { ...dados.list('voice')[0] }
+  if (saved.robot === FIRST_ROBOT) delete saved.robot
   return Object.fromEntries(Object.entries(LIMITS).map(([key, [low, high]]) => {
     const value = Number(saved[key] ?? USUAL[key])
     return [key, Number.isFinite(value) ? Math.round(Math.max(low, Math.min(high, value))) : USUAL[key]]
   }))
 }
 
-export const save = async (changes) => dados.save(await dados.uidOf('voice'), 'voice', { ...settings(), ...changes })
+export async function save(changes) {
+  const all = { ...settings(), ...changes }
+  if (all.robot === FIRST_ROBOT) all.robot += 1
+  return dados.save(await dados.uidOf('voice'), 'voice', all)
+}
 
 let worker
 let asked = 0

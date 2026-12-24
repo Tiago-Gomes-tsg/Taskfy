@@ -116,9 +116,11 @@ def test_the_controls_change_the_sound():
     for pitch in (0, 50, 100):
         # The sentence starts up to three notes above its tone.
         assert 1 < pitch_of(Tone(pitch=pitch, robot=0)) / Tone(pitch=pitch).hertz < 1.25
-    assert Tone(pitch=0).hertz < 135 and Tone(pitch=100).hertz > 290 and Tone(threat=True).hertz < 110
+    assert Tone(pitch=0).hertz < 145 and Tone(pitch=100).hertz > 290 and Tone(threat=True).hertz < 110
     assert len(robot.speak(marks, Tone(speed=200))) < len(usual) * 0.62 < len(robot.speak(marks, Tone(speed=50))) * 0.35
     assert len(robot.speak(marks, Tone(threat=True))) > len(usual) * 1.2
+    # He chose how the threat sounds, and the level of robot does not change it.
+    assert (robot.speak(marks, Tone(threat=True)) == robot.speak(marks, Tone(robot=0, threat=True))).all()
 
 
 def test_a_long_answer_comes_in_pieces_and_quickly():
@@ -171,6 +173,16 @@ def test_the_tone_is_kept_and_stays_within_what_the_voice_can_do(services):
     box = ToolBox(services)
     assert box.call("mudar_voz", {}) == "Velocidade 200%, tom 0, robô 70."
     assert box.call("mudar_voz", {"tom": 55, "velocidade": 90}) == "Velocidade 90%, tom 55, robô 70."
+
+
+def test_the_first_usual_level_becomes_the_one_of_today(services):
+    voice = services.voice_service
+    voice.voices.save(120, 50, 60)  # As 2.26.0 saved it when only the speed was changed.
+    assert voice.tone() == Tone(120, 50, 100)
+    voice.set_tone(Tone(robot=60))
+    assert voice.tone().robot == 61
+    voice.set_tone(Tone(robot=30))
+    assert voice.tone().robot == 30
 
 
 class Sink:
@@ -236,7 +248,7 @@ def test_an_output_with_its_own_rate(app, services):
 def test_the_settings(window, said):
     page = window.show_page("settings") or window.pages["settings"]
     voice = window.services.voice_service
-    assert {key: slider.value() for key, slider in page.tone_sliders.items()} == {"speed": 100, "pitch": 50, "robot": 60}
+    assert {key: slider.value() for key, slider in page.tone_sliders.items()} == {"speed": 100, "pitch": 50, "robot": 100}
     page.tone_sliders["pitch"].setValue(20)
     until(lambda: voice.tone() == Tone(pitch=20))
     page.hear_button.click()

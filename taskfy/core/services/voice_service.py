@@ -9,6 +9,10 @@ from taskfy.core.services.settings_service import SettingsService
 from taskfy.integrations.speech import whisper
 from taskfy.integrations.speech.tone import Tone
 
+# The usual level in the first version of the voice. It was saved along with any other control, so it is not a choice and
+# becomes the usual level of today. Who chooses exactly this one now has it saved as 61. The phone does the same.
+FIRST_ROBOT = 60
+
 
 class VoiceService:
     """Understands what the person says to the agent, on this computer, and keeps how the agent speaks."""
@@ -32,11 +36,11 @@ class VoiceService:
             speed, pitch, robot = (int(value) for value in self.voices.get() or ())
         except (TypeError, ValueError):
             return Tone()
-        return Tone(speed, pitch, robot).within()
+        return Tone(speed, pitch, Tone().robot if robot == FIRST_ROBOT else robot).within()
 
     def set_tone(self, tone: Tone) -> None:
         tone = tone.within()
-        self.voices.save(tone.speed, tone.pitch, tone.robot)
+        self.voices.save(tone.speed, tone.pitch, tone.robot + (tone.robot == FIRST_ROBOT))
 
     def answers(self) -> bool:
         return self.settings.get_bool(self.ANSWER, True)

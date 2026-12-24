@@ -2,7 +2,7 @@
 
 Each pulse of the throat is a click that goes through the resonances of a mouth (the formants of a woman who speaks
 Portuguese), and the hiss of `s` or `f` is noise with the color of each sound. On top of that comes what makes it a
-robot: one single note, the same pause between words, and metal. The phone has the same recipe in celular/src/voz/robo.js.
+robot: one single note, a small cut between words, and metal. The phone has the same recipe in celular/src/voz/robo.js.
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ def _track(marks: list[str], tone: Tone) -> _Track:
             track.add(PAUSES[mark] * pace, track.at[-1] if track.at else REST, 0, note=note)
         elif mark == " ":
             if metal > 0.15:
-                track.add((12 + 60 * metal) * pace, track.at[-1] if track.at else REST, 0, note=note)
+                track.add(20 * metal * pace, track.at[-1] if track.at else REST, 0, note=note)
         elif name in VOWELS:
             long = LENGTHS.get(name) or LENGTHS["stressed" if mark[0] == "'" else "vowel"]
             if index + 1 >= len(marks) or marks[index + 1] in PAUSES:
@@ -259,8 +259,8 @@ def _metal(sound: np.ndarray, tone: Tone) -> np.ndarray:
     for delay, gain in ((0.0043, 0.5), (0.0071, -0.35)):
         late = _whole(delay * RATE)
         wet = wet + gain * level * np.concatenate([np.zeros(late), sound[: len(sound) - late]])
-    # The flutter of the old science fiction robots.
-    deep = 0.42 * level
+    # The flutter of the old science fiction robots. It roughens the voice, so it is mild until the level is high.
+    deep = 0.42 * level if tone.threat else 0.35 * level**2
     wet = wet * (1 - deep + deep * np.sin(2 * np.pi * (31 if tone.threat else 52) * time))
     if tone.threat:
         half = 0.5 + 0.5 * np.sin(2 * np.pi * 5.5 * time)

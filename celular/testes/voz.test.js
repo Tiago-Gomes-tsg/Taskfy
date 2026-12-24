@@ -32,10 +32,20 @@ test('os controles ficam em um registro só, dentro do que a voz consegue', asyn
   assert.deepEqual(voz.settings(), voz.USUAL)
   await voz.save({ pitch: 20 })
   await voz.save({ speed: 150 })
-  assert.deepEqual(voz.settings(), { speed: 150, pitch: 20, robot: 60 })
+  assert.deepEqual(voz.settings(), { speed: 150, pitch: 20, robot: 100 })
   assert.equal(dados.list('voice').length, 1)
   await voz.save({ speed: 900, robot: 'x' })
-  assert.deepEqual(voz.settings(), { speed: 200, pitch: 20, robot: 60 })
+  assert.deepEqual(voz.settings(), { speed: 200, pitch: 20, robot: 100 })
+  await voz.save(voz.USUAL)
+})
+
+test('o normal antigo que ficou guardado vira o de hoje, e uma escolha é respeitada', async () => {
+  await dados.save(await dados.uidOf('voice'), 'voice', { speed: 120, pitch: 50, robot: 60 }) // Como a versão 2.26.0 guardava.
+  assert.deepEqual(voz.settings(), { speed: 120, pitch: 50, robot: 100 })
+  await voz.save({ robot: 60 })
+  assert.equal(voz.settings().robot, 61)
+  await voz.save({ robot: 30 })
+  assert.equal(voz.settings().robot, 30)
   await voz.save(voz.USUAL)
 })
 

@@ -12,17 +12,17 @@ const TILT = 800
 const HIGHS = [[4150, 240], [5200, 320], [6600, 450], [7900, 550], [9300, 650]]
 const LOUD = 26
 const REST = [500, 1500, 2700]
-const MIDDLE = 205
+const MIDDLE = 228
 const { abs, cos, exp, floor, max, min, PI, sin, sqrt, tanh, trunc } = Math
 const between = (low, value, high) => max(low, min(high, value))
 const whole = (value) => trunc(value + 0.5)
 
 /** Velocidade de 50 a 200 por cento, tom de 0 a 100, nível de robô de 0 a 100, e se ela está em modo ameaça. */
-export function tone({ speed = 100, pitch = 50, robot = 60, threat = false } = {}) {
+export function tone({ speed = 100, pitch = 50, robot = 100, threat = false } = {}) {
   const level = between(0, robot, 100) / 100
   const note = MIDDLE * 2 ** ((between(0, pitch, 100) - 50) / 70)
   const rate = between(50, speed, 200) / 100
-  return { threat, metal: threat ? max(level, 0.55) : level, hertz: threat ? note * 0.5 : note, pace: threat ? rate * 0.8 : rate, mouth: threat ? 0.84 : 1 }
+  return { threat, metal: threat ? 0.6 : level, hertz: threat ? note * 0.45 : note, pace: threat ? rate * 0.88 : rate, mouth: threat ? 0.84 : 1.04 }
 }
 
 /** Os sons, cortados nas pausas maiores: a primeira frase toca enquanto as outras são feitas. */
@@ -69,7 +69,7 @@ function trackOf(marks, how) {
     if (last >= 0 && index >= last) note += ({ '?': 4, ',': 1, '!': 1 }[ending] ?? -2) - (how.threat ? 2 : 0)
     if (mark in PAUSES) add(PAUSES[mark] * pace, before(), 0, { note })
     else if (mark === ' ') {
-      if (metal > 0.15) add((12 + 60 * metal) * pace, before(), 0, { note })
+      if (metal > 0.15) add(20 * metal * pace, before(), 0, { note })
     } else if (VOWELS[name]) {
       const own = LENGTHS[name]
       let long = own ?? LENGTHS[strong(mark) ? 'stressed' : 'vowel']
@@ -343,7 +343,7 @@ function metal(sound, how) {
     const late = whole(delay * RATE)
     for (let at = late; at < wet.length; at += 1) wet[at] += gain * level * sound[at - late]
   }
-  const deep = 0.42 * level
+  const deep = how.threat ? 0.42 * level : 0.35 * level ** 2
   const beat = 2 * PI * (how.threat ? 31 : 52)
   for (let at = 0; at < wet.length; at += 1) {
     const time = at / RATE
