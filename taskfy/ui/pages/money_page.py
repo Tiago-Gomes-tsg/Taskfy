@@ -1,0 +1,472 @@
+from __future__ import annotations
+
+from datetime import date
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QProgressBar, QWidget
+
+from taskfy.core.errors import TaskfyError, ValidationError
+from taskfy.core.models.entities import MoneyBill, MoneyEntry, MoneyGoal
+from taskfy.core.services.money_service import (
+    APART,
+    GOALS,
+    MOST_TIMES,
+    REPEATS,
+    Imported,
+    Progress,
+    categories,
+    money_text,
+    plain_text,
+)
+from taskfy.core.statement import (
+    LARGEST_FILE,
+    LONGEST_TITLE,
+    Statement,
+    parse_cents,
+    read_statement,
+)
+from taskfy.core.time_utils import format_day, local_today
+from taskfy.ui.components.chart_widgets import BarList
+from taskfy.ui.components.empty_state import EmptyState
+from taskfy.ui.components.form_dialog import Field, open_form
+from taskfy.ui.components.stat_card import StatCard
+from taskfy.ui.components.widgets import (
+    ElidedLabel,
+    button,
+    card,
+    check_tab,
+    clear_layout,
+    confirm,
+    label,
+    page_layout,
+    row,
+    scroll_column,
+    tab_bar,
+    toast,
+)
+from taskfy.ui.utils.file_picker import pick_files
+
+MONTHS = (
+    "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro",
+    "Dezembro",
+)  # fmt: skip
+SHOWN = 40
+GUESS = ""
+STATEMENTS = {".ofx", ".csv", ".txt"}
+
+
+class MoneyPage(QWidget):
+    data_changed = Signal()
+
+    def __init__(self, services, parent=None):
+        super().__init__(parent)
+        self.money = services.money_service
+        self.view = "month"
+        self.month = ""  # Empty is the current one, also after midnight.
+        self.shown = SHOWN
+        self.tabs = tab_bar(
+            [("month", "Mês", "calendar"), ("bills", "Contas a vencer", "wallet"), ("goals", "Metas", "star")],
+            self.open_view,
+        )
+        root = page_layout(self, "Finanças", *self.tabs.values())
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Buscar neste mês")
+        self.search.setAccessibleName("Buscar lançamentos deste mês")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(200)
+        self.search.textChanged.connect(self._search_changed)
+        self.before = button("", lambda: self.move_month(-1), "left", tooltip="Mês anterior")
+        self.after = button("", lambda: self.move_month(1), "right", tooltip="Mês seguinte")
+        self.month_label = label("", "SectionTitle", wrap=False)
+        self.month_label.setMinimumWidth(130)
+        self.month_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.month_bar = QWidget()
+        bar = QHBoxLayout(self.month_bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.addLayout(
+            row(
+                self.before, self.month_label, self.after, self.search, 1,
+                button("Importar extrato", self.import_statement, "upload"),
+                button("Lançar", self.edit_entry, "plus", primary=True),
+            )
+        )  # fmt: skip
+        root.addWidget(self.month_bar)
+        self.scroll, self.content = scroll_column()
+        self.content.setSpacing(12)
+        root.addWidget(self.scroll, 1)
+
+    def open_view(self, view: str) -> None:
+        self.view = view
+        self.scroll.verticalScrollBar().setValue(0)
+        self.refresh()
+
+    def refresh(self) -> None:
+        check_tab(self.tabs, self.view)
+        self.month_bar.setVisible(self.view == "month")
+        place = self.scroll.verticalScrollBar().value()
+        clear_layout(self.content)
+        {"month": self._draw_month, "bills": self._draw_bills, "goals": self._draw_goals}[self.view]()
+        self.content.addStretch(1)
+        QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(place))
+
+    def _saved(self) -> None:
+        self.refresh()
+        self.data_changed.emit()
+
+    def _change(self, action, *values) -> None:
+        try:
+            action(*values)
+        except TaskfyError as exc:
+            toast(self, str(exc))
+            return
+        self._saved()
+
+    def _empty(self, title: str, text: str, action_text: str, action) -> None:
+        empty = EmptyState(title, text, action_text)
+        empty.action_requested.connect(action)
+        self.content.addWidget(empty)
+
+    # Month
+
+    def _month(self) -> str:
+        return self.month or local_today().isoformat()[:7]
+
+    def move_month(self, step: int) -> None:
+        year, month = map(int, self._month().split("-"))
+        year, month = divmod(year * 12 + month - 1 + step, 12)
+        chosen = f"{year:04d}-{month + 1:02d}"
+        self.month = "" if chosen == local_today().isoformat()[:7] else chosen
+        self.shown = SHOWN
+        self.refresh()
+
+    def _search_changed(self) -> None:
+        self.shown = SHOWN
+        self.refresh()
+
+    def _draw_month(self) -> None:
+        month = self._month()
+        year, number = map(int, month.split("-"))
+        self.month_label.setText(f"{MONTHS[number - 1]} {year}")
+        if not self.money.entries():
+            self._empty(
+                "Comece pelo que você gastou hoje",
+                "Lance à mão, ou baixe o extrato no site do banco, em OFX ou CSV, e importe aqui. "
+                "Tudo fica nos seus aparelhos: o Taskfy não pede a senha nem fala com o banco.",
+                "Importar extrato",
+                self.import_statement,
+            )
+            return
+        total = self.money.month(month)
+        cards = [
+            StatCard("Entrou", money_text(total.entered)),
+            StatCard("Saiu", money_text(total.spent)),
+            StatCard("Diferença", money_text(total.entered - total.spent), "Entrou menos saiu"),
+        ]
+        self.content.addLayout(_even(cards))
+        if total.categories:
+            bars = BarList("Gastos do mês por categoria")
+            bars.set_rows([(name, cents, money_text(cents)) for name, cents in total.categories])
+            self.content.addWidget(card("Para onde foi", bars)[0])
+        found = self.money.entries(month, self.search.text())
+        frame, layout = card("Lançamentos")
+        for item in found[: self.shown]:
+            layout.addLayout(self._entry_row(item))
+        if not found:
+            layout.addWidget(label("Nada encontrado neste mês." if self.search.text() else "Nada lançado neste mês."))
+        if len(found) > self.shown:
+            layout.addWidget(button(f"Mostrar mais ({len(found) - self.shown})", self._more))
+        self.content.addWidget(frame)
+
+    def _more(self) -> None:
+        self.shown += 100
+        self.refresh()
+
+    def _entry_row(self, item: MoneyEntry):
+        day = label(f"{item.day[8:]}/{item.day[5:7]}", wrap=False)
+        day.setFixedWidth(44)
+        title = ElidedLabel(item.title, "")
+        title.setToolTip(item.title)
+        found = row(day)
+        found.addWidget(title, 1)
+        for widget in (
+            label(item.category, wrap=False),
+            label(money_text(item.cents, plus=True), "", wrap=False),
+            button("", lambda: self.edit_entry(item), "edit", tooltip=f"Editar {item.title}"),
+            button("", lambda: self.remove_entry(item), "delete", tooltip=f"Apagar {item.title}"),
+        ):
+            found.addWidget(widget)
+        return found
+
+    def edit_entry(self, item: MoneyEntry | None = None) -> None:
+        def save(values: dict) -> None:
+            cents = abs(parse_cents(values["amount"]))
+            sign = -1 if values["kind"] == "out" else 1
+            self.money.save_entry(values["title"], sign * cents, values["day"], values["category"], item and item.id)
+            self._saved()
+
+        guess = () if item else (("O Taskfy escolhe", GUESS),)
+        open_form(
+            self,
+            "Editar lançamento" if item else "Novo lançamento",
+            [
+                Field("amount", "Valor", plain_text(item.cents) if item else "", limit=20, hint="Ex.: 25,90"),
+                Field("title", "Descrição", item.title if item else "", limit=LONGEST_TITLE, hint="Ex.: Almoço"),
+                Field(
+                    "kind", "Tipo", "in" if item and item.cents > 0 else "out", "choice",
+                    options=(("Gasto", "out"), ("Entrada", "in")),
+                ),
+                _category_field(item.category if item else GUESS, *guess),
+                Field("day", "Dia", item.day if item else local_today().isoformat(), "date"),
+            ],
+            save,
+        )  # fmt: skip
+
+    def remove_entry(self, item: MoneyEntry) -> None:
+        text = "Ele não volta quando você importar o mesmo extrato." if item.bank else "Ele também sai dos outros aparelhos."
+        confirm(
+            self, f"Apagar {item.title}?", text, "Apagar", lambda: self._change(self.money.remove_entry, item.id)
+        )  # fmt: skip
+
+    def import_statement(self) -> None:
+        for path in pick_files(self, "Extrato do banco", STATEMENTS, several=False):
+            try:
+                if path.stat().st_size > LARGEST_FILE:
+                    raise ValidationError("Este arquivo é grande demais para um extrato.")
+                self.review(read_statement(path.read_bytes()))
+            except TaskfyError as exc:
+                toast(self, str(exc))
+            except OSError:
+                toast(self, "Não consegui abrir este arquivo.")
+
+    def review(self, found: Statement) -> None:
+        """Show what the file has before anything is saved."""
+        days = sorted(line.day for line in found.lines)
+        first, last = (f"{day[8:]}/{day[5:7]}/{day[:4]}" for day in (days[0], days[-1]))
+        sample = found.lines[0]
+        note = (
+            f"{len(found.lines)} {'lançamento' if len(found.lines) == 1 else 'lançamentos'}, de {first} a {last}. "
+            f"O primeiro é {sample.title}, com valor {money_text(sample.cents)} no arquivo. O que já está aqui não se repete."
+        )
+        if found.card:
+            note += (
+                f" É uma fatura de cartão: para não contar duas vezes, ponha o pagamento dela na categoria {APART}."
+            )
+
+        def save(values: dict) -> None:
+            result = self.money.import_lines(found.lines, values["invert"])
+            if result.added:
+                self.month = "" if last[3:] == f"{local_today():%m/%Y}" else days[-1][:7]
+            self._saved()
+            toast(self, imported_text(result))
+
+        choices = (("Negativos, com o sinal de menos", False), ("Positivos, como em algumas faturas", True))
+        open_form(
+            self,
+            "Importar extrato",
+            [
+                Field("about", "", note, "note"),
+                Field("invert", "Gastos no arquivo", found.inverted, "choice", options=choices),
+            ],
+            save,
+            "Importar",
+        )
+
+    # Bills
+
+    def _draw_bills(self) -> None:
+        bills = self.money.bills()
+        if not bills:
+            self._empty(
+                "Nenhuma conta a vencer",
+                "Anote as contas do mês e as parcelas. Elas aparecem no resumo do dia quando estiver perto de vencer.",
+                "Nova conta",
+                self.edit_bill,
+            )
+            return
+        total = sum(bill.cents for bill in bills if bill.due[:7] <= local_today().isoformat()[:7])
+        text = f"A pagar até o fim do mês: {money_text(total)}" if total else ""
+        self.content.addLayout(
+            row(label(text, wrap=False), 1, button("Nova conta", self.edit_bill, "plus", primary=True))
+        )
+        frame, layout = card()
+        for bill in bills:
+            layout.addLayout(self._bill_row(bill))
+        self.content.addWidget(frame)
+
+    def _bill_row(self, bill: MoneyBill):
+        due, today = date.fromisoformat(bill.due), local_today()
+        when = f"Atrasada, venceu {format_day(due)}" if due < today else f"Vence {format_day(due)}"
+        facts = [when, REPEATS[bill.repeats].lower() if bill.repeats else "", f"faltam {bill.times}" if bill.times else ""]
+        title = ElidedLabel(bill.title, "SectionTitle")
+        title.setToolTip(bill.title)
+        found = row()
+        found.addWidget(title, 1)
+        for widget in (
+            label(", ".join(fact for fact in facts if fact), "" if due <= today else "Muted", wrap=False),
+            label(money_text(bill.cents) if bill.cents else "Valor muda", "", wrap=False),
+            button("Paguei", lambda: self.pay(bill), "check"),
+            button("", lambda: self.edit_bill(bill), "edit", tooltip=f"Editar {bill.title}"),
+            button("", lambda: self.remove_bill(bill), "delete", tooltip=f"Apagar {bill.title}"),
+        ):
+            found.addWidget(widget)
+        return found
+
+    def edit_bill(self, bill: MoneyBill | None = None) -> None:
+        def save(values: dict) -> None:
+            cents = abs(parse_cents(values["amount"])) if values["amount"].strip() else 0
+            self.money.save_bill(
+                values["title"], cents, values["due"], values["repeats"], values["times"], values["category"],
+                bill and bill.id,
+            )  # fmt: skip
+            self._saved()
+
+        guess = () if bill else (("O Taskfy escolhe", GUESS),)
+        open_form(
+            self,
+            "Editar conta" if bill else "Nova conta",
+            [
+                Field("title", "Nome", bill.title if bill else "", limit=LONGEST_TITLE, hint="Ex.: Internet"),
+                Field("amount", "Valor", plain_text(bill.cents) if bill else "", limit=20, hint="Vazio, se muda todo mês"),
+                Field("due", "Vencimento", bill.due if bill else local_today().isoformat(), "date"),
+                Field(
+                    "repeats", "Repete", bill.repeats if bill else "month", "choice",
+                    options=tuple((text, key) for key, text in REPEATS.items()),
+                ),
+                Field(
+                    "times", "Parcelas que faltam", bill.times if bill else 0, "number", MOST_TIMES,
+                    "Use 0 quando a conta não tem fim",
+                ),
+                _category_field(bill.category if bill else GUESS, *guess),
+            ],
+            save,
+        )  # fmt: skip
+
+    def pay(self, bill: MoneyBill) -> None:
+        def save(values: dict) -> None:
+            known = self.money.pay_bill(bill.id, abs(parse_cents(values["amount"])), values["day"])
+            self._saved()
+            toast(self, "Conta paga. O pagamento já estava no extrato." if known else "Conta paga e lançada no mês.")
+
+        open_form(
+            self,
+            f"Paguei {bill.title}",
+            [
+                Field("about", "", "Só anota o pagamento que você já fez. O Taskfy não move dinheiro.", "note"),
+                Field("amount", "Valor pago", plain_text(bill.cents), limit=20, hint="Ex.: 99,90"),
+                Field("day", "Dia", local_today().isoformat(), "date"),
+            ],
+            save,
+        )
+
+    def remove_bill(self, bill: MoneyBill) -> None:
+        confirm(
+            self,
+            f"Apagar {bill.title}?",
+            "O que já foi pago continua nos lançamentos.",
+            "Apagar",
+            lambda: self._change(self.money.remove_bill, bill.id),
+        )
+
+    # Goals
+
+    def _draw_goals(self) -> None:
+        goals = self.money.goals()
+        if not goals:
+            self._empty(
+                "Nenhuma meta ainda",
+                "Junte para algo que você quer, ou defina o máximo que pretende gastar por mês em uma categoria.",
+                "Nova meta",
+                self.edit_goal,
+            )
+            return
+        self.content.addLayout(row(1, button("Nova meta", self.edit_goal, "plus", primary=True)))
+        for item in goals:
+            self.content.addWidget(self._goal_card(item))
+
+    def _goal_card(self, item: Progress) -> QWidget:
+        goal, share = item.goal, round(item.cents * 100 / item.goal.cents)
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setValue(max(0, min(100, share)))
+        bar.setTextVisible(False)
+        bar.setFixedHeight(8)
+        bar.setAccessibleName(f"{goal.name}: {share}%")
+        title = ElidedLabel(goal.name, "SectionTitle")
+        top = row()
+        top.addWidget(title, 1)
+        if goal.kind == "save":
+            top.addWidget(button("Guardar", lambda: self.put(goal), "plus"))
+        top.addWidget(button("", lambda: self.edit_goal(goal), "edit", tooltip=f"Editar {goal.name}"))
+        top.addWidget(button("", lambda: self.remove_goal(goal), "delete", tooltip=f"Apagar {goal.name}"))
+        return card("", top, bar, label(goal_text(item)))[0]
+
+    def edit_goal(self, goal: MoneyGoal | None = None) -> None:
+        def save(values: dict) -> None:
+            self.money.save_goal(
+                goal.kind if goal else values["kind"], abs(parse_cents(values["amount"])), values.get("name", ""),
+                values.get("category", ""), goal and goal.id,
+            )  # fmt: skip
+            self._saved()
+
+        amount = Field("amount", "Valor", plain_text(goal.cents) if goal else "", limit=20, hint="Ex.: 1.500,00")
+        name = Field("name", "Nome", goal.name if goal else "", limit=60, hint="Para juntar. Ex.: Viagem")
+        limit = _category_field(goal.category if goal else "", ("Tudo o que gasto", ""), title="Categoria do limite")
+        kind = Field("kind", "Tipo", "save", "choice", options=tuple((text, key) for key, text in GOALS.items()))
+        fields = [kind, amount, name, limit] if not goal else [name, amount] if goal.kind == "save" else [amount, limit]
+        open_form(self, "Editar meta" if goal else "Nova meta", fields, save)
+
+    def put(self, goal: MoneyGoal) -> None:
+        def save(values: dict) -> None:
+            cents = abs(parse_cents(values["amount"]))
+            self.money.put_in_goal(goal.id, cents if values["way"] == "in" else -cents)
+            self._saved()
+
+        ways = (("Guardar", "in"), ("Tirar", "out"))
+        open_form(
+            self,
+            goal.name,
+            [
+                Field("amount", "Valor", "", limit=20, hint="Ex.: 100"),
+                Field("way", "O que fazer", "in", "choice", options=ways),
+            ],
+            save,
+        )
+
+    def remove_goal(self, goal: MoneyGoal) -> None:
+        confirm(
+            self,
+            f"Apagar {goal.name}?",
+            "Os lançamentos do mês não mudam.",
+            "Apagar",
+            lambda: self._change(self.money.remove_goal, goal.id),
+        )
+
+
+def _category_field(value: str, *first: tuple[str, str], title: str = "Categoria") -> Field:
+    return Field("category", title, value, "choice", options=(*first, *((name, name) for name in categories())))
+
+
+def _even(widgets: list[QWidget]) -> QHBoxLayout:
+    layout = QHBoxLayout()
+    layout.setSpacing(12)
+    for widget in widgets:
+        layout.addWidget(widget, 1)
+    return layout
+
+
+def goal_text(item: Progress) -> str:
+    share = round(item.cents * 100 / item.goal.cents)
+    text = f"{money_text(item.cents)} de {money_text(item.goal.cents)}, {share}%"
+    left = item.goal.cents - item.cents
+    if item.goal.kind == "save":
+        return f"{text}. " + (f"Faltam {money_text(left)}." if left > 0 else "Você chegou lá.")
+    return f"{text} neste mês. " + (f"Ainda cabem {money_text(left)}." if left >= 0 else f"Passou {money_text(-left)}.")
+
+
+def imported_text(result: Imported) -> str:
+    parts = [f"{result.added} {'novo' if result.added == 1 else 'novos'}"]
+    if result.known:
+        parts.append(f"{result.known} já {'estava' if result.known == 1 else 'estavam'} aqui")
+    if result.matched:
+        parts.append(f"{result.matched} você já tinha lançado")
+    return f"Extrato importado: {', '.join(parts)}."

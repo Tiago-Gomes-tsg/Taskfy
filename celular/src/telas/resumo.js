@@ -1,19 +1,23 @@
 // O cartão do resumo do dia, na tela Hoje, e a voz que conta o resumo.
 import * as dados from '../dados.js'
+import * as google from '../google.js'
 import * as fontes from '../mundo/fontes.js'
 import * as estado from '../olho/estado.js'
-import { ponte } from '../ponte.js'
 import * as resumo from '../resumo.js'
 import { button, h, icon, iconButton, input, row, sheet, toast, warn } from '../tela.js'
 import { dayKey } from '../tempo.js'
+import * as voz from '../voz/voz.js'
 import { isPlaying } from './musica.js'
 
-const PLACES = { tasks: ['tasks', 'tarefas'], gym: ['dumbbell', 'academia'], weather: ['globe', 'mundo'], study: ['cards', 'estudar'] }
-const PATIENCE = 6000 // Quanto a fala espera pela previsão.
+const PLACES = { tasks: ['tasks', 'tarefas'], agenda: ['calendar', 'agenda'], mail: ['gmail', 'agenda'], bills: ['wallet', 'financas/contas'], gym: ['dumbbell', 'academia'], weather: ['globe', 'mundo'], study: ['cards', 'estudar'] }
+const PATIENCE = 6000 // Quanto a fala espera pela internet.
 const RETRY = 60_000
 let problem = ''
 let failed = 0
 let looking = null
+let googleProblems = {}
+let googleFailed = 0
+let asking = null
 let speaking = false
 let turn = 0
 let draw = () => {}
@@ -30,13 +34,24 @@ function look() {
   return mine
 }
 
+function lookGoogle() {
+  if (asking || !google.connected() || Date.now() - googleFailed < RETRY) return asking
+  const mine = google.look().then((problems) => {
+    googleProblems = problems
+    googleFailed = Object.keys(problems).length ? Date.now() : 0
+  }, () => { googleFailed = Date.now() }).finally(() => { asking = null; draw() })
+  asking = mine
+  return mine
+}
+const seen = () => google.day(googleProblems)
+
 async function tell() {
   const mine = ++turn
   speaking = true
   draw()
   try {
     estado.show('speaking', { source: 'briefing' })
-    await ponte.say(resumo.speech(await resumo.lines()), dados.get('voice') ?? '')
+    await voz.say(resumo.speech(await resumo.lines({ google: seen() })))
   } finally {
     if (mine === turn) {
       speaking = false
@@ -51,22 +66,22 @@ export function hush() {
   if (!speaking) return
   speaking = false
   estado.show('idle', { source: 'briefing' })
-  ponte.hush().catch(() => {})
+  voz.hush()
   draw()
 }
 
 /** Na primeira vez do dia em que a tela Hoje aparece, o resumo é contado sozinho. */
 async function openDay() {
-  const quiet = () => !ponte.voice || !isAloud() || document.hidden || isPlaying() || speaking || dados.get('briefing_told') === today()
+  const quiet = () => !isAloud() || document.hidden || isPlaying() || speaking || dados.get('briefing_told') === today()
     || document.querySelector('.ameaca') // O jogo está aberto: o resumo fica para a próxima vez.
     || !['', '#/', '#/hoje'].includes(location.hash)
   if (quiet()) return
   const mine = ++turn
-  await Promise.race([look(), new Promise((resolve) => setTimeout(resolve, PATIENCE))])
+  await Promise.race([Promise.all([look(), lookGoogle()]), new Promise((resolve) => setTimeout(resolve, PATIENCE))])
   // Quem saiu da tela, ou pediu para ouvir antes, não ouve de novo.
   if (mine !== turn || quiet()) return
   await dados.set('briefing_told', today())
-  tell().catch(() => {}) // Sem voz em português, o botão Ouvir conta o motivo.
+  tell().catch(() => {}) // O botão Ouvir conta o motivo.
 }
 
 /** Põe o cartão na tela. Devolve o que fazer quando a tela sai. */
@@ -76,16 +91,16 @@ export function resumoCard(place, redraw) {
     return () => {}
   }
   const list = h('div', { class: 'resumo-linhas' })
-  const hear = h('button', { type: 'button', class: 'btn btn-secondary', hidden: !ponte.voice, onclick: () => (speaking ? hush() : tell().catch((error) => warn(error.message))) })
+  const hear = h('button', { type: 'button', class: 'btn btn-secondary', onclick: () => (speaking ? hush() : tell().catch((error) => warn(error.message))) })
   const aloud = h('input', { type: 'checkbox', class: 'form-check-input', checked: isAloud(), onchange: (event) => dados.set('briefing_aloud', event.target.checked) })
   place.append(h('section', { class: 'cartao resumo' },
     h('header', {}, h('h2', {}, 'Resumo do dia'), hear,
       iconButton('Guardar o resumo até amanhã', 'close', async () => { hush(); await dados.set('briefing_hidden', today()); redraw() })),
-    list, ponte.voice && h('label', { class: 'escolha' }, aloud, 'Falar ao abrir')))
+    list, h('label', { class: 'escolha' }, aloud, 'Falar ao abrir')))
   let open = true
   const mine = async () => {
     hear.replaceChildren(icon(speaking ? 'stop' : 'play', 20), speaking ? 'Calar' : 'Ouvir')
-    const all = await resumo.lines({ problem })
+    const all = await resumo.lines({ problem, google: seen() })
     if (!open) return
     list.replaceChildren(...all.map(({ key, text }) => {
       const [name, page] = PLACES[key]
@@ -97,6 +112,7 @@ export function resumoCard(place, redraw) {
   const hidden = () => document.hidden && hush()
   document.addEventListener('visibilitychange', hidden)
   look()
+  lookGoogle()
   openDay()
   return mine().then(() => () => {
     open = false

@@ -29,6 +29,55 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- A ligação com o computador com o aplicativo fechado. Só liga depois que a pessoa permite. -->
+        <service
+            android:name=".LigacaoService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <receiver
+            android:name=".LigarReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Aparecem em Compartilhar, no menu do texto e no painel rápido só com Copiar e colar ligado. -->
+        <activity
+            android:name=".CopiarActivity"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/copiar"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".CopiarTile"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_ligacao"
+            android:label="@string/copiar"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- O Capacitor usa para entregar à página uma foto tirada na hora. -->
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -47,19 +96,25 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Ligação com o computador com o aplicativo fechado -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Leitura do QR code, câmera e testes. O sistema pergunta na hora do uso. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- Falar com o agente usa o reconhecimento e a voz que já existem no celular. -->
+    <!-- Falar com o agente usa o reconhecimento que já existe no celular. -->
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <!-- A lista de aplicativos em que a pessoa escolhe de quais quer ver os avisos. -->
         <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
     <uses-feature android:name="android.hardware.camera" android:required="false" />

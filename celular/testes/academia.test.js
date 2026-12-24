@@ -5,6 +5,7 @@ import { after, before, test } from 'node:test'
 import * as academia from '../src/academia.js'
 import * as conexao from '../src/conexao.js'
 import * as dados from '../src/dados.js'
+import * as voz from '../src/voz/voz.js'
 import { startBridge, startPc } from './pc.js'
 
 const daysAgo = (days) => new Date(Date.now() - days * 86400000).toISOString().slice(0, 19) + '+00:00'
@@ -98,4 +99,14 @@ test('a lista pronta usa os grupos que o celular conhece', () => {
   const kinds = academia.KINDS.map(([kind]) => kind)
   assert.ok(ready.every((item) => academia.MUSCLES.includes(item.muscle) && kinds.includes(item.kind)))
   assert.ok(academia.missing(ready).every((item) => item.name !== 'Supino reto'))
+})
+
+test('a voz dela é a mesma nos dois aparelhos', async () => {
+  await voz.save({ speed: 130, pitch: 25, robot: 80 })
+  await conexao.sync()
+  assert.deepEqual(await pc.run('voice'), [130, 25, 80])
+  await pc.run('voice', [90, 70, 40])
+  await conexao.sync()
+  assert.deepEqual(voz.settings(), { speed: 90, pitch: 70, robot: 40 })
+  assert.equal(dados.list('voice').length, 1)
 })

@@ -1,4 +1,4 @@
-"""What the assistant tells when the day starts: tasks, workout, weather and what to study.
+"""What the assistant tells when the day starts: tasks, appointments, mail, bills, workout, weather and what to study.
 
 It is made of plain rules, without any AI. celular/src/resumo.js says the same words on the phone, and
 celular/testes/resumo.test.js compares both.
@@ -8,23 +8,39 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from taskfy.core.cyber.lessons import LESSONS
-from taskfy.core.errors import IntegrationUnavailableError
+from taskfy.core.errors import IntegrationUnavailableError, TaskfyError
 from taskfy.core.persona import NAME_SETTING, clean_name
 from taskfy.core.text import fold
 from taskfy.core.time_utils import WEEKDAYS, is_whole_day, local_now, to_local
 from taskfy.integrations.forecast import Forecast
 
+if TYPE_CHECKING:
+    from taskfy.integrations.google.calendar_service import Event
+    from taskfy.integrations.google.gmail_service import Mail
+
 LONGEST_NAME = 70
+BILLS_AHEAD = 3  # Days.
 
 
 @dataclass(frozen=True, slots=True)
 class Line:
-    key: str  # tasks, gym, weather or study
+    key: str  # tasks, agenda, mail, bills, gym, weather or study
     text: str
     spoken: bool = True  # A hint about what is missing is only written.
+
+
+@dataclass(frozen=True, slots=True)
+class GoogleDay:
+    """What came from the Google account. In the place of what did not come there is a problem to show."""
+
+    events: list[Event] | None = None
+    mails: list[Mail] | None = None
+    agenda_problem: str = ""
+    mail_problem: str = ""
 
 
 def _count(number: int, one: str, many: str) -> str:
@@ -66,9 +82,46 @@ def weather_text(place: str, seen: Forecast) -> str:
     )
 
 
+def agenda_text(events: list[Event], now: datetime) -> str:
+    today = [event for event in events if event.on(now.date())]
+    if not today:
+        return "Nenhum compromisso na agenda hoje."
+    whole = [event for event in today if event.all_day]
+    timed = [event for event in today if not event.all_day]
+    left = [event for event in timed if event.end > now]
+    parts = []
+    if left:
+        still = "ainda tem" if len(left) < len(timed) else "tem"
+        parts.append(f"Você {still} {_count(len(left), 'compromisso', 'compromissos')} hoje.")
+        running = next((event for event in left if event.start <= now), None)
+        following = next((event for event in left if event.start > now), None)
+        if running:
+            until = f", até as {running.end:%H:%M}" if running.end.date() == now.date() else ""
+            parts.append(f"{_name(running.title)} está acontecendo{until}.")
+        if following:
+            which = "Depois vem" if running else "É" if len(left) == 1 else "O próximo é"
+            parts.append(f"{which} {_name(following.title)}, às {following.start:%H:%M}.")
+    elif timed:
+        parts.append("O compromisso de hoje já passou." if len(timed) == 1 else "Os compromissos de hoje já passaram.")
+    if whole:
+        more = f" e mais {len(whole) - 1}" if len(whole) > 1 else ""
+        parts.append(f"Hoje o dia todo: {_name(whole[0].title)}{more}.")
+    return " ".join(parts)
+
+
+def mail_text(mails: list[Mail]) -> str:
+    if not mails:
+        return "Nenhum e-mail importante sem ler."
+    first = f"{_name(mails[0].sender)}: {_name(mails[0].subject)}."
+    if len(mails) == 1:
+        return f"Você tem 1 e-mail importante sem ler, de {first}"
+    return f"Você tem {len(mails)} e-mails importantes sem ler. O mais novo é de {first}"
+
+
 class BriefingService:
-    def __init__(self, *, tasks, gym, cards, books, security, profile, world, settings):
-        self.tasks, self.gym, self.cards, self.books = tasks, gym, cards, books
+    def __init__(self, *, tasks, money, gym, cards, books, security, profile, world, settings, google_calendar, gmail):
+        self.google_calendar, self.gmail = google_calendar, gmail
+        self.tasks, self.money, self.gym, self.cards, self.books = tasks, money, gym, cards, books
         self.security, self.profile, self.world, self.settings = security, profile, world, settings
 
     def greeting(self, now: datetime | None = None) -> str:
@@ -87,10 +140,34 @@ class BriefingService:
             raise IntegrationUnavailableError("As conexões externas estão desligadas em Configurações.")
         return self.world.forecast(place)
 
-    def lines(self, weather: Forecast | None = None, problem: str = "", now: datetime | None = None) -> list[Line]:
+    def google_day(self) -> GoogleDay:
+        """The appointments and the important mail, of what is connected. It may take seconds and never fails."""
+        found = {}
+        for part, key, look in (
+            ("calendar", "events", self.google_calendar.events),
+            ("mail", "mails", self.gmail.important),
+        ):
+            if not self.gmail.auth.can(part):
+                continue
+            try:
+                found[key] = look()
+            except TaskfyError as exc:
+                found["agenda_problem" if part == "calendar" else "mail_problem"] = str(exc)
+        return GoogleDay(**found)
+
+    def lines(
+        self,
+        weather: Forecast | None = None,
+        problem: str = "",
+        now: datetime | None = None,
+        google: GoogleDay | None = None,
+    ) -> list[Line]:
         now = now or local_now()
         makers: tuple[Callable[[], Line | None], ...] = (
             lambda: self._tasks(now),
+            lambda: self._agenda(google, now),
+            lambda: self._mail(google),
+            lambda: self._bills(now),
             lambda: self._gym(now),
             lambda: self._weather(weather, problem),
             self._study,
@@ -122,6 +199,38 @@ class BriefingService:
         hour = "" if is_whole_day(due) else f", às {due:%H:%M}"
         which = "É" if len(today) == 1 and not late else "A primeira de hoje é"
         return Line("tasks", f"{text}. {which} {_name(first.title)}{hour}.")
+
+    def _agenda(self, google: GoogleDay | None, now: datetime) -> Line | None:
+        if google and google.events is not None:
+            return Line("agenda", agenda_text(google.events, now))
+        if google and google.agenda_problem:
+            return Line("agenda", google.agenda_problem, spoken=False)
+        return Line("agenda", "Vendo a agenda…", spoken=False) if self.gmail.auth.can("calendar") else None
+
+    def _mail(self, google: GoogleDay | None) -> Line | None:
+        if google and google.mails is not None:
+            return Line("mail", mail_text(google.mails))
+        if google and google.mail_problem:
+            return Line("mail", google.mail_problem, spoken=False)
+        return Line("mail", "Vendo os e-mails…", spoken=False) if self.gmail.auth.can("mail") else None
+
+    def _bills(self, now: datetime) -> Line | None:
+        """Only names: the amounts are not said aloud."""
+        today, waiting = now.date(), self.money.bills()
+        late = [bill for bill in waiting if bill.due < today.isoformat()]
+        due = [bill for bill in waiting if bill.due == today.isoformat()]
+        if late:
+            text = f"Você tem {_count(len(late), 'conta atrasada', 'contas atrasadas')}"
+            if due:
+                text += f" e {_count(len(due), 'que vence', 'que vencem')} hoje"
+            return Line("bills", f"{text}. Comece por {_name(late[0].title)}.")
+        if due:
+            if len(due) == 1:
+                return Line("bills", f"A conta {_name(due[0].title)} vence hoje.")
+            return Line("bills", f"{len(due)} contas vencem hoje. A primeira é {_name(due[0].title)}.")
+        if not waiting or (days := (date.fromisoformat(waiting[0].due) - today).days) > BILLS_AHEAD:
+            return None
+        return Line("bills", f"A próxima conta é {_name(waiting[0].title)}, {'amanhã' if days == 1 else f'em {days} dias'}.")
 
     def _gym(self, now: datetime) -> Line | None:
         if not any(workout.days for workout in self.gym.workouts()):

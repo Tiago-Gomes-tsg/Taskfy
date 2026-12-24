@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -23,6 +23,7 @@ from taskfy.core.file_validation import (
     MAX_PRIORITY_NAME_LENGTH,
 )
 from taskfy.core.persona import DEFAULT_NAME, LONGEST_NAME, NAME_SETTING, clean_name
+from taskfy.integrations.speech.tone import Tone
 from taskfy.ui import motion
 from taskfy.ui.components.companion import EVERYWHERE
 from taskfy.ui.components.form_dialog import Field, open_form
@@ -36,9 +37,11 @@ from taskfy.ui.components.widgets import (
     scroll_column,
     toast,
 )
+from taskfy.ui.icons.icon_loader import icon
 from taskfy.ui.themes.palettes import PALETTES, palette_for
 from taskfy.ui.threat.mode import ON, PACE, PACES, pace_of
 from taskfy.ui.threat.voice import VOLUME, volume_of
+from taskfy.ui.voice import NO_SOUND, Speaker
 
 ACCENTS = [("Cor do tema", ""), ("Rosa", "#FF79A8"), ("Azul", "#7FD7FF"), ("Verde", "#55D48B"), ("Dourado", "#FFC170"), ("Lilás", "#D7A4FF")]
 THEMES = [(palette.name, key) for key, palette in PALETTES.items()] + [("Seguir o sistema", "system")]
@@ -67,6 +70,7 @@ class SettingsPage(QWidget):
         for column, section in (
             (left, self._appearance()),
             (left, self._companion()),
+            (left, self._voice()),
             (left, self._threat()),
             (left, self._privacy()),
             (left, self._background()),
@@ -113,6 +117,83 @@ class SettingsPage(QWidget):
             label("Arraste o olho para onde preferir. Ele desvia dos botões. O nome novo vale nas próximas conversas."),
         )[0]
 
+    def _voice(self) -> QWidget:
+        self.speaker = Speaker(self.services.voice_service, self)
+        self.speaker.changed.connect(self._heard)
+        self.tone_sliders: dict[str, QSlider] = {}
+        lines = []
+        for key, text, low, high, shown in (
+            ("speed", "Velocidade", 50, 200, lambda value: f"{value}%"),
+            ("pitch", "Tom", 0, 100, lambda value: "grave" if value < 35 else "agudo" if value > 65 else "médio"),
+            ("robot", "Nível de robô", 0, 100, lambda value: f"{value}%"),
+        ):
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(low, high)
+            slider.setSingleStep(5)
+            slider.setPageStep(10)
+            slider.setAccessibleName(f"{text} da voz")
+            value = label("", "", wrap=False)
+            value.setFixedWidth(48)
+            slider.valueChanged.connect(lambda number, value=value, shown=shown: value.setText(shown(number)))
+            slider.valueChanged.connect(lambda _number: self._tone_wait.start())
+            self.tone_sliders[key] = slider
+            title = label(text, "", wrap=False)
+            title.setMinimumWidth(92)
+            lines.append(row(title, slider, value))
+        # Dragging writes only once, when the hand stops.
+        self._tone_wait = QTimer(self, singleShot=True, interval=250)
+        self._tone_wait.timeout.connect(self._save_tone)
+        self.hear_button = button("Ouvir", lambda: self._hear(False), "play")
+        self.hear_threat_button = button("Ouvir no modo ameaça", lambda: self._hear(True), "gamepad")
+        return card(
+            "Voz da sua IA",
+            label("Feita dentro do Taskfy, sem internet e sem a voz do Windows. Vale também no celular conectado."),
+            *lines,
+            row(self.hear_button, self.hear_threat_button, 1, button("Voltar ao normal", self._usual_tone)),
+        )[0]
+
+    def _tone(self) -> Tone:
+        return Tone(**{key: slider.value() for key, slider in self.tone_sliders.items()})
+
+    def _save_tone(self) -> None:
+        self._tone_wait.stop()
+        if not self._loading and self._tone() != self.services.voice_service.tone():
+            self.services.voice_service.set_tone(self._tone())
+
+    def _show_tone(self, tone: Tone) -> None:
+        for key, slider in self.tone_sliders.items():
+            slider.setValue(getattr(tone, key))
+            slider.valueChanged.emit(slider.value())  # The text beside it, also when the value is the same.
+
+    def _usual_tone(self) -> None:
+        self._show_tone(Tone())
+        self._save_tone()
+
+    def _hear(self, threat: bool) -> None:
+        if self.speaker.speaking:
+            self.speaker.hush()
+            return
+        self._save_tone()
+        self.window().day_teller.silence()  # One voice at a time.
+        if threat:
+            heard = self.speaker.growl("Eu vejo tudo o que você faz. Você não vai escapar.", (volume_of(self.services.settings_service) or 45) / 100)
+        else:
+            name = clean_name(self.services.settings_service.get(NAME_SETTING))
+            heard = self.speaker.say(f"Olá. Eu sou a {name}. Estou pronta para ajudar você.")
+        if not heard:
+            toast(self, NO_SOUND)
+
+    def _heard(self, on: bool) -> None:
+        self.hear_button.setText("Calar" if on else "Ouvir")
+        self.hear_button.setIcon(icon("stop" if on else "play", "text"))
+        self.hear_threat_button.setDisabled(on)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        if self._tone_wait.isActive():
+            self._save_tone()
+        self.speaker.hush()
+        super().hideEvent(event)
+
     def _threat(self) -> QWidget:
         self.threat_pace = QComboBox()
         for key, (text, _average, _fewest) in PACES.items():
@@ -149,7 +230,7 @@ class SettingsPage(QWidget):
             self.privacy_mode,
             self._switch("Modo totalmente offline", "privacy.offline_mode", False),
             self._switch("Bloquear conexões externas opcionais", "privacy.block_external", False),
-            label("Os dois últimos impedem o uso do Google Calendar, do Drive, do Gmail e dos repositórios de leitura."),
+            label("Os dois últimos impedem o uso da Google Agenda, do Gmail, do Drive e dos repositórios de leitura."),
         )[0]
 
     def _background(self) -> QWidget:
@@ -235,6 +316,8 @@ class SettingsPage(QWidget):
         self.agent_name.setText(clean_name(settings.get(NAME_SETTING)))
         self.threat_pace.setCurrentIndex(self.threat_pace.findData(pace_of(settings)))
         self.threat_volume.setValue(volume_of(settings))
+        self._show_tone(self.services.voice_service.tone())
+        self._tone_wait.stop()
         for box, key, default in self._switches:
             box.setChecked(settings.get_bool(key, default))
         self.lead_minutes.setValue(int(settings.get("notifications.lead_minutes", "15") or 15))

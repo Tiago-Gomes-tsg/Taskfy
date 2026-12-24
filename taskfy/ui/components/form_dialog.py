@@ -3,14 +3,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QDate, QTime, Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QDateEdit,
     QFormLayout,
     QLineEdit,
     QPushButton,
     QSpinBox,
     QTextEdit,
+    QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -36,7 +38,7 @@ class Field:
     key: str
     title: str
     value: object = ""
-    kind: str = "line"  # line, secret, text, color, number, choice or days
+    kind: str = "line"  # line, secret, text, color, number, choice, days, date, time or note
     limit: int = 200
     hint: str = ""
     options: tuple[tuple[str, object], ...] = ()
@@ -82,6 +84,9 @@ class FormDialog(QWidget):
         form.setHorizontalSpacing(14)
         form.setVerticalSpacing(9)
         for field in fields:
+            if field.kind == "note":
+                form.addRow(label(str(field.value)))
+                continue
             self.inputs[field.key] = widget = self._input(field)
             form.addRow(field.title, widget)
         root.addLayout(form)
@@ -92,7 +97,7 @@ class FormDialog(QWidget):
                 button(confirm_text, self.submitted.emit, "check", primary=True),
             )
         )
-        self.initial_focus = self.inputs[fields[0].key]
+        self.initial_focus = next(iter(self.inputs.values()))
 
     def _input(self, field: Field) -> QWidget:
         if field.kind == "text":
@@ -111,6 +116,14 @@ class FormDialog(QWidget):
             widget.setRange(0, field.limit)
             widget.setValue(int(field.value or 0))
             widget.setToolTip(field.hint)
+        elif field.kind == "date":
+            widget = QDateEdit(QDate.fromString(str(field.value), "yyyy-MM-dd"))
+            widget.setCalendarPopup(True)
+            widget.setDisplayFormat("dd/MM/yyyy")
+        elif field.kind == "time":
+            widget = QTimeEdit(QTime(field.value.hour, field.value.minute))
+            widget.setDisplayFormat("HH:mm")
+            widget.setButtonSymbols(QTimeEdit.ButtonSymbols.NoButtons)
         elif field.kind == "choice":
             widget = QComboBox()
             for text, value in field.options:
@@ -134,8 +147,12 @@ class FormDialog(QWidget):
                 found[key] = widget.current_color
             elif isinstance(widget, DayPicker):
                 found[key] = widget.days()
+            elif isinstance(widget, QDateEdit):
+                found[key] = widget.date().toString("yyyy-MM-dd")
             elif isinstance(widget, QSpinBox):
                 found[key] = widget.value()
+            elif isinstance(widget, QTimeEdit):
+                found[key] = widget.time().toPython()
             elif isinstance(widget, QComboBox):
                 found[key] = widget.currentData()
             else:

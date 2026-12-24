@@ -1,11 +1,11 @@
-// As rotinas do computador: um toque abre os programas e acerta o volume e o papel de parede.
+// As rotinas do computador: um toque abre os programas, acerta o som e o papel de parede e fala com o Discord, o OBS e a casa.
 import { fold } from '../adicionar.js'
 import { ask, ready } from '../pc.js'
-import { button, card, confirm, empty, field, h, icon, iconButton, input, sheet, toast } from '../tela.js'
+import { button, card, confirm, empty, field, h, icon, iconButton, input, select, sheet, toast } from '../tela.js'
 import { chosen } from './controle.js'
 
 export const [title, tab, parent, still] = ['Rotinas', 'mais', 'mais', true]
-const NEW = { id: '', name: '', icon: 'routine', programs: [], volume: null, wallpaper: null }
+const NEW = { id: '', name: '', icon: 'routine', programs: [], volume: null, wallpaper: null, scene: '', record: '', mic: '', home: [] }
 let screen = null
 export const actions = () => chosen() && iconButton('Nova rotina', 'plus', () => screen?.edit(NEW))
 
@@ -26,7 +26,7 @@ export function render(place) {
   }
   const edit = async (item) => form(item, await options(), act)
   const remove = async (item) => {
-    if (await confirm(`Apagar ${item.name}?`, 'Os programas e o papel de parede continuam no computador.', 'Apagar')) await act({ action: 'remove', id: item.id })
+    if (await confirm(`Apagar ${item.name}?`, 'Só a rotina some. Os programas e os aparelhos continuam como estão.', 'Apagar')) await act({ action: 'remove', id: item.id })
   }
   async function model(index) {
     const found = await options()
@@ -87,11 +87,13 @@ function form(item, options, act) {
   const list = searchList(programs, (one) => one.name, 'Procurar programa', (one) => h('label', { class: 'linha escolha' },
     h('input', { type: 'checkbox', class: 'form-check-input', checked: wanted.has(one.id), onchange: (event) => { event.target.checked ? wanted.set(one.id, one) : wanted.delete(one.id); count() } }), one.name))
 
+  const live = options.home && liveSteps(item, options) // Um computador antigo não conhece estes passos.
+
   const problem = h('p', { class: 'atrasada', role: 'alert' })
   const { close } = sheet(item.id ? 'Editar rotina' : 'Nova rotina', h('form', { onsubmit: async () => {
     problem.textContent = ''
     try {
-      await act({ action: 'save', id: item.id, name: name.value, icon: picture, programs: [...wanted.keys()], volume: change.checked ? level : null, wallpaper: paper?.id ?? '' })
+      await act({ action: 'save', id: item.id, name: name.value, icon: picture, programs: [...wanted.keys()], volume: change.checked ? level : null, wallpaper: paper?.id ?? '', ...live?.values() })
       close()
       toast('Rotina guardada.')
     } catch (error) {
@@ -99,8 +101,39 @@ function form(item, options, act) {
     }
   } }, field('Nome', name), drawings,
   h('label', { class: 'escolha' }, change, h('span', { class: 'flex-grow-1' }, 'Mudar o volume'), value), bar,
-  h('h2', { class: 'secao' }, 'Papel de parede'), paperButton, many, list,
+  h('h2', { class: 'secao' }, 'Papel de parede'), paperButton, live?.parts, many, list,
   h('div', { class: 'rodape-painel' }, problem, h('button', { class: 'btn btn-primary w-100' }, 'Salvar'))))
+}
+
+/** O microfone do Discord, o OBS e a casa. O que já estava escolhido continua, mesmo desconectado agora. */
+function liveSteps(item, options) {
+  const step = (label, connected, choices, value) => {
+    const off = !connected && !value
+    const control = select([['', off ? 'Conecte antes, no computador' : 'Não mudar'], ...choices], value)
+    control.disabled = off
+    return [control, field(label, control)]
+  }
+  const scenes = [...new Set([...options.scenes, item.scene].filter(Boolean))]
+  const [mic, micField] = step('Microfone do Discord', options.discord, [['mute', 'Desligar'], ['unmute', 'Ligar']], item.mic)
+  const [scene, sceneField] = step('Cena do OBS', options.obs, scenes.map((name) => [name, name]), item.scene)
+  const [record, recordField] = step('Gravação do OBS', options.obs, [['start', 'Começar a gravar'], ['stop', 'Parar de gravar']], item.record)
+
+  const wanted = new Map(item.home.map((one) => [one.id, one.on]))
+  const devices = [...item.home, ...options.home.filter((one) => !wanted.has(one.id))]
+  const open = button('', () => sheet('Casa', searchList(devices, (one) => one.name, 'Procurar aparelho', (one) => {
+    const choices = one.id.startsWith('scene.') ? [['on', 'Usar']] : [['on', 'Ligar'], ['off', 'Desligar']]
+    const control = select([['', 'Não mudar'], ...choices], wanted.has(one.id) ? (wanted.get(one.id) ? 'on' : 'off') : '')
+    control.setAttribute('aria-label', one.name)
+    control.classList.add('w-auto')
+    control.addEventListener('change', () => { control.value ? wanted.set(one.id, control.value === 'on') : wanted.delete(one.id); tell() })
+    return h('div', { class: 'linha' }, h('span', { class: 'linha-texto' }, one.name), control)
+  })), { icon: 'lamp', class: 'btn btn-secondary w-100', disabled: !devices.length })
+  const tell = () => open.lastChild.replaceWith(!devices.length ? 'Conecte antes, no computador' : wanted.size ? `${wanted.size} ${wanted.size === 1 ? 'escolhido' : 'escolhidos'}` : 'Não mudar')
+  tell()
+  return {
+    parts: [h('h2', { class: 'secao' }, 'Casa'), h('div', { class: 'mb-3' }, open), micField, sceneField, recordField],
+    values: () => ({ mic: mic.value, scene: scene.value, record: record.value, home: [...wanted].map(([id, on]) => ({ id, on })) }),
+  }
 }
 
 /** Uma lista com busca. O que foi marcado continua marcado enquanto se procura. */

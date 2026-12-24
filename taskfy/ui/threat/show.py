@@ -556,19 +556,28 @@ class ThreatShow(QWidget):
             painter.drawText(area.translated(dx, dy), Qt.AlignmentFlag.AlignCenter, text)
         painter.setOpacity(1)
 
+    def _plate(self, head: str) -> QRectF:
+        wide = QFontMetricsF(mono(13)).horizontalAdvance(head) + 20
+        return QRectF(14.5, 12.5, min(wide, self.width() - 230), 31)
+
     def _paint_words(self, painter: QPainter) -> None:
         tall = self.height()
-        # Always there, so that nobody takes it for a real warning.
+        if self.paused:
+            painter.fillRect(self.rect(), QColor(5, 0, 1, 170))
+        # Always there, so that nobody takes it for a real warning, and on a plate, so that the page below never mixes with it.
         painter.setFont(mono(13))
-        painter.setPen(QColor(BONE))
         head = "MODO AMEAÇA · é só um jogo"
         if game := self.game:
             head += f"      vidas {'♥' * game.lives or '-'}      onda {game.wave} de {rules.WAVES}      {game.score} pontos"
             if self.best:
                 head += f"      recorde {self.best}"
-        painter.drawText(QRectF(18, 14, self.width() - 260, 30), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, head)
+        plate = self._plate(head)
+        painter.fillRect(plate, QColor(DARK))
+        painter.setPen(QColor(BLOOD))
+        painter.drawRect(plate)
+        painter.setPen(QColor(BONE))
+        painter.drawText(plate.adjusted(10, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, head)
         if self.paused:
-            painter.fillRect(self.rect(), QColor(5, 0, 1, 170))
             self._write(painter, self.paused.upper(), tall * 0.46, 44, BONE)
             self._write(painter, "aperte uma tecla para continuar", tall * 0.54, 17, BONE)
             return

@@ -4,6 +4,7 @@ import { after, before, test } from 'node:test'
 import * as academia from '../src/academia.js'
 import * as conexao from '../src/conexao.js'
 import * as dados from '../src/dados.js'
+import * as financas from '../src/financas.js'
 import * as regras from '../src/regras.js'
 import * as resumo from '../src/resumo.js'
 import { addDays, dayKey, localIso } from '../src/tempo.js'
@@ -41,6 +42,17 @@ test('o celular diz as mesmas frases do computador', async () => {
   assert.match(first.tasks, /^Você tem 1 tarefa para hoje e 1 atrasada\. A primeira de hoje é “Estudar cálculo.*às 23:00\.$/)
   assert.equal(first.study, 'Para estudar, 7 cartões esperam revisão. Comece por “Inglês”, que tem 5.')
   assert.equal(first.gym, undefined)
+
+  // As contas, vistas de cada dia até vencer e depois.
+  const day = (days) => dayKey(addDays(noon, days))
+  for (const [title, days] of [['Luz  de casa', 0], ['Água', 0], ['Internet', 4]]) await financas.saveBill({ title, cents: 100, due: day(days) })
+  await conexao.sync()
+  const bills = []
+  for (const days of [-4, -3, -1, 0, 1]) bills.push((await same(addDays(noon, days))).bills)
+  assert.deepEqual(bills, [undefined, 'A próxima conta é “Luz de casa”, em 3 dias.', 'A próxima conta é “Luz de casa”, amanhã.',
+    '2 contas vencem hoje. A primeira é “Luz de casa”.', 'Você tem 2 contas atrasadas. Comece por “Luz de casa”.'])
+  for (const bill of financas.bills().slice(0, 2)) await financas.removeBill(bill.uid)
+  await conexao.sync()
 
   // Um treino em cada dia da semana, visto de todos os dias.
   await pc.run('gym_fill')

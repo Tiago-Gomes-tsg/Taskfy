@@ -1,6 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
     <string name="app_name">Taskfy</string>
+    <string name="copiar">Copiar para o PC</string>
     <string name="title_activity_main">Taskfy</string>
     <string name="package_name">app.taskfy.celular</string>
     <string name="custom_url_scheme">app.taskfy.celular</string>

@@ -101,6 +101,8 @@ button.linha:active { background: var(--surface-2); }
 .opcao[aria-pressed=true] { color: var(--on-primary); font-weight: 650; background: var(--primary); border-color: var(--primary); }
 .acoes { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .acoes .btn { flex: 1 1 140px; }
+.controles-voz { display: grid; gap: 8px; margin-bottom: 12px; }
+.controles-voz .acoes { margin-top: 0; }
 .vazio { padding: 48px 16px; color: var(--muted); text-align: center; }
 .vazio h2 { margin: 12px 0 4px; color: var(--text); }
 .numeros { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 12px; }
@@ -343,7 +345,7 @@ body.compacta .topo h1 { overflow: hidden; font-size: 1.125rem; text-overflow: e
 .ameaca > canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 .ameaca > header { position: absolute; inset: var(--topo) 0 auto; display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; pointer-events: none; }
 .ameaca > header .btn { pointer-events: auto; flex: none; }
-.ameaca-placar { flex: 1; min-width: 0; margin: 0; font: 600 .75rem/1.5 monospace; white-space: pre-line; }
+.ameaca-placar { flex: 0 1 auto; min-width: 0; margin: 0 auto 0 0; padding: 6px 10px; font: 600 .75rem/1.5 monospace; white-space: pre-line; background: #0a0003; border: 1px solid #ff2020; border-radius: 2px; }
 .btn-ameaca, .btn-ameaca:active, .btn-ameaca:hover { min-width: 48px; padding: 0 12px; color: #ffe3d6 !important; font: 600 .8125rem monospace; background: rgb(20 0 4 / .8) !important; border: 1px solid #ff2020 !important; border-radius: 2px; }
 .ameaca > .btn-ameaca { position: absolute; top: 64%; left: 50%; min-width: 180px; transform: translateX(-50%); }
 .rasgo { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
@@ -357,3 +359,5 @@ body.ameacada #olho { display: none; }
 #pausada.faixa span { flex: 1; }
 .form-range { accent-color: var(--primary); }
 .form-range::-webkit-slider-thumb { background: var(--primary) !important; }
+.gravando { font-weight: 600; color: var(--danger); }
+.gravando::before { content: "● "; }

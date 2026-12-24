@@ -9,6 +9,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(TaskfyLink.class);
+        registerPlugin(GoogleConta.class);
         super.onCreate(savedInstanceState);
         getOnBackPressedDispatcher().addCallback(
             this,

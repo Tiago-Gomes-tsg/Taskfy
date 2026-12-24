@@ -48,6 +48,7 @@ export async function startBridge() {
   globalThis.fetch = (url, options) => original(String(url).startsWith('/') ? base + url : url, options)
   return {
     folder,
+    linked: bridge.linked,
     stop() {
       globalThis.fetch = original
       server.closeAllConnections()

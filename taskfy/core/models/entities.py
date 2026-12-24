@@ -471,3 +471,71 @@ class GymSet:
     @classmethod
     def from_row(cls, row: Row) -> GymSet:
         return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class MoneyEntry:
+    id: int
+    mark: str
+    title: str
+    cents: int  # Negative when it is an expense.
+    day: str
+    category: str
+    bank: str
+    bill: str
+    hidden_at: str | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> MoneyEntry:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class MoneyBill:
+    id: int
+    mark: str
+    title: str
+    cents: int  # 0 when the amount changes every time.
+    due: str
+    repeats: str
+    month_day: int
+    times: int
+    category: str
+    closed_at: str | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> MoneyBill:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class MoneyGoal:
+    id: int
+    name: str
+    kind: str  # save or limit
+    cents: int
+    category: str
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> MoneyGoal:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class MoneySaving:
+    id: int
+    goal_id: int
+    cents: int
+    day: str
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> MoneySaving:
+        return cls(**dict(row))

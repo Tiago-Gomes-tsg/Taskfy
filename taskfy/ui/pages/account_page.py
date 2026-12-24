@@ -11,24 +11,16 @@ from taskfy.ui.components.widgets import (
     label,
     page_layout,
     row,
-    run_busy,
     scroll_column,
     toast,
 )
 from taskfy.ui.image_utils import circular_pixmap
-from taskfy.ui.utils.file_picker import pick_google_oauth_client, pick_profile_photo
-
-GOOGLE_STEPS = (
-    "1. Abra o Google Cloud Console, em APIs e serviços, e crie ou escolha um projeto.\n"
-    "2. Ative a Google Calendar API. Ative também a Drive API e a Gmail API se for usá-las.\n"
-    "3. Em Credenciais, crie um ID do cliente OAuth do tipo Aplicativo para computador e baixe o JSON.\n"
-    "4. Clique em Importar credencial e escolha esse arquivo.\n"
-    "5. Clique em Conectar Google e autorize no navegador."
-)
+from taskfy.ui.utils.file_picker import pick_profile_photo
 
 
 class AccountPage(QWidget):
     data_changed = Signal()
+    navigate_requested = Signal(str)
 
     def __init__(self, services, parent=None):
         super().__init__(parent)
@@ -67,14 +59,10 @@ class AccountPage(QWidget):
         content.addWidget(profile)
 
         self.google_status = label("", "")
-        self.google_config = label()
-        self.google_button = button("Conectar Google", self.toggle_google, "google")
         google, _layout = card(
             "Google (opcional)",
             self.google_status,
-            self.google_config,
-            row(button("Importar credencial", self.import_google_client, "upload"), self.google_button, 1),
-            label(GOOGLE_STEPS),
+            row(button("Agenda e e-mails", lambda: self.navigate_requested.emit("google"), "google"), 1),
         )
         content.addWidget(google)
         content.addStretch(1)
@@ -89,15 +77,11 @@ class AccountPage(QWidget):
             self.photo.setPixmap(photo)
         self.remove_photo_button.setVisible(bool(profile.photo_path))
         auth = self.services.google_auth
-        connected = auth.is_connected()
-        if connected:
+        if auth.is_connected():
             email = "" if profile.privacy_mode else auth.connected_email() or ""
             self.google_status.setText(f"Conectado {email}".strip())
         else:
-            self.google_status.setText("Desconectado. Conecte para usar o Calendar, o Drive e o Gmail.")
-        self.google_config.setText(f"Credencial: {auth.client_secret_label()}")
-        self.google_button.setText("Desconectar Google" if connected else "Conectar Google")
-        self.google_button.setEnabled(connected or auth.has_client_secret())
+            self.google_status.setText("Desconectado. Conecte para ver a agenda e os e-mails importantes.")
 
     def _changed(self, message: str) -> None:
         toast(self, message)
@@ -116,12 +100,6 @@ class AccountPage(QWidget):
     def remove_photo(self) -> None:
         self._try(self.services.profile_service.remove_profile_photo, "Foto removida.")
 
-    def import_google_client(self) -> None:
-        if path := pick_google_oauth_client(self):
-            self._try(
-                lambda: self.services.google_auth.configure_client_secret(path), "Credencial importada."
-            )
-
     def _try(self, action, message: str) -> None:
         try:
             action()
@@ -129,14 +107,3 @@ class AccountPage(QWidget):
             toast(self, str(exc))
         else:
             self._changed(message)
-
-    def toggle_google(self) -> None:
-        auth = self.services.google_auth
-        connected = auth.is_connected()
-        run_busy(
-            self,
-            "Desconectando do Google..." if connected else "Conclua a autorização no navegador...",
-            auth.disconnect if connected else auth.connect,
-            lambda _result: self._changed("Google desconectado." if connected else "Google conectado."),
-            "Falha ao conectar ao Google.",
-        )

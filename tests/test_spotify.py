@@ -89,7 +89,7 @@ def test_sign_in_uses_the_local_address_and_no_secret(services, fake, monkeypatc
 
         threading.Thread(target=accept).start()
 
-    monkeypatch.setattr(spotify.webbrowser, "open", browser)
+    monkeypatch.setattr("webbrowser.open", browser)
     services.spotify_service.connect(f" {CLIENT} ")
     assert services.spotify_service.connected() and pages[0] == 404
     assert asked["redirect_uri"].startswith("http://127.0.0.1:") and asked["code_challenge_method"] == "S256"

@@ -1,6 +1,6 @@
 // Os sons do modo ameaça, feitos aqui com as receitas do PC (taskfy/ui/threat/sounds.py, copiadas para sons.json).
 import * as dados from '../dados.js'
-import { ponte } from '../ponte.js'
+import * as voz from '../voz/voz.js'
 import RECIPES from './sons.json' with { type: 'json' }
 
 export const RATE = 22050
@@ -132,12 +132,12 @@ export function play(name) {
   source.start()
 }
 
-/** A mesma voz dela, grave e devagar. */
+/** A voz dela quando é uma ameaça. */
 export function say(text) {
-  if (ponte.voice && noise.loud && !noise.quiet) ponte.say(text, dados.get('voice') ?? '', { pitch: 0.45, rate: 0.75, volume: noise.loud }).catch(() => {})
+  if (noise.loud && !noise.quiet) voz.say(text, { threat: true, volume: noise.loud }).catch(() => {})
 }
 
-const hush = () => ponte.voice && noise.loud && ponte.hush().catch(() => {})
+const hush = () => noise.loud && voz.hush()
 export function stop() {
   for (const { source } of playing) source.stop()
   playing.clear()

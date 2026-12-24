@@ -4,23 +4,21 @@ import android.Manifest;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
-import android.net.ConnectivityManager;
-import android.net.LinkAddress;
-import android.net.LinkProperties;
-import android.net.Network;
-import android.net.NetworkCapabilities;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.StatFs;
 import android.os.SystemClock;
-import android.speech.tts.Voice;
 import android.util.Base64;
 import android.webkit.MimeTypeMap;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.view.WindowManager;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeWebViewClient;
 import com.getcapacitor.JSArray;
@@ -39,19 +37,12 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
-import java.net.Inet4Address;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -74,7 +65,6 @@ import org.json.JSONObject;
 public class TaskfyLink extends Plugin {
 
     private static final String RAIZ = "/_taskfy/";
-    private static final int PORTA_DESCOBERTA = 47811;
 
     private final ExecutorService trabalho = Executors.newCachedThreadPool();
     private final Map<String, JSObject> abertos = new ConcurrentHashMap<>();
@@ -114,6 +104,7 @@ public class TaskfyLink extends Plugin {
             }
         );
         bridge.getWebView().setWebChromeClient(new TelaCheia(bridge));
+        trabalho.execute(() -> Ligacao.de(getContext()).iniciar());
         trabalho.execute(() -> {
             // Sobras de quando o aplicativo fechou no meio de uma gravação. Os downloads parados continuam.
             File[] left = pasta().listFiles((folder, name) -> name.matches("(site|novo-).*\\.part"));
@@ -193,67 +184,7 @@ public class TaskfyLink extends Plugin {
     /** Pergunta quem está na rede. A resposta só traz nome, número e porta. */
     @PluginMethod
     public void find(PluginCall call) {
-        emSegundoPlano(call, () -> {
-            Map<String, JSObject> found = new LinkedHashMap<>();
-            byte[] question = "taskfy-quem-esta-ai-1".getBytes(StandardCharsets.US_ASCII);
-            Network network = redeLocal();
-            if (network == null) return new JSObject().put("devices", new JSArray());
-            try (DatagramSocket socket = new DatagramSocket(null)) {
-                socket.setBroadcast(true);
-                socket.setSoTimeout(200);
-                network.bindSocket(socket);
-                socket.bind(new InetSocketAddress(0));
-                socket.send(new DatagramPacket(question, question.length, transmissao(network), PORTA_DESCOBERTA));
-                byte[] buffer = new byte[2048];
-                for (long limit = SystemClock.elapsedRealtime() + 1200; SystemClock.elapsedRealtime() < limit; ) {
-                    DatagramPacket answer = new DatagramPacket(buffer, buffer.length);
-                    try {
-                        socket.receive(answer);
-                        JSONObject device = new JSONObject(new String(buffer, 0, answer.getLength(), StandardCharsets.UTF_8));
-                        String id = device.getString("id");
-                        if (!id.matches("[0-9a-f]{32}")) continue;
-                        found.put(
-                            id,
-                            new JSObject()
-                                .put("id", id)
-                                .put("name", device.getString("name"))
-                                .put("port", device.getInt("port"))
-                                .put("address", answer.getAddress().getHostAddress())
-                        );
-                    } catch (SocketTimeoutException | JSONException ignored) {
-                        // Ninguém respondeu ainda, ou outro programa respondeu.
-                    }
-                }
-            }
-            return new JSObject().put("devices", new JSArray(found.values()));
-        });
-    }
-
-    /** O Wi-Fi ou o cabo, mesmo com uma VPN ligada ou quando a internet vem dos dados móveis. */
-    @SuppressWarnings("deprecation")
-    private Network redeLocal() {
-        ConnectivityManager manager = getContext().getSystemService(ConnectivityManager.class);
-        for (Network network : manager.getAllNetworks()) {
-            NetworkCapabilities able = manager.getNetworkCapabilities(network);
-            if (able == null || able.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
-            if (able.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || able.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return network;
-        }
-        return null;
-    }
-
-    /** O endereço que alcança todos na rede do Wi-Fi. Alguns roteadores não repassam 255.255.255.255. */
-    private InetAddress transmissao(Network network) throws IOException {
-        LinkProperties link = getContext().getSystemService(ConnectivityManager.class).getLinkProperties(network);
-        if (link != null) {
-            for (LinkAddress item : link.getLinkAddresses()) {
-                int prefix = item.getPrefixLength();
-                if (!(item.getAddress() instanceof Inet4Address) || prefix < 8 || prefix > 30) continue;
-                byte[] bytes = item.getAddress().getAddress();
-                for (int bit = prefix; bit < 32; bit++) bytes[bit / 8] |= (byte) (0x80 >> (bit % 8));
-                return InetAddress.getByAddress(bytes);
-            }
-        }
-        return InetAddress.getByName("255.255.255.255");
+        emSegundoPlano(call, () -> new JSObject().put("devices", new JSArray(Descoberta.procurar(getContext()))));
     }
 
     // Arquivos
@@ -781,29 +712,6 @@ public class TaskfyLink extends Plugin {
         });
     }
 
-    @PluginMethod
-    public void say(PluginCall call) {
-        naTela(() -> voz.falar(call.getString("text", ""), call.getString("voice", ""),
-            call.getFloat("pitch", 1f), call.getFloat("rate", 1f), call.getFloat("volume", 1f), spoke -> call.resolve(new JSObject().put("spoke", spoke))));
-    }
-
-    @PluginMethod
-    public void voices(PluginCall call) {
-        naTela(() -> voz.vozes(found -> {
-            JSArray all = new JSArray();
-            for (Voice voice : found) all.put(new JSObject().put("name", voice.getName()).put("female", Voz.feminina(voice)));
-            call.resolve(new JSObject().put("voices", all));
-        }));
-    }
-
-    @PluginMethod
-    public void hush(PluginCall call) {
-        naTela(() -> {
-            voz.calar();
-            call.resolve();
-        });
-    }
-
     @Override
     protected void handleOnPause() {
         // Com o aplicativo fora da tela o microfone nunca fica ligado.
@@ -822,6 +730,57 @@ public class TaskfyLink extends Plugin {
         emSegundoPlano(call, () -> {
             Protecao.abrir(getContext(), call.getString("page", ""));
             return new JSObject();
+        });
+    }
+
+    // A ligação com o computador com o aplicativo fechado
+
+    /** Recebe as escolhas da pessoa e os computadores. Com `ask`, pede antes para mostrar o aviso fixo. */
+    @PluginMethod
+    public void linkSet(PluginCall call) {
+        boolean ask = Boolean.TRUE.equals(call.getBoolean("ask", false));
+        if (ask && Build.VERSION.SDK_INT >= 33 && getPermissionState("avisos") != PermissionState.GRANTED) {
+            requestPermissionForAlias("avisos", call, "depoisDaLigacao");
+        } else depoisDaLigacao(call);
+    }
+
+    @PermissionCallback
+    private void depoisDaLigacao(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            JSObject chosen = call.getObject("choices");
+            Ligacao.de(getContext()).escolher(chosen == null ? new JSObject() : chosen);
+            return new JSObject();
+        });
+    }
+
+    @PluginMethod
+    public void linkState(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            Context context = getContext();
+            // Quem acabou de dar o acesso volta para cá, e a ligação começa sem reabrir o aplicativo.
+            Ligacao.de(context).iniciar();
+            return new JSObject()
+                .put("reads", Ligacao.sabeLer(context))
+                .put("access", Ligacao.podeLer(context))
+                .put("shows", NotificationManagerCompat.from(context).areNotificationsEnabled())
+                .put("free", context.getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(context.getPackageName()))
+                .put("computers", Ligacao.de(context).estado());
+        });
+    }
+
+    /** Os aplicativos que aparecem na tela inicial, para a pessoa escolher. */
+    @PluginMethod
+    public void linkApps(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            PackageManager manager = getContext().getPackageManager();
+            Map<String, JSObject> found = new HashMap<>();
+            Intent open = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            for (ResolveInfo item : manager.queryIntentActivities(open, 0)) {
+                String id = item.activityInfo.packageName;
+                if (id.equals(getContext().getPackageName()) || found.containsKey(id)) continue;
+                found.put(id, new JSObject().put("id", id).put("name", item.activityInfo.applicationInfo.loadLabel(manager).toString()));
+            }
+            return new JSObject().put("apps", new JSArray(found.values()));
         });
     }
 

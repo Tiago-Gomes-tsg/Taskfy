@@ -2,6 +2,11 @@
 import { Capacitor, registerPlugin, SystemBars } from '@capacitor/core'
 
 const native = Capacitor.isNativePlatform() ? registerPlugin('TaskfyLink') : null
+const account = native && registerPlugin('TaskfyGoogle')
+const ofGoogle = (method) => async (options = {}) => {
+  if (!account) throw new Error('A conta do Google só conecta no aplicativo do celular.')
+  return account[method](options)
+}
 
 async function call(method, options = {}) {
   if (native) return native[method](options)
@@ -34,8 +39,14 @@ export const ponte = {
   // Abre o site para a pessoa entrar e espera a volta. `{port}` no endereço vira a porta aberta.
   signIn: (options) => call('signIn', options),
   cancelSignIn: () => call('cancelSignIn'),
+  // O acesso à conta do Google, pedido ao Android: `access` devolve { token, scopes }, e `identity`, { name, sha1 }.
+  google: { access: ofGoogle('access'), forget: ofGoogle('forget'), identity: ofGoogle('identity') },
   onProgress: (listener) => native?.addListener('progress', listener),
   health: () => call('health'),
+  // A ligação com o aplicativo fechado. `ask`: pede antes para mostrar o aviso fixo. Veja src/ligacao.js.
+  linkSet: (choices, ask) => call('linkSet', { choices, ask }),
+  linkState: () => call('linkState'),
+  linkApps: async () => (await call('linkApps')).apps,
   // A música continua com a tela apagada, com os botões do sistema. No navegador não há o que fazer.
   playing: (state) => native?.playing(state).catch(() => {}),
   stopped: () => native?.stopped(),
@@ -44,11 +55,6 @@ export const ponte = {
   voice: Boolean(native),
   hear: async () => (await call('hear')).text,
   stopHearing: (forget = false) => call('stopHearing', { forget }),
-  // `tone` muda o tom, a velocidade e o volume, de 0 a 1 ou mais. Só o modo ameaça usa.
-  say: (text, voice = '', tone = {}) => call('say', { text, voice, ...tone }),
-  // As vozes em português que funcionam sem internet: [{ name, female }].
-  voices: async () => (await call('voices')).voices,
-  hush: () => call('hush'),
   onVoice: (listener) => native?.addListener('voice', listener),
   bars: (light) => native && SystemBars.setStyle({ style: light ? 'LIGHT' : 'DARK' }).catch(() => {}),
 }

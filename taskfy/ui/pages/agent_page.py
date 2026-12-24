@@ -310,6 +310,7 @@ class AgentPage(QWidget):
         self.stop_button = button("Parar", self._stop, "stop")
         self.voice.heard.connect(self._heard)
         self.voice.changed.connect(self._voice_changed)
+        self.voice.speaker.level.connect(self.state.level)
         self.voice.failed.connect(lambda: self.state.show(ERROR, agent=self.engine, source="voice"))
         self.voice_level = QProgressBar()
         self.voice_level.setTextVisible(False)

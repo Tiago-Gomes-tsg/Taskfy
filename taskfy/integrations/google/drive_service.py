@@ -13,21 +13,22 @@ class GoogleDriveService:
         self.auth = auth
 
     def available(self) -> bool:
-        return self.auth.is_connected() and self.auth.online_allowed()
+        return self.auth.can("drive") and self.auth.online_allowed()
 
     def upload_backup(self, backup_path: Path) -> dict:
         self.auth.ensure_online_allowed()
-        if not self.auth.is_connected():
-            raise IntegrationUnavailableError("Conecte o Google antes de enviar backup ao Drive.")
+        if not self.auth.can("drive"):
+            raise IntegrationUnavailableError("Conecte o Google Drive em Agenda e e-mails.")
         if not backup_path.exists():
             raise FileNotFoundError(backup_path)
         try:
+            from google.oauth2.credentials import Credentials
             from googleapiclient.discovery import build
             from googleapiclient.http import MediaFileUpload
         except ImportError as exc:
             raise IntegrationUnavailableError("Instale google-api-python-client.") from exc
 
-        service = build("drive", "v3", credentials=self.auth.credentials())
+        service = build("drive", "v3", credentials=Credentials(self.auth.access("drive")))
         folder_id = self._ensure_folder(service)
         media = MediaFileUpload(str(backup_path), mimetype="application/zip", resumable=True)
         metadata = {"name": backup_path.name, "parents": [folder_id]}

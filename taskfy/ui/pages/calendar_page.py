@@ -143,7 +143,7 @@ class CalendarPage(QWidget):
         self.google_status = label()
         side_layout.addWidget(self.google_status)
         self.google_button = button(
-            "Configurar Google Calendar", lambda: self.navigate_requested.emit("account"), "google"
+            "Ver a Google Agenda", lambda: self.navigate_requested.emit("google"), "google"
         )
         side_layout.addWidget(self.google_button)
 
@@ -179,9 +179,9 @@ class CalendarPage(QWidget):
         self.grid.setRowStretch(5, 1 if len(days) > 28 else 0)
         self.day_label.setText(format_day(self.selected).capitalize())
         self.list.set_tasks(by_day[self.selected], lambda: label("Nenhuma tarefa com prazo neste dia."))
-        connected = self.services.google_auth.is_connected()
+        connected = self.services.google_auth.can("calendar")
         self.google_status.setText(
-            "Google Calendar conectado. Use o menu de uma tarefa para enviá-la." if connected else ""
+            "Use o menu de uma tarefa para enviá-la à Google Agenda." if connected else ""
         )
         self.google_status.setVisible(connected)
-        self.google_button.setVisible(not connected)
+        self.google_button.setText("Ver a Google Agenda" if connected else "Conectar a Google Agenda")

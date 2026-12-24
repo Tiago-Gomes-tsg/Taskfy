@@ -17,6 +17,7 @@ from taskfy.core.repositories.category_repository import CategoryRepository
 from taskfy.core.repositories.flashcard_repository import FlashcardRepository
 from taskfy.core.repositories.focus_repository import FocusRepository
 from taskfy.core.repositories.gym_repository import GymRepository
+from taskfy.core.repositories.money_repository import MoneyRepository
 from taskfy.core.repositories.notebook_repository import NotebookRepository
 from taskfy.core.repositories.notification_repository import NotificationRepository
 from taskfy.core.repositories.priority_repository import PriorityRepository
@@ -28,18 +29,24 @@ from taskfy.core.repositories.subtask_repository import SubtaskRepository
 from taskfy.core.repositories.task_book_link_repository import TaskBookLinkRepository
 from taskfy.core.repositories.task_repository import TaskRepository
 from taskfy.core.repositories.task_template_repository import TaskTemplateRepository
+from taskfy.core.repositories.voice_repository import VoiceRepository
 from taskfy.core.security.secrets import SecretStore
 from taskfy.core.services.agent_service import AgentService
 from taskfy.core.services.anime_service import AnimeService
 from taskfy.core.services.book_service import BookService
 from taskfy.core.services.briefing_service import BriefingService
 from taskfy.core.services.category_service import CategoryService
+from taskfy.core.services.discord_service import DiscordService
 from taskfy.core.services.export_service import ExportService
 from taskfy.core.services.flashcard_service import FlashcardService
 from taskfy.core.services.focus_service import FocusService
 from taskfy.core.services.gamification_service import GamificationService
+from taskfy.core.services.github_service import GithubService
 from taskfy.core.services.gym_service import GymService
+from taskfy.core.services.home_service import HomeService
+from taskfy.core.services.money_service import MoneyService
 from taskfy.core.services.notebook_service import NotebookService
+from taskfy.core.services.obs_service import ObsService
 from taskfy.core.services.priority_service import PriorityService
 from taskfy.core.services.profile_service import ProfileService
 from taskfy.core.services.reading_service import ReadingService
@@ -86,10 +93,15 @@ class Services:
     notebook_service: NotebookService
     gamification_service: GamificationService
     gym_service: GymService
+    money_service: MoneyService
+    github_service: GithubService
     export_service: ExportService
     workshop_service: WorkshopService
     tools_service: ToolsService
     routine_service: RoutineService
+    obs_service: ObsService
+    discord_service: DiscordService
+    home_service: HomeService
     security_service: SecurityService
     world_service: WorldService
     settings_service: SettingsService
@@ -180,12 +192,15 @@ def build_services(config: AppConfig | None = None) -> Services:
     tools_service.connect(link)
     workshop_service = WorkshopService(config.data_dir / "programs", settings_service)
     gym_service = GymService(GymRepository(config.db_path))
+    money_service = MoneyService(MoneyRepository(config.db_path))
     world_service = WorldService(settings_service, config.data_dir / "mundo")
     security_service = SecurityService(
         SecurityRepository(config.db_path), settings_service, flashcard_service, config.data_dir / "scripts"
     )
 
     wallpaper_service = WallpaperService()
+    obs_service, discord_service = ObsService(settings_service), DiscordService(settings_service)
+    home_service = HomeService(settings_service)
     return Services(
         config=config,
         task_service=task_service,
@@ -199,12 +214,15 @@ def build_services(config: AppConfig | None = None) -> Services:
         briefing_service=BriefingService(
             tasks=task_service,
             gym=gym_service,
+            money=money_service,
             cards=flashcard_service,
             books=book_service,
             security=security_service,
             profile=profile_service,
             world=world_service,
             settings=settings_service,
+            google_calendar=google_calendar,
+            gmail=gmail,
         ),
         book_service=book_service,
         reading_service=reading_service,
@@ -214,6 +232,8 @@ def build_services(config: AppConfig | None = None) -> Services:
         notebook_service=NotebookService(NotebookRepository(config.db_path), book_service, agent_service),
         gamification_service=gamification_service,
         gym_service=gym_service,
+        money_service=money_service,
+        github_service=GithubService(settings_service),
         export_service=export_service,
         workshop_service=workshop_service,
         tools_service=tools_service,
@@ -222,8 +242,17 @@ def build_services(config: AppConfig | None = None) -> Services:
         settings_service=settings_service,
         steam_service=SteamService(settings_service, config.data_dir / "steam-biblioteca.json"),
         wallpaper_service=wallpaper_service,
-        routine_service=RoutineService(settings=settings_service, wallpapers=wallpaper_service),
-        voice_service=VoiceService(config.data_dir / "voz", settings_service),
+        routine_service=RoutineService(
+            settings=settings_service,
+            wallpapers=wallpaper_service,
+            obs=obs_service,
+            discord=discord_service,
+            home=home_service,
+        ),
+        obs_service=obs_service,
+        discord_service=discord_service,
+        home_service=home_service,
+        voice_service=VoiceService(config.data_dir / "voz", settings_service, VoiceRepository(config.db_path)),
         spotify_service=SpotifyService(settings_service),
         profile_service=profile_service,
         google_auth=google_auth,

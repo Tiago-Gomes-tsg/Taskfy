@@ -8,6 +8,7 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 import JSZip from 'jszip'
 import { after, before, test } from 'node:test'
 import * as conexao from '../src/conexao.js'
@@ -17,9 +18,13 @@ import { startBridge, startPc } from './pc.js'
 const java = (name) => (process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', name) : name)
 const root = path.resolve(import.meta.dirname, '..')
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'taskfy-java-'))
+// O Android já traz o org.json. Aqui ele vem do que o Gradle baixou para montar o aplicativo.
+const gradle = path.join(os.homedir(), '.gradle/caches/modules-2/files-2.1/org.json/json')
+const json = fs.globSync('*/*/json-*.jar', { cwd: gradle }).filter((name) => !name.includes('sources')).map((name) => path.join(gradle, name)).pop()
+const classes = [folder, json].join(path.delimiter)
 const run = (...args) =>
   new Promise((resolve, reject) => {
-    execFile(java('java'), ['-cp', folder, 'app.taskfy.celular.Prova', ...args.map(String)], { maxBuffer: 1e8 }, (error, output) => (error ? reject(error) : resolve(output)))
+    execFile(java('java'), ['-cp', classes, 'app.taskfy.celular.Prova', ...args.map(String)], { maxBuffer: 1e8 }, (error, output) => (error ? reject(error) : resolve(output)))
   })
 let pc
 let bridge
@@ -27,9 +32,9 @@ let peer
 let song
 before(async () => {
   const source = path.join(root, 'android/app/src/main/java/app/taskfy/celular')
-  const files = ['Conexao', 'Fluxo', 'Baixar', 'Internet', 'Enviar', 'Volta'].map((name) => path.join(source, `${name}.java`))
-  execFileSync(java('javac'), ['-encoding', 'UTF-8', '-nowarn', '-d', folder, ...files, path.join(root, 'testes/nativo/Prova.java')], { stdio: ['ignore', 'inherit', 'pipe'] })
-  ;[pc, bridge] = await Promise.all([startPc('--com-dados'), startBridge(), dados.open('nativo')])
+  const files = ['Conexao', 'Fluxo', 'Baixar', 'Internet', 'Enviar', 'Volta', 'Linha', 'Segredos'].map((name) => path.join(source, `${name}.java`))
+  execFileSync(java('javac'), ['-encoding', 'UTF-8', '-nowarn', '-cp', json, '-d', folder, ...files, path.join(root, 'testes/nativo/Prova.java')], { stdio: ['ignore', 'inherit', 'pipe'] })
+  ;[pc, bridge] = await Promise.all([startPc('--com-dados', '--com-celular'), startBridge(), dados.open('nativo')])
   const { port, code } = conexao.readInvitation((await pc.run('code')).text)
   await conexao.join({ addresses: ['127.0.0.1'], port, code })
   await conexao.sync()
@@ -129,6 +134,120 @@ test('a senha de um site só vai ao servidor dela, mesmo com desvios', async () 
   }
 })
 
+test('reconhece códigos e senhas como o computador', async () => {
+  const samples = JSON.parse(fs.readFileSync(path.join(root, 'testes/segredos.json'), 'utf8'))
+  const kinds = [['codigo', 0, true], ['conversa', 0, false], ['reservado', 1, true], ['comum', 1, false]]
+  for (const [name, place, expected] of kinds) {
+    const child = spawn(java('java'), ['-cp', classes, 'app.taskfy.celular.Prova', 'segredos'])
+    child.stdin.end(JSON.stringify(samples[name]))
+    let output = ''
+    for await (const data of child.stdout) output += data
+    const wrong = samples[name].filter((_text, index) => JSON.parse(output)[index][place] !== expected)
+    assert.deepEqual(wrong, [], name)
+  }
+})
+
+/** O celular de mentira, com a parte do Android que conversa com o computador. */
+function phone(changes = {}) {
+  const { id, name, fingerprint, tokens, port, addresses } = { ...peer, ...changes }
+  const child = spawn(java('java'), ['-cp', classes, 'app.taskfy.celular.Prova', 'linha', JSON.stringify({ id, name, fingerprint, tokens, port, addresses }), dados.get('device')])
+  const waiting = []
+  createInterface({ input: child.stdout }).on('line', (line) => waiting.shift()?.(JSON.parse(line)))
+  return {
+    say: (...order) => new Promise((resolve) => { waiting.push(resolve); child.stdin.write(`${JSON.stringify(order)}\n`) }),
+    stop: () => child.stdin.end(),
+  }
+}
+const see = () => pc.run('phone', ['see'])
+const kinds = (list) => list.map((item) => { const { kind, text } = JSON.parse(item); return [kind, text ?? ''] })
+const until = async (check) => {
+  for (let turn = 0; turn < 60; turn++) {
+    const found = await check()
+    if (found) return found
+    await new Promise((resolve) => { setTimeout(resolve, 100) })
+  }
+  throw new Error('Não aconteceu.')
+}
+
+test('os avisos chegam ao PC só depois de ligados lá, e a resposta volta uma vez', async () => {
+  const app = phone()
+  const notice = (title, text, more) => ({ app: 'com.zap', name: 'Zap', title, text, when: Date.now(), reply: true, hidden: false, ...more })
+  try {
+    await app.say('aviso', 'a', notice('Ana', 'Oi'))
+    assert.equal((await app.say('falar', 0)).answer, '')
+    await app.say('falar', 0)
+    assert.deepEqual((await see()).notices, [])
+    await pc.run('phone', ['turn', 'phone.notices', true])
+    await app.say('falar', 0)
+    await app.say('falar', 0)
+    let now = await see()
+    assert.deepEqual([now.notices, now.said, now.allows], [[['a', 'Zap', 'Ana', 'Oi', true, false]], [], ['notices', 'clip', 'ring']])
+    // Um aviso novo aparece mesmo com a pergunta longa aberta. O que sai do celular sai do PC.
+    await app.say('esperar')
+    await app.say('aviso', 'b', notice('', '', { hidden: true }))
+    await app.say('aviso', 'c', notice('Bia', 'Chegou?'))
+    await app.say('sumiu', 'a')
+    await app.say('falar', 0)
+    now = await see()
+    assert.deepEqual(now.notices.map((item) => item[0]).sort(), ['b', 'c'])
+    assert.deepEqual(await until(async () => { const { said } = await see(); return said.length && said.map(([text]) => text) }), ['Zap: ', 'Zap: Chegou?'])
+    await app.say('esperar')
+    await pc.run('phone', ['reply', 'c', 'Sim'])
+    const { done } = await until(async () => { const found = await app.say('nada'); return found.done.length && found })
+    assert.deepEqual(kinds(done), [['reply', 'Sim']])
+    await pc.run('phone', ['reply', 'c', 'falha'])
+    await pc.run('phone', ['push', 'ring'])
+    assert.deepEqual(kinds((await app.say('falar', 0)).done), [['reply', 'falha'], ['ring', '']])
+    assert.deepEqual((await app.say('falar', 0)).done, [])
+    await until(async () => (await see()).said.some(([text]) => text === 'O Zap não aceitou a resposta.'))
+    await pc.run('phone', ['turn', 'phone.notices', false])
+    await app.say('falar', 0)
+    await app.say('falar', 0)
+    assert.deepEqual((await see()).notices, [])
+  } finally {
+    app.stop()
+  }
+})
+
+test('copiar e colar vai e volta, com foto, e uma senha não viaja sozinha', async () => {
+  const app = phone()
+  try {
+    assert.match((await app.say('texto', 'Oi do celular')).answer, /^ERRO Ligue Copiar e colar/)
+    await pc.run('phone', ['turn', 'phone.clip', true])
+    await app.say('falar', 0)
+    assert.equal((await app.say('texto', 'https://example.com/a')).answer, '')
+    assert.equal((await pc.run('phone', ['copied'])).text, 'https://example.com/a')
+    await pc.run('phone', ['copy', 'Senha9!forte'])
+    await pc.run('phone', ['copy', 'Rua das Flores, 10'])
+    await new Promise((resolve) => { setTimeout(resolve, 500) })
+    assert.deepEqual(kinds((await app.say('falar', 5)).done), [['clip', 'Rua das Flores, 10']])
+    await pc.run('phone', ['copy', 'Senha9!forte'])
+    await new Promise((resolve) => { setTimeout(resolve, 500) })
+    assert.deepEqual((await app.say('falar', 0)).done, [])
+    await pc.run('phone', ['paint'])
+    const { done } = await app.say('falar', 5)
+    assert.equal(JSON.parse(done[0]).type, 'image/png')
+    assert.ok(JSON.parse(done[0]).size > 50)
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    assert.equal((await app.say('imagem', png)).answer, '')
+    assert.equal((await pc.run('phone', ['copied'])).width, 1)
+  } finally {
+    app.stop()
+  }
+})
+
+test('a ligação usa a senha e o endereço que valem, e para quando o PC recusa', async () => {
+  const good = phone({ tokens: ['x'.repeat(43), ...peer.tokens], addresses: ['127.0.0.2', '127.0.0.1'] })
+  const bad = phone({ tokens: ['x'.repeat(43)] })
+  try {
+    assert.equal((await good.say('falar', 0)).answer, '')
+    assert.match((await bad.say('falar', 0)).answer, /^ERRO /)
+  } finally {
+    good.stop()
+    bad.stop()
+  }
+})
+
 test('tira o PDF de dentro do ZIP e deixa os outros arquivos como estão', async () => {
   const file = path.join(folder, 'livro.part')
   fs.writeFileSync(file, await new JSZip().file('volume/a.PDF', '%PDF-ok').file('leia.txt', 'oi').generateAsync({ type: 'nodebuffer' }))
@@ -139,7 +258,7 @@ test('tira o PDF de dentro do ZIP e deixa os outros arquivos como estão', async
 })
 
 test('a volta do Spotify só aceita o estado certo e não para em um pedido quebrado', async () => {
-  const child = spawn(java('java'), ['-cp', folder, 'app.taskfy.celular.Prova', 'volta', '0', 'segredo'])
+  const child = spawn(java('java'), ['-cp', classes, 'app.taskfy.celular.Prova', 'volta', '0', 'segredo'])
   let output = ''
   const port = await new Promise((resolve) => child.stdout.on('data', (data) => { output += data; if (output.includes('\n')) resolve(output.split(/\r?\n/)[0]) }))
   const ended = new Promise((resolve) => child.on('exit', resolve))

@@ -145,6 +145,7 @@ def test_create_from_a_model_use_edit_and_remove(window, controlled):
     # Only the suggested programs that this computer has are marked.
     assert dialog.values() == {
         "name": "Modo jogo", "icon": "gamepad", "programs": ["app!Discord", "app!Steam"], "volume": 70, "wallpaper": "",
+        "scene": "", "record": "", "mic": "", "home": [],
     }  # fmt: skip
     dialog.search.setText("note")
     assert [dialog.programs.item(n).isHidden() for n in range(3)] == [True, True, False]

@@ -4,17 +4,20 @@ import threading
 from pathlib import Path
 
 from taskfy.core.errors import IntegrationUnavailableError, ValidationError
+from taskfy.core.repositories.voice_repository import VoiceRepository
 from taskfy.core.services.settings_service import SettingsService
 from taskfy.integrations.speech import whisper
+from taskfy.integrations.speech.tone import Tone
 
 
 class VoiceService:
-    """Understands what the person says to the agent, on this computer."""
+    """Understands what the person says to the agent, on this computer, and keeps how the agent speaks."""
 
     megabytes = whisper.MEGABYTES
     ANSWER = "agent.voice_answer"  # Whether what was asked by voice is answered by voice.
 
-    def __init__(self, folder: Path, settings: SettingsService):
+    def __init__(self, folder: Path, settings: SettingsService, voices: VoiceRepository):
+        self.voices = voices
         self.folder = folder
         self.settings = settings
         self.progress: int | None = None  # In percent, while it is installed.
@@ -23,6 +26,17 @@ class VoiceService:
 
     def ready(self) -> bool:
         return whisper.ready(self.folder)
+
+    def tone(self) -> Tone:
+        try:
+            speed, pitch, robot = (int(value) for value in self.voices.get() or ())
+        except (TypeError, ValueError):
+            return Tone()
+        return Tone(speed, pitch, robot).within()
+
+    def set_tone(self, tone: Tone) -> None:
+        tone = tone.within()
+        self.voices.save(tone.speed, tone.pitch, tone.robot)
 
     def answers(self) -> bool:
         return self.settings.get_bool(self.ANSWER, True)

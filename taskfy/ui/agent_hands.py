@@ -52,6 +52,7 @@ class AgentHands(Door):
         "listar_janelas", "mostrar_janela", "fechar_janela", "listar_jogos", "abrir_jogo", "listar_papeis_de_parede",
         "trocar_papel_de_parede", "foco", "abrir_tela", "energia", "listar_aparelhos", "baixar_arquivo", "abrir_arquivo",
         "abrir_site", "abrir_livro", "assistir_anime", "mudar_aparencia", "mudar_ajuste", "listar_rotinas", "usar_rotina",
+        "tocar_celular", "copiar_para_o_celular",
     )  # fmt: skip
     # These touch no widget, and reading the Start menu or the games would hold the window.
     SLOW = (
@@ -250,6 +251,20 @@ class AgentHands(Door):
         link = self.window.services.link
         lines = [f"{peer.name}: {'ligado' if link.online(peer.device_id) else 'desligado'}" for peer in link.devices()]
         return "\n".join([f"{link.name}: este computador", *lines])
+
+    def tocar_celular(self, parar: bool = False) -> str:
+        door = self.window.phone_door
+        phones = door.devices()
+        if not phones:
+            raise NotFoundError("Nenhum celular está conectado ao Taskfy.")
+        near = [peer for peer in phones if door.link.online(peer.device_id)] or phones
+        for peer in near:
+            door.ring(peer.device_id, not parar)
+        return "O celular vai parar de tocar." if parar else "O celular vai tocar por até 1 minuto."
+
+    def copiar_para_o_celular(self, texto: str) -> str:
+        self.window.phone_door.send_text(texto)
+        return "Texto enviado ao celular."
 
     def _file(self, name: str):
         return pick(name, self.window.services.link.library.items(search=name), lambda item: item.name, "Arquivo")

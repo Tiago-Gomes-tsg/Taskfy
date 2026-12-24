@@ -438,6 +438,73 @@ CREATE TABLE IF NOT EXISTS gym_sets (
 
 CREATE INDEX IF NOT EXISTS idx_gym_sets_exercise ON gym_sets(exercise_id, done_at);
 CREATE INDEX IF NOT EXISTS idx_gym_sets_done ON gym_sets(done_at);
+
+-- Money. Amounts are in cents, and an expense is negative. Days are local, as 2026-12-24.
+-- `mark` names the same entry on every device. `bank` is the line of the statement it matches, and `bill` the bill
+-- it paid. One taken from a statement is hidden instead of deleted, so that the next import does not bring it back.
+CREATE TABLE IF NOT EXISTS money_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mark TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    cents INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'Outros',
+    bank TEXT NOT NULL DEFAULT '',
+    bill TEXT NOT NULL DEFAULT '',
+    hidden_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_money_entries_day ON money_entries(day);
+
+-- `due` is the next one to pay. `month_day` keeps the 31 while it goes through shorter months, and `times` is how many
+-- are left, 0 for no end.
+CREATE TABLE IF NOT EXISTS money_bills (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mark TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    cents INTEGER NOT NULL DEFAULT 0,
+    due TEXT NOT NULL,
+    repeats TEXT NOT NULL DEFAULT '',
+    month_day INTEGER NOT NULL DEFAULT 1,
+    times INTEGER NOT NULL DEFAULT 0,
+    category TEXT NOT NULL DEFAULT 'Outros',
+    closed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- `kind` is save, for an amount to put together, or limit, for the most to spend in a month.
+CREATE TABLE IF NOT EXISTS money_goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL DEFAULT 'save',
+    cents INTEGER NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- What was put in a goal, or taken from it. One row each, so that two devices add up.
+CREATE TABLE IF NOT EXISTS money_savings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id INTEGER NOT NULL REFERENCES money_goals(id) ON DELETE CASCADE,
+    cents INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- How the voice of the AI is. One row, made when the person changes it, and equal on every device.
+CREATE TABLE IF NOT EXISTS voice_tone (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    speed INTEGER NOT NULL,
+    pitch INTEGER NOT NULL,
+    robot INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 

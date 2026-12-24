@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QIODevice, QLocale, QObject, QTimer, Signal
+import logging
+from dataclasses import replace
+
+from PySide6.QtCore import QIODevice, QObject, QTimer, Signal
 
 from taskfy.core.speakable import speakable
+from taskfy.integrations.speech.letters import DATA
+from taskfy.integrations.speech.tone import Tone
 from taskfy.integrations.speech.whisper import RATE
+from taskfy.ui.utils.worker import run_in_background
 
+logger = logging.getLogger(__name__)
+
+NO_SOUND = "Este computador está sem saída de som. Ligue uma caixa ou um fone."
 LONGEST = 60  # Seconds of one recording.
 
 
@@ -72,60 +81,130 @@ class Microphone(QObject):
 
 
 class Speaker(QObject):
-    """Reads answers aloud with a Portuguese voice that Windows already has."""
+    """Reads aloud with the voice of the eye, which is made here. The first sentence starts while the others are made."""
 
     changed = Signal(bool)  # Whether it is speaking.
+    level = Signal(float)  # How loud the voice is now, from 0 to 1.
 
-    def __init__(self, parent=None):
+    def __init__(self, service, parent=None):
         super().__init__(parent)
-        self._engine = None
-
-    def _open(self):
-        if self._engine:
-            return self._engine
-        try:
-            from PySide6.QtTextToSpeech import QTextToSpeech, QVoice
-        except ImportError:
-            return None
-        # The newer voices of Windows, then the old ones.
-        for name in ("winrt", "sapi", ""):
-            if name and name not in QTextToSpeech.availableEngines():
-                continue
-            engine = QTextToSpeech(name, self) if name else QTextToSpeech(self)
-            voices = [voice for voice in engine.allVoices(None) if voice.locale().language() == QLocale.Language.Portuguese]
-            if voices:
-                brazil = [voice for voice in voices if voice.locale().territory() == QLocale.Country.Brazil]
-                # Who answers is a woman. Without a voice like that, any one that speaks Portuguese.
-                chosen = min(brazil or voices, key=lambda voice: voice.gender() != QVoice.Gender.Female)
-                engine.setLocale(chosen.locale())
-                engine.setVoice(chosen)
-                engine.stateChanged.connect(
-                    lambda state: self.changed.emit(state in (QTextToSpeech.State.Speaking, QTextToSpeech.State.Synthesizing))
-                )
-                self._engine = engine
-                return engine
-            engine.deleteLater()
-        return None
+        self.service = service  # Knows how the voice is.
+        self.speaking = False
+        self._turn = 0  # What is still being made for a silenced speech is thrown away.
+        self._sink = None
+        self._stream: QIODevice | None = None
+        self._sound = bytearray()
+        self._sent = 0
+        self._whole = False
+        self._timer = QTimer(self, interval=25)
+        self._timer.timeout.connect(self._feed)
 
     def say(self, text: str) -> bool:
-        """False when this computer has no Portuguese voice."""
-        words = speakable(text)
-        engine = self._open() if words else None
-        if engine:
-            engine.say(words)
-        return bool(engine)
+        """False when this computer has no sound output."""
+        return self.start(speakable(text), self.service.tone())
 
-    def wake(self) -> None:
-        self._open()
+    def growl(self, text: str, volume: float) -> bool:
+        """The voice of the threat mode, which has its own speaker and volume."""
+        return self.start(text, replace(self.service.tone(), threat=True), volume)
 
-    def growl(self, text: str, volume: float) -> None:
-        """The same voice, low and slow. Only for the threat mode, which has its own speaker."""
-        if engine := self._open():
-            engine.setPitch(-0.9)
-            engine.setRate(-0.35)
-            engine.setVolume(volume)
-            engine.say(text)
+    def start(self, words: str, tone: Tone, volume: float = 1.0) -> bool:
+        self.hush()
+        if not words or not self._open(volume):
+            return False
+        turn = self._turn
+        made = []
+
+        def make() -> bytes | None:
+            # Here, away from the window, because numpy is slow to load.
+            from taskfy.integrations.speech import robot
+
+            if not made:
+                made.append(robot.say(words, tone))
+            sound = next(made[0], None)
+            return sound and self._fit(sound, robot.RATE)
+
+        def done(sound: bytes | None) -> None:
+            if turn != self._turn:
+                return
+            if sound:
+                self._sound += sound
+                run_in_background(self, make, done, failed)
+            else:
+                self._whole = True
+
+        def failed(error: str) -> None:
+            logger.warning("A voz parou: %s", error)
+            if turn == self._turn:
+                self._whole = True
+
+        self.speaking = True
+        self._timer.start()
+        run_in_background(self, make, done, failed)
+        self.changed.emit(True)
+        return True
+
+    def _open(self, volume: float) -> bool:
+        try:
+            from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+        except ImportError:
+            return False
+        device = QMediaDevices.defaultAudioOutput()
+        if device.isNull():
+            return False
+        audio = QAudioFormat()
+        audio.setSampleRate(DATA["rate"])
+        audio.setChannelCount(1)
+        audio.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        if not device.isFormatSupported(audio):
+            audio = device.preferredFormat()
+            audio.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        self._rate, self._channels = audio.sampleRate(), audio.channelCount()
+        self._sink = QAudioSink(device, audio, self)
+        self._sink.setBufferSize(audio.bytesForDuration(300_000))
+        self._sink.setVolume(volume)
+        self._stream = self._sink.start()
+        if self._stream is None:
+            self._close()
+        return self._sink is not None
+
+    def _fit(self, sound: bytes, rate: int) -> bytes:
+        """In the rate and the channels of an output that only takes its own."""
+        if (rate, 1) == (self._rate, self._channels):
+            return sound
+        import numpy as np
+
+        samples = np.frombuffer(sound, "<i2")
+        places = np.arange(len(samples) * self._rate // rate) * rate / self._rate
+        fitted = np.interp(places, np.arange(len(samples)), samples).astype("<i2")
+        return np.repeat(fitted, self._channels).tobytes()
+
+    def _feed(self) -> None:
+        if not self._stream:
+            return
+        free = min(self._sink.bytesFree(), len(self._sound) - self._sent)
+        free -= free % (2 * self._channels)
+        if free > 0:
+            self._sent += max(0, self._stream.write(bytes(self._sound[self._sent : self._sent + free])))
+        second = 2 * self._channels * self._rate
+        waiting = self._sink.bufferSize() - self._sink.bytesFree()
+        heard = max(0, self._sent - waiting)
+        if self._whole and self._sent == len(self._sound) and waiting <= 0:
+            self.hush()
+            return
+        now = memoryview(self._sound[heard - heard % 2 : heard - heard % 2 + second // 20 // 2 * 2]).cast("h")
+        self.level.emit(min(1.0, max((abs(value) for value in now[::7]), default=0) / 24000))
+
+    def _close(self) -> None:
+        if self._sink:
+            self._sink.stop()
+            self._sink.deleteLater()
+        self._sink = self._stream = None
+        self._sound, self._sent, self._whole = bytearray(), 0, False
 
     def hush(self) -> None:
-        if self._engine:
-            self._engine.stop()
+        self._turn += 1
+        self._timer.stop()
+        self._close()
+        if self.speaking:
+            self.speaking = False
+            self.changed.emit(False)

@@ -44,7 +44,15 @@ class RoutineDoor(Door):
             "wallpapers": self.service.wallpapers(),
             "icons": list(ICONS.items()),
             "models": list(MODELS),
-        }
+        } | self.service.extras()
+
+    @staticmethod
+    def _home(items: object) -> list[dict] | None:
+        if items is None:
+            return None  # A phone from before this step.
+        if not isinstance(items, list) or not all(isinstance(item, dict) and "id" in item for item in items):
+            raise ValidationError("Pedido inválido: aparelhos.")
+        return [{"id": str(item["id"]), "on": bool(item.get("on", True))} for item in items]
 
     def _act(self, request) -> dict:
         data = request.json()
@@ -61,6 +69,8 @@ class RoutineDoor(Door):
                 programs=[str(item) for item in programs],
                 volume=None if volume is None else number(volume, "volume"),
                 wallpaper=str(data.get("wallpaper") or ""),
+                **{key: str(data[key] or "") for key in ("scene", "record", "mic") if key in data},
+                home=self._home(data.get("home")),
                 routine_id=routine_id,
             )
         elif action == "remove":

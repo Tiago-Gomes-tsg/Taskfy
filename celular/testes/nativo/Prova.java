@@ -10,6 +10,8 @@ import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Map;
 import javax.net.ssl.HttpsURLConnection;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /** Usa no computador as classes do aplicativo que não dependem do Android. */
 class Prova {
@@ -23,6 +25,57 @@ class Prova {
         }
     }
 
+    /** Uma conversa inteira com o computador, comandada por linhas JSON. */
+    private static String linha(String peer, String device) throws Exception {
+        JSONObject allows = new JSONObject().put("notices", true).put("clip", true).put("ring", true);
+        Map<String, JSONObject> notices = new java.util.concurrent.ConcurrentHashMap<>();
+        java.util.List<String> done = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        Linha line = new Linha(new JSONObject(peer), device, new Linha.Casa() {
+            public JSONObject permite() {
+                return allows;
+            }
+
+            public Map<String, JSONObject> avisos() {
+                return new java.util.TreeMap<>(notices);
+            }
+
+            public String fazer(Linha linha, JSONObject order) throws Exception {
+                if (order.has("image")) order.put("size", linha.imagem(order.getString("image")).length);
+                done.add(order.toString());
+                return order.optString("text").equals("falha") ? "O Zap não aceitou a resposta." : null;
+            }
+        });
+        java.io.BufferedReader input = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, StandardCharsets.UTF_8));
+        for (String text; (text = input.readLine()) != null; ) {
+            JSONArray order = new JSONArray(text);
+            String answer = "";
+            try {
+                switch (order.getString(0)) {
+                    case "falar" -> line.falar(order.getInt(1));
+                    case "esperar" -> new Thread(() -> {
+                        try {
+                            line.falar(20);
+                        } catch (IOException error) {
+                            done.add("ERRO " + error.getMessage());
+                        }
+                    }).start();
+                    case "aviso" -> notices.put(order.getString(1), order.getJSONObject(2).put("key", order.getString(1)));
+                    case "sumiu" -> notices.remove(order.getString(1));
+                    case "texto" -> line.mandarTexto(order.getString(1));
+                    case "imagem" -> line.mandarImagem(java.util.Base64.getDecoder().decode(order.getString(1)));
+                    default -> answer = "?";
+                }
+            } catch (IOException error) {
+                answer = "ERRO " + error.getMessage();
+            }
+            synchronized (done) {
+                System.out.println(new JSONObject().put("answer", answer).put("done", new JSONArray(done)));
+                done.clear();
+            }
+        }
+        return "";
+    }
+
     private static String fazer(String[] args) throws Exception {
         if (args[0].equals("cortado")) return cortado();
         if (args[0].equals("volta")) {
@@ -32,6 +85,15 @@ class Prova {
             }
         }
         if (args[0].equals("site")) return site(args);
+        if (args[0].equals("linha")) return linha(args[1], args[2]);
+        if (args[0].equals("segredos")) {
+            JSONArray texts = new JSONArray(new String(System.in.readAllBytes(), StandardCharsets.UTF_8));
+            JSONArray found = new JSONArray();
+            for (int i = 0; i < texts.length(); i++) {
+                found.put(new JSONArray().put(Segredos.temCodigo(texts.getString(i))).put(Segredos.reservado(texts.getString(i))));
+            }
+            return found.toString();
+        }
         if (args[0].equals("zip")) {
             File file = new File(args[1]);
             Internet.tirarPdf(file);

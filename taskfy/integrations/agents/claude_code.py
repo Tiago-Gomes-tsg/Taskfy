@@ -29,6 +29,7 @@ from taskfy.integrations.agents.events import (
     TurnFinished,
 )
 from taskfy.integrations.agents.process import JsonProcess, clean_env
+from taskfy.integrations.agents.tools_google import TITLES as GOOGLE_TITLES
 from taskfy.integrations.agents.tools_more import TITLES
 from taskfy.integrations.agents.tools_server import FREE
 
@@ -52,6 +53,8 @@ class ClaudeAgent:
         self._emit = emit
         self._ids = count(1)
         self._inputs: dict[str, dict] = {}
+        self._mode = launch.mode
+        self._may = launch.may
         self._session_id = launch.session_id
         self._started = False
         self._stopping = False
@@ -110,6 +113,7 @@ class ClaudeAgent:
         self._request("interrupt")
 
     def set_mode(self, mode: str) -> None:
+        self._mode = mode
         self._request("set_permission_mode", mode=MODES.get(mode, "manual"))
 
     def set_model(self, model: str) -> None:
@@ -201,6 +205,9 @@ class ClaudeAgent:
         name = str(request.get("tool_name") or "")
         tool_input = request.get("input") or {}
         self._inputs[request_id] = tool_input
+        if self._mode != "plan" and name.startswith("mcp__taskfy__") and self._may(name.removeprefix("mcp__taskfy__")):
+            self.answer(request_id, "allow")
+            return
         if name == "AskUserQuestion":
             questions = tuple(
                 Question(
@@ -317,6 +324,8 @@ _VERBS = {
     "mcp__taskfy__abrir_tela": "Abrir tela do Taskfy",
     "mcp__taskfy__energia": "Bloquear, suspender ou desligar o computador",
     "mcp__taskfy__listar_aparelhos": "Ver os aparelhos",
+    "mcp__taskfy__tocar_celular": "Fazer o celular tocar",
+    "mcp__taskfy__copiar_para_o_celular": "Copiar um texto para o celular",
     "mcp__taskfy__baixar_arquivo": "Baixar arquivo de outro aparelho",
     "mcp__taskfy__abrir_arquivo": "Abrir arquivo",
     "mcp__taskfy__abrir_site": "Abrir site",
@@ -324,7 +333,8 @@ _VERBS = {
     "mcp__taskfy__assistir_anime": "Assistir anime",
     "mcp__taskfy__mudar_aparencia": "Mudar a aparência",
     "mcp__taskfy__mudar_ajuste": "Mudar um ajuste",
-    **{f"mcp__taskfy__{name}": title for name, title in TITLES.items()},
+    "mcp__taskfy__mudar_voz": "Mudar a voz da IA",
+    **{f"mcp__taskfy__{name}": title for name, title in (TITLES | GOOGLE_TITLES).items()},
 }
 
 

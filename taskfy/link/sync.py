@@ -47,6 +47,7 @@ class Kind:
     where: str = "1"
 
 
+VOICE = "voice"
 SOURCE = "source"
 ENTRY = "entry"
 MAX_SOURCE = 8_000_000  # characters: a record must fit in one request
@@ -54,6 +55,7 @@ MAX_SOURCE = 8_000_000  # characters: a record must fit in one request
 # Parents come before their children.
 KINDS = (
     Kind("profile", "local_profile", only=("name", "updated_at", "created_at")),
+    Kind(VOICE, "voice_tone"),
     Kind("category", "categories", key="name"),
     Kind("priority", "priorities", key="name"),
     Kind(
@@ -99,6 +101,11 @@ KINDS = (
         "gym_sets",
         parents={"exercise_id": "gym_exercise", "workout_id": "gym_workout"},
     ),
+    # The mark is the same for a line of a statement imported on two devices, so it is one entry.
+    Kind("money_entry", "money_entries", key="mark"),
+    Kind("money_bill", "money_bills", key="mark"),
+    Kind("money_goal", "money_goals", key="name"),
+    Kind("money_saving", "money_savings", parents={"goal_id": "money_goal"}),
 )
 READING = "reading"
 READING_COLUMNS = ("title", "author", "favorite", "progress_percent")
@@ -367,8 +374,8 @@ class _Session:
 
     def _uid_for(self, kind: Kind, local_id: str, data: dict) -> str:
         """The same thing gets the same uid on devices that never met, whenever that can be told."""
-        if kind.name == "profile":
-            return make_uid("profile")
+        if kind.name in ("profile", VOICE):  # Only one of each.
+            return make_uid(kind.name)
         if kind.name == READING:
             return make_uid(READING, data["sha256"])
         if kind.name == ONLINE:

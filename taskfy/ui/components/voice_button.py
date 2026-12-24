@@ -27,7 +27,7 @@ class VoiceButton(QPushButton):
         self.microphone = Microphone(self)
         self.microphone.level.connect(self._set_level)
         self.microphone.ended.connect(self.finish)
-        self.speaker = Speaker(self)
+        self.speaker = Speaker(service, self)
         self.speaker.changed.connect(self._speaking)
         self._asked = 0  # A cancelled recording does not answer later.
         self._timer = QTimer(self, interval=300)

@@ -1,5 +1,6 @@
 // A conta: o grupo de aparelhos. O protocolo está em docs/conexao-entre-aparelhos.md.
 import * as dados from './dados.js'
+import * as ligacao from './ligacao.js'
 import { byName } from './ordem.js'
 import { ponte } from './ponte.js'
 
@@ -21,7 +22,11 @@ export const summary = () => JSON.stringify(peers().map((peer) => [peer.id, peer
 export const syncing = () => Boolean(running)
 export const deviceName = () => dados.get('name', 'Meu celular')
 
-const savePeers = (list) => dados.set('peers', list)
+async function savePeers(list) {
+  await dados.set('peers', list)
+  // A parte que trabalha com o aplicativo fechado usa os mesmos computadores.
+  ligacao.tell().catch(() => {})
+}
 const savePeer = (id, changes) => savePeers(peers().map((peer) => (peer.id === id ? { ...peer, ...changes } : peer)))
 const aboutMe = () => ({ name: deviceName(), kind: 'phone', port: 0, addresses: [] })
 

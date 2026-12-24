@@ -33,15 +33,19 @@ cd android
 .\gradlew.bat assembleRelease
 ```
 
+Saem dois arquivos em `android/app/build/outputs/apk`: `simples` e `avisos`. Só o segundo pede para ler os avisos do celular, e por isso o Play Protect pode recusar a instalação dele fora da loja. Um instala por cima do outro.
+
 `TASKFY_ASSINATURA` aponta para um arquivo `.properties` com `arquivo`, `senha` e `nome` da chave que assina o aplicativo. A chave fica fora do repositório. O Android só atualiza um aplicativo assinado com a mesma chave, então guarde uma cópia dela.
 
 ## Onde fica cada coisa
 
 - `src/dados.js`: registros, versões e gravação no aparelho.
 - `src/conexao.js`: entrada no grupo, sincronização e arquivos.
+- `src/ligacao.js`: as escolhas de avisos, copiar e colar e achar o celular. O trabalho com o aplicativo fechado é de `Ligacao.java`.
 - `src/regras.js`, `src/tempo.js`, `src/adicionar.js`: as regras de tarefas, revisões e datas do PC. Uma mudança em `taskfy/core` precisa ser repetida aqui.
 - `src/blocos.js` e `src/marcacao.js`: o Markdown das respostas do agente.
 - `src/agente/`: o agente que roda no próprio celular. `aqui.js` responde aos mesmos endereços do agente do PC, e `ferramentas.js` é o que ele pode fazer. `src/ia.js` fala com a API do Claude, com a chave que a pessoa cadastra. O histórico só cresce: mudar uma mensagem, as instruções ou as ferramentas de uma conversa faz a API recusar.
+- `src/google.js`: a Google Agenda e os e-mails importantes, sem o computador. O acesso é pedido ao Android por `GoogleConta.java`, e não há Client ID no código. Veja o [cadastro](../docs/google-agenda-e-gmail.md).
 - `src/spotify.js`: o Spotify sem o computador. Nem o agente nem a voz podem usar este arquivo: as regras do Spotify não deixam.
 - `src/guardar.js`: copia sozinho os arquivos dos outros aparelhos, para abrir com eles desligados.
 - `src/mundo/fontes.js` e `src/mundo/grib.js`: os dados do globo. Com um computador ligado, os pesados vêm dele. Sem ele, o celular busca direto.

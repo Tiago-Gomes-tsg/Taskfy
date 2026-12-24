@@ -1,0 +1,18 @@
+{
+  "categories": ["Mercado", "Alimentação", "Moradia", "Transporte", "Saúde", "Educação", "Lazer", "Compras", "Assinaturas", "Cartão de crédito", "Impostos e taxas", "Salário", "Outros", "Entre minhas contas"],
+  "words": [
+    ["Entre minhas contas", ["pagamento recebido", "pagamento efetuado fatura", "aplicacao", "resgate", "rdb", "cdb", "poupanca"]],
+    ["Cartão de crédito", ["pagamento de fatura", "pagamento fatura", "pagto fatura", "pag fatura", "fatura cartao", "pagto cartao"]],
+    ["Salário", ["salario", "folha de pagamento", "proventos", "13 salario"]],
+    ["Assinaturas", ["netflix", "spotify", "prime video", "amazon prime", "disney", "hbo", "youtube", "icloud", "google one", "apple com bill", "globoplay", "crunchyroll", "openai", "claude", "anthropic", "github"]],
+    ["Alimentação", ["ifood", "rappi", "restaurante", "lanchonete", "padaria", "pizzaria", "burger", "mc donald", "mcdonald", "hamburgueria", "cafeteria", "sorveteria", "acai", "bar "]],
+    ["Mercado", ["mercado ", "supermerc", "hipermerc", "atacad", "carrefour", "assai", "pao de acucar", "hortifruti", "mercearia", "acougue"]],
+    ["Transporte", ["uber", "99app", "99 ", "99pop", "taxi", "posto", "combustivel", "estacionamento", "pedagio", "sem parar", "metro ", "onibus", "bilhete unico", "passagem"]],
+    ["Saúde", ["farmacia", "drogaria", "droga", "hospital", "clinica", "laboratorio", "odonto", "dentista", "plano de saude", "unimed", "academia", "smartfit", "smart fit"]],
+    ["Moradia", ["aluguel", "condominio", "energia", "luz ", "enel", "cemig", "copel", "light ", "neoenergia", "sabesp", "agua ", "gas ", "internet", "claro", "vivo", "tim "]],
+    ["Educação", ["faculdade", "universidade", "escola", "curso", "udemy", "alura", "livraria", "mensalidade"]],
+    ["Lazer", ["cinema", "cinemark", "ingresso", "steam", "playstation", "xbox", "nintendo", "show ", "teatro"]],
+    ["Impostos e taxas", ["iof", "tarifa", "juros", "multa", "ipva", "iptu", "darf", "das ", "anuidade", "imposto"]],
+    ["Compras", ["mercado livre", "mercadolivre", "amazon", "shopee", "aliexpress", "magazine", "magalu", "americanas", "casas bahia", "shein", "renner", "riachuelo", "loja"]]
+  ]
+}

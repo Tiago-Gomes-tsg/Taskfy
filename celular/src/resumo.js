@@ -1,9 +1,11 @@
-// O resumo do dia: tarefas, treino, tempo e estudo, sem IA e sem precisar do computador.
+// O resumo do dia: tarefas, agenda, e-mails, contas a vencer, treino, tempo e estudo, sem IA e sem precisar do computador.
 // As frases são as de taskfy/core/services/briefing_service.py, e testes/resumo.test.js compara as duas.
 import * as academia from './academia.js'
 import { fold } from './adicionar.js'
 import * as conexao from './conexao.js'
 import * as dados from './dados.js'
+import * as financas from './financas.js'
+import * as conta from './google.js'
 import * as persona from './persona.js'
 import * as regras from './regras.js'
 import { addDays, dayKey, daysBetween } from './tempo.js'
@@ -11,6 +13,7 @@ import trilha from './trilha.json' with { type: 'json' }
 
 const HOUR = 3600_000
 const LONGEST_NAME = 70
+const BILLS_AHEAD = 3 // Dias.
 const WEEKDAYS = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado']
 const SKY = [[0, 'Céu limpo'], [2, 'Sol com algumas nuvens'], [3, 'Tempo nublado'], [48, 'Tem neblina'], [57, 'Tem garoa'], [67, 'Tem chuva'], [77, 'Tem neve'], [82, 'Tem pancadas de chuva'], [86, 'Tem neve']]
 
@@ -86,6 +89,53 @@ function tasksLine(now) {
     + `${which} ${quoted(first.title)}${wholeDay ? '' : `, às ${two(due.getHours())}:${two(due.getMinutes())}`}.`
 }
 
+const clock = (date) => `${two(date.getHours())}:${two(date.getMinutes())}`
+
+export function agendaText(events, now) {
+  const today = events.filter((event) => conta.isOn(event, now))
+  if (!today.length) return 'Nenhum compromisso na agenda hoje.'
+  const whole = today.filter((event) => event.allDay)
+  const timed = today.filter((event) => !event.allDay)
+  const left = timed.filter((event) => event.end > now)
+  const parts = []
+  if (left.length) {
+    parts.push(`Você ${left.length < timed.length ? 'ainda tem' : 'tem'} ${count(left.length, 'compromisso', 'compromissos')} hoje.`)
+    const running = left.find((event) => event.start <= now)
+    const following = left.find((event) => event.start > now)
+    if (running) parts.push(`${quoted(running.title)} está acontecendo${daysBetween(now, running.end) === 0 ? `, até as ${clock(running.end)}` : ''}.`)
+    if (following) parts.push(`${running ? 'Depois vem' : left.length === 1 ? 'É' : 'O próximo é'} ${quoted(following.title)}, às ${clock(following.start)}.`)
+  } else if (timed.length) parts.push(timed.length === 1 ? 'O compromisso de hoje já passou.' : 'Os compromissos de hoje já passaram.')
+  if (whole.length) parts.push(`Hoje o dia todo: ${quoted(whole[0].title)}${whole.length > 1 ? ` e mais ${whole.length - 1}` : ''}.`)
+  return parts.join(' ')
+}
+
+export function mailText(mails) {
+  if (!mails.length) return 'Nenhum e-mail importante sem ler.'
+  const first = `${quoted(mails[0].sender)}: ${quoted(mails[0].subject)}.`
+  return mails.length === 1 ? `Você tem 1 e-mail importante sem ler, de ${first}` : `Você tem ${mails.length} e-mails importantes sem ler. O mais novo é de ${first}`
+}
+
+/** A linha de uma parte do Google. Só existe quando ela está conectada. */
+function googleLine(key, part, text, problem, waiting) {
+  if (text) return { key, text, spoken: true }
+  return conta.can(part) || problem ? { key, text: problem || waiting, spoken: false } : { key, text: '' }
+}
+
+/** Só os nomes: os valores não são ditos em voz alta. */
+function billsLine(now) {
+  const today = dayKey(now)
+  const waiting = financas.bills()
+  const late = waiting.filter((item) => item.due < today)
+  const due = waiting.filter((item) => item.due === today)
+  if (late.length) {
+    return `Você tem ${count(late.length, 'conta atrasada', 'contas atrasadas')}${due.length ? ` e ${count(due.length, 'que vence', 'que vencem')} hoje` : ''}. Comece por ${quoted(late[0].title)}.`
+  }
+  if (due.length === 1) return `A conta ${quoted(due[0].title)} vence hoje.`
+  if (due.length) return `${due.length} contas vencem hoje. A primeira é ${quoted(due[0].title)}.`
+  const days = waiting.length ? daysBetween(now, new Date(`${waiting[0].due}T12:00`)) : Infinity
+  return days > BILLS_AHEAD ? '' : `A próxima conta é ${quoted(waiting[0].title)}, ${days === 1 ? 'amanhã' : `em ${days} dias`}.`
+}
+
 function gymLine(now) {
   const workout = academia.workoutFor(now)
   if (workout) {
@@ -133,11 +183,14 @@ async function studyLine() {
 }
 
 /** Cada linha é { key, text, spoken }. O que só avisa o que falta é escrito, e não falado. */
-export async function lines({ seen = weather(), problem = '', now = new Date() } = {}) {
+export async function lines({ seen = weather(), problem = '', now = new Date(), google = conta.day({}, now) } = {}) {
   const place = home()
   const sky = !place ? 'Escolha a sua cidade para saber o tempo.' : seen ? weatherText(place.name, seen) : problem || 'Vendo a previsão…'
   return [
     { key: 'tasks', text: tasksLine(now), spoken: true },
+    googleLine('agenda', 'calendar', google.events && [agendaText(google.events, now), google.seen && `Vi a agenda pela última vez ${google.seen}.`].filter(Boolean).join(' '), google.agendaProblem, 'Vendo a agenda…'),
+    googleLine('mail', 'mail', google.mails && mailText(google.mails), google.mailProblem, 'Vendo os e-mails…'),
+    { key: 'bills', text: billsLine(now), spoken: true },
     { key: 'gym', text: gymLine(now), spoken: true },
     { key: 'weather', text: sky, spoken: Boolean(place && seen) },
     { key: 'study', text: await studyLine(), spoken: true },

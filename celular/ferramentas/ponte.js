@@ -52,7 +52,8 @@ async function openSite({ url, login, authorization, body }, range) {
   throw new Error(reply.status === 404 ? 'O site não encontrou esta página.' : `O site respondeu com um erro (${reply.status}).`)
 }
 
-export function ponte({ folder = '.ponte', discoveryPort = 47811 } = {}) {
+export function ponte({ folder = '.ponte', discoveryPort = 47811, linkAccess = true } = {}) {
+  let linked = {}
   const safe = (sha256) => {
     if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('Arquivo inválido.')
     return path.join(folder, sha256)
@@ -174,6 +175,17 @@ export function ponte({ folder = '.ponte', discoveryPort = 47811 } = {}) {
     async settings() {
       return {}
     },
+    // No navegador não há avisos nem aplicativo fechado. As telas usam estes fatos inventados.
+    async linkSet({ choices }) {
+      linked = choices
+      return {}
+    },
+    async linkState() {
+      return { reads: true, access: linkAccess, shows: true, free: false, computers: (linked.peers ?? []).map(({ id }) => ({ id, on: true, problem: '' })) }
+    },
+    async linkApps() {
+      return { apps: [['com.whatsapp', 'WhatsApp'], ['com.nu.production', 'Nubank'], ['org.telegram.messenger', 'Telegram'], ['com.google.android.gm', 'Gmail'], ['com.azure.authenticator', 'Authenticator']].map(([id, name]) => ({ id, name })) }
+    },
     async downloads() {
       return { files: Object.values(index()) }
     },
@@ -227,5 +239,5 @@ export function ponte({ folder = '.ponte', discoveryPort = 47811 } = {}) {
     }
   }
 
-  return { name: 'ponte', methods, answer, configureServer: (server) => { server.middlewares.use(answer) } }
+  return { name: 'ponte', methods, linked: () => linked, answer, configureServer: (server) => { server.middlewares.use(answer) } }
 }

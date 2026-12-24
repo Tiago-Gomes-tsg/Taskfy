@@ -10,6 +10,7 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
@@ -63,6 +64,7 @@ final class Conexao {
 
     /** Uma conexão parada é fechada pelo computador depois de 30 segundos. Antes disso ela serve de novo. */
     private static final long REUSO_MS = 20_000;
+    private static final int ESPERA_MS = 30_000;
 
     private static final class Guardada {
 
@@ -90,6 +92,11 @@ final class Conexao {
         return known;
     }
 
+    /** O tempo parada conta a partir da resposta, que pode ter demorado. */
+    private static synchronized void usada(Guardada known) {
+        known.uso = System.nanoTime() / 1_000_000;
+    }
+
     /** Devolve se ela já tinha servido antes. */
     private static synchronized boolean esquecer(String address, int port, String fingerprint, Guardada known) {
         conhecidas.remove(address + "|" + port + "|" + fingerprint, known);
@@ -105,14 +112,14 @@ final class Conexao {
     /** O nome não prova nada numa rede de casa. Quem prova é a impressão digital, conferida pela Guarda. */
     private static final HostnameVerifier QUALQUER_NOME = (name, session) -> true;
 
-    private static HttpsURLConnection preparar(String address, int port, String path, SSLSocketFactory fabrica) throws IOException {
+    private static HttpsURLConnection preparar(String address, int port, String path, SSLSocketFactory fabrica, int espera) throws IOException {
         if (!address.matches("[0-9a-zA-Z.:-]{1,253}") || !path.startsWith("/")) throw new IOException("Endereço inválido.");
         String host = address.contains(":") ? "[" + address + "]" : address;
         HttpsURLConnection connection = (HttpsURLConnection) new URL("https://" + host + ":" + port + path).openConnection();
         connection.setSSLSocketFactory(fabrica);
         connection.setHostnameVerifier(QUALQUER_NOME);
         connection.setConnectTimeout(5000);
-        connection.setReadTimeout(30000);
+        connection.setReadTimeout(espera);
         connection.setUseCaches(false);
         connection.setInstanceFollowRedirects(false);
         connection.setRequestProperty("Accept-Encoding", "identity");
@@ -124,7 +131,7 @@ final class Conexao {
         Guarda guarda = new Guarda(null);
         HttpsURLConnection connection;
         try {
-            connection = preparar(address, port, "/", fabrica(guarda));
+            connection = preparar(address, port, "/", fabrica(guarda), ESPERA_MS);
         } catch (GeneralSecurityException error) {
             throw new IOException(error);
         }
@@ -151,6 +158,21 @@ final class Conexao {
         Map<String, String> headers,
         byte[] body
     ) throws IOException {
+        return abrir(address, port, fingerprint, method, path, headers, body, ESPERA_MS, (connection) -> {});
+    }
+
+    /** `espera` é quanto a resposta pode demorar, em milissegundos. `aberta` recebe a conexão antes disso. */
+    static HttpsURLConnection abrir(
+        String address,
+        int port,
+        String fingerprint,
+        String method,
+        String path,
+        Map<String, String> headers,
+        byte[] body,
+        int espera,
+        Consumer<HttpsURLConnection> aberta
+    ) throws IOException {
         if (fingerprint == null || !fingerprint.matches("[0-9a-f]{64}")) throw new IOException("Falta a identidade do aparelho.");
         Guardada known;
         try {
@@ -159,7 +181,8 @@ final class Conexao {
             throw new IOException(error);
         }
         Guarda guarda = known.guarda;
-        HttpsURLConnection connection = preparar(address, port, path, known.fabrica);
+        HttpsURLConnection connection = preparar(address, port, path, known.fabrica, espera);
+        aberta.accept(connection);
         try {
             connection.setRequestMethod(method);
             for (Map.Entry<String, String> header : headers.entrySet()) {
@@ -173,12 +196,13 @@ final class Conexao {
                 connection.getOutputStream().close();
             }
             connection.getResponseCode();
+            usada(known);
             return connection;
         } catch (IOException error) {
             connection.disconnect();
             boolean repetir = esquecer(address, port, fingerprint, known) && body == null;
             // A conexão guardada podia ter morrido. Só uma leitura se repete sozinha.
-            if (repetir) return abrir(address, port, fingerprint, method, path, headers, null);
+            if (repetir) return abrir(address, port, fingerprint, method, path, headers, null, espera, aberta);
             boolean outro = guarda.vista != null && !guarda.vista.equals(fingerprint);
             throw new IOException(outro ? "Outro aparelho respondeu neste endereço." : SEM_RESPOSTA, error);
         }

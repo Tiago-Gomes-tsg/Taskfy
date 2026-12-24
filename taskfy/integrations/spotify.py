@@ -10,21 +10,17 @@ Rules that shaped this, read in December 2026 at developer.spotify.com:
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
-import secrets
 import threading
 import time
 import urllib.error
 import urllib.request
-import webbrowser
 from collections.abc import Callable
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode
 
 from taskfy import __version__
 from taskfy.core.errors import IntegrationUnavailableError, TaskfyError, ValidationError
+from taskfy.integrations.sign_in import ask_browser
 
 AUTHORIZE = "https://accounts.spotify.com/authorize"
 TOKEN = "https://accounts.spotify.com/api/token"
@@ -36,10 +32,6 @@ SCOPES = (
     "user-top-read playlist-read-private playlist-read-collaborative user-library-read user-library-modify"
 )
 SIGN_IN_AGAIN = "O acesso ao Spotify venceu ou foi retirado. Conecte de novo."
-PAGE = (
-    '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Taskfy</title>'
-    '<body style="font:18px sans-serif;margin:4rem">{}</body></html>'
-)
 
 
 class NoDeviceError(TaskfyError):
@@ -88,62 +80,16 @@ def _saved(answer: dict, before: dict | None = None) -> dict:
 
 def sign_in(client_id: str, stopped: Callable[[], bool] = lambda: False, wait_seconds: int = 300) -> dict:
     """Open the browser and wait for the person to accept. The password is only typed on Spotify's site."""
-    verifier, state = secrets.token_urlsafe(64), secrets.token_urlsafe(24)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    answers: list[dict] = []
-
-    class Callback(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            parts = urlsplit(self.path)
-            query = {name: values[0] for name, values in parse_qs(parts.query).items()}
-            # Another page open in the browser could call this address too.
-            valid = parts.path == "/callback" and secrets.compare_digest(
-                query.get("state", "").encode(), state.encode()
-            )
-            if valid:
-                answers.append(query)
-            ready = "Pronto. Pode fechar esta aba e voltar ao Taskfy." if query.get("code") else "O acesso não foi aceito."
-            body = PAGE.format(ready if valid else "Página não encontrada.").encode()
-            self.send_response(200 if valid else 404)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *_args) -> None:
-            """The address has the code of the sign in, which must not go to a log."""
-
-    try:
-        server = HTTPServer(("127.0.0.1", PORT), Callback)
-    except OSError:
-        server = HTTPServer(("127.0.0.1", 0), Callback)
-    with server:
-        server.timeout = 0.5
-        redirect = f"http://127.0.0.1:{server.server_port}/callback"
-        query = {
-            "client_id": client_id,
-            "response_type": "code",
-            "redirect_uri": redirect,
-            "state": state,
-            "scope": SCOPES,
-            "code_challenge_method": "S256",
-            "code_challenge": challenge,
-        }
-        webbrowser.open(f"{AUTHORIZE}?{urlencode(query)}")
-        limit = time.monotonic() + wait_seconds
-        while not answers:
-            if stopped():
-                raise ValidationError("A conexão foi cancelada.")
-            if time.monotonic() > limit:
-                raise ValidationError("O acesso não foi aceito a tempo. Tente de novo.")
-            server.handle_request()
-    if not answers[0].get("code"):
+    answer, redirect, verifier = ask_browser(
+        AUTHORIZE, {"client_id": client_id, "scope": SCOPES}, PORT, stopped, wait_seconds
+    )
+    if not answer.get("code"):
         raise ValidationError("O acesso não foi aceito no site do Spotify.")
     return _saved(
         _ask_token(
             {
                 "grant_type": "authorization_code",
-                "code": answers[0]["code"],
+                "code": answer["code"],
                 "redirect_uri": redirect,
                 "client_id": client_id,
                 "code_verifier": verifier,

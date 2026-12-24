@@ -42,10 +42,13 @@ BUSY_PAGES = {
     "notebooks": "os Cadernos estão abertos",
     "bookshelf": "a Estante está aberta",
     "gym": "a Academia está aberta",
+    "money": "Finanças está aberta",
+    "github": "o GitHub está aberto",
     "workshop": "a Oficina está aberta",
     "security": "a Segurança está aberta",
     "camera": "a Câmera está aberta",
     "devices": "Aparelhos está aberto",
+    "phone": "Celular está aberto",
     "evolution": "a Autoevolução está aberta",
     "account": "a Conta está aberta",
     "backup": "o Backup está aberto",
@@ -228,7 +231,7 @@ class ThreatMode(QObject):
         self.window.day_teller.silence()  # Only when the user asked: by itself, it waits for the end.
         self._starting = True
         self.due, self.minutes = False, 0.0
-        self._noise = self._noise or Noise(self)
+        self._noise = self._noise or Noise(self.window.services.voice_service, self)
         self._noise.quiet = False
         self._noise.prepare(volume_of(self.settings), lambda: self._open(asked))
 

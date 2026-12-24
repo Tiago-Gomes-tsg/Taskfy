@@ -1,4 +1,4 @@
-"""Routines: one touch prepares the computer with the programs, the volume and the wallpaper of the moment.
+"""Routines: one touch prepares the computer and the house for the moment.
 
 They belong to this computer, because the programs do. The other devices see and use them through `routine_remote`.
 """
@@ -8,12 +8,15 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from threading import Lock
 from uuid import uuid4
 
 from taskfy.core.errors import NotFoundError, TaskfyError, ValidationError
 from taskfy.core.text import fold
+from taskfy.integrations.discord import DiscordClosedError
+from taskfy.integrations.obs import ObsClosedError
 from taskfy.integrations.system import control
 
 logger = logging.getLogger(__name__)
@@ -36,6 +39,11 @@ MOST_ROUTINES = 30
 MOST_PROGRAMS = 12
 WALLPAPER_WAIT = 9.0  # Seconds that Wallpaper Engine has to open.
 WALLPAPER_REST = 2.0  # Just opened, it does not take commands yet.
+PROGRAM_WAIT = 15.0  # Seconds that OBS and Discord have, together, when this routine opens them.
+PROGRAM_PAUSE = 1.0
+MOST_DEVICES = 30
+MICS = {"mute": "microfone do Discord desligado", "unmute": "microfone do Discord ligado"}
+RECORDS = {"start": "começa a gravar no OBS", "stop": "para a gravação do OBS"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +54,11 @@ class Routine:
     programs: tuple[dict, ...]  # Each one with id and name.
     volume: int | None  # None leaves it as it is.
     wallpaper: dict | None  # id and title.
+    # Routines written before these existed do not have them.
+    scene: str = ""  # Of OBS.
+    record: str = ""  # A key of RECORDS.
+    mic: str = ""  # A key of MICS.
+    home: tuple[dict, ...] = ()  # Each one with id, name and on.
 
     def summary(self) -> str:
         names = [item["name"] for item in self.programs]
@@ -56,20 +69,32 @@ class Routine:
             parts.append(f"volume em {self.volume}%")
         if self.wallpaper:
             parts.append(f"papel de parede {self.wallpaper['title']}")
+        for on, verb in ((True, "liga"), (False, "desliga")):
+            if chosen := [item["name"] for item in self.home if item["on"] == on]:
+                parts.append(f"{verb} {', '.join(chosen)}")
+        if self.mic:
+            parts.append(MICS[self.mic])
+        if self.scene:
+            parts.append(f"cena {self.scene}")
+        if self.record:
+            parts.append(RECORDS[self.record])
         text = ", ".join(parts)
         return text[:1].upper() + text[1:]
 
 
 class RoutineService:
-    def __init__(self, *, settings, wallpapers):
+    def __init__(self, *, settings, wallpapers, obs, discord, home):
         self.settings, self.papers = settings, wallpapers
+        self.obs, self.discord, self.house = obs, discord, home
         self._changing = Lock()
         self._running = Lock()
 
     def routines(self) -> list[Routine]:
         try:
             kept = json.loads(self.settings.get(KEPT) or "[]")
-            return [Routine(**item | {"programs": tuple(item["programs"])}) for item in kept]
+            return [
+                Routine(**item | {"programs": tuple(item["programs"]), "home": tuple(item.get("home") or ())}) for item in kept
+            ]
         except (ValueError, TypeError, KeyError):
             logger.warning("As rotinas guardadas não puderam ser lidas.", exc_info=True)
             return []
@@ -91,6 +116,19 @@ class RoutineService:
         except (TaskfyError, OSError):
             return []
 
+    def extras(self) -> dict:
+        """What the connected programs and the house offer to a routine. Nothing when they are not connected."""
+        try:
+            devices = self.house.devices() if self.house.configured() else []
+        except TaskfyError:
+            devices = []
+        return {
+            "obs": self.obs.configured(),
+            "scenes": (self.obs.state()["scenes"] or self.obs.scenes()) if self.obs.configured() else [],
+            "discord": self.discord.configured(),
+            "home": [{key: item[key] for key in ("id", "name", "kind")} for item in devices],
+        }
+
     def save(
         self,
         *,
@@ -99,9 +137,16 @@ class RoutineService:
         programs: list[str] | tuple[str, ...] = (),
         volume: int | None = None,
         wallpaper: str = "",
+        scene: str | None = None,
+        record: str | None = None,
+        mic: str | None = None,
+        home: list[dict] | tuple[dict, ...] | None = None,
         routine_id: str = "",
     ) -> Routine:
-        """`programs` and `wallpaper` are ids of what this computer offered, never a path or a command."""
+        """`programs`, `wallpaper` and `home` are ids of what this computer offered, never a path or a command.
+
+        The last four stay as they were when they are None: an older phone does not know them.
+        """
         name = " ".join(name.split())
         if not name or len(name) > 40:
             raise ValidationError("Escreva um nome de até 40 letras.")
@@ -112,9 +157,18 @@ class RoutineService:
         wanted = list(dict.fromkeys(programs))
         if len(wanted) > MOST_PROGRAMS:
             raise ValidationError(f"Uma rotina abre até {MOST_PROGRAMS} programas.")
-        if not wanted and volume is None and not wallpaper:
-            raise ValidationError("Escolha pelo menos um programa, o volume ou um papel de parede.")
         before = self.routine(routine_id) if routine_id else None
+        start = before or Routine("", "", "", (), None, None)
+        scene, record, mic = (
+            old if new is None else new for new, old in ((scene, start.scene), (record, start.record), (mic, start.mic))
+        )
+        if (record and record not in RECORDS) or (mic and mic not in MICS):
+            raise ValidationError("Este passo não existe.")
+        if scene and scene != start.scene and scene not in self.obs.scenes():
+            raise NotFoundError("Esta cena não está mais no OBS.")
+        devices = start.home if home is None else self._devices(home, start.home)
+        if not (wanted or volume is not None or wallpaper or scene or record or mic or devices):
+            raise ValidationError("Escolha pelo menos uma coisa para a rotina fazer.")
         # What was already in the routine stays, even when the computer does not list it now.
         known = {item["id"]: item for item in (before.programs if before else ())}
         if any(key not in known for key in wanted):
@@ -133,7 +187,7 @@ class RoutineService:
             kept = self.routines()
             if any(fold(item.name) == fold(name) and item.id != routine_id for item in kept):
                 raise ValidationError("Já existe uma rotina com esse nome.")
-            made = Routine(routine_id or uuid4().hex, name, icon, chosen, volume, paper)
+            made = Routine(routine_id or uuid4().hex, name, icon, chosen, volume, paper, scene, record, mic, devices)
             if before:
                 kept = [made if item.id == routine_id else item for item in kept]
             elif len(kept) >= MOST_ROUTINES:
@@ -143,6 +197,18 @@ class RoutineService:
             self._keep(kept)
         return made
 
+    def _devices(self, wanted: list[dict] | tuple[dict, ...], before: tuple[dict, ...]) -> tuple[dict, ...]:
+        chosen = {str(item["id"]): bool(item["on"]) for item in wanted}
+        if len(chosen) > MOST_DEVICES:
+            raise ValidationError(f"Uma rotina muda até {MOST_DEVICES} aparelhos da casa.")
+        known = {item["id"]: item["name"] for item in before}
+        if any(key not in known for key in chosen):
+            known |= {item["id"]: item["name"] for item in self.house.devices()}
+        if any(key not in known for key in chosen):
+            raise NotFoundError("Um destes aparelhos não está mais no Home Assistant. Escolha de novo.")
+        # A scene has nothing to turn off.
+        return tuple({"id": key, "name": known[key], "on": on or key.startswith("scene.")} for key, on in chosen.items())
+
     def remove(self, routine_id: str) -> None:
         with self._changing:
             self._keep([item for item in self.routines() if item.id != routine_id])
@@ -151,12 +217,16 @@ class RoutineService:
         self.settings.set(KEPT, json.dumps([asdict(item) for item in routines], ensure_ascii=False))
 
     def run(self, routine_id: str, screens: int = 1) -> list[str]:
-        """Do every step, even when one fails, and answer what did not work. It may take about 12 seconds."""
+        """Do every step, even when one fails, and answer what did not work. It may take about 45 seconds."""
         routine = self.routine(routine_id)
         if not self._running.acquire(blocking=False):
             raise ValidationError("Outra rotina ainda está preparando o computador. Espere um pouco.")
         try:
-            return [*self._sound(routine), *self._open(routine), *self._wallpaper(routine, max(1, screens))]
+            problems = [*self._sound(routine), *self._open(routine)]
+            end = time.monotonic() + PROGRAM_WAIT
+            problems += [*self._house(routine), *self._wallpaper(routine, max(1, screens))]
+            # Recording comes last, so that it starts with everything in place.
+            return [*problems, *self._mic(routine, end), *self._obs(routine, end)]
         finally:
             self._running.release()
 
@@ -187,6 +257,55 @@ class RoutineService:
             except TaskfyError as exc:
                 problems.append(f"{item['name']}: {exc}")
         return problems
+
+    def _house(self, routine: Routine) -> list[str]:
+        if not routine.home:
+            return []
+        try:
+            return self.house.turn(list(routine.home))
+        except TaskfyError as exc:
+            return [f"Casa: {exc}"]
+
+    def _mic(self, routine: Routine, end: float) -> list[str]:
+        if not routine.mic:
+            return []
+        try:
+            self._when_open(routine, "discord", end, lambda: self.discord.mute(routine.mic == "mute"))
+        except TaskfyError as exc:
+            return [f"Microfone do Discord: {exc}"]
+        return []
+
+    def _obs(self, routine: Routine, end: float) -> list[str]:
+        if routine.scene:
+            try:
+                self._when_open(routine, "obs", end, lambda: self.obs.use_scene(routine.scene))
+            except TaskfyError as exc:
+                if routine.record == "start":
+                    # Recording another scene could show what the person did not want to.
+                    return [f"Cena do OBS: {exc}", "Gravação: não começou, porque a cena não foi trocada."]
+                return [f"Cena do OBS: {exc}", *self._record(routine, end)]
+        return self._record(routine, end)
+
+    def _record(self, routine: Routine, end: float) -> list[str]:
+        if not routine.record:
+            return []
+        try:
+            self._when_open(routine, "obs", end, lambda: self.obs.record(routine.record == "start"))
+        except TaskfyError as exc:
+            return [f"Gravação: {exc}"]
+        return []
+
+    @staticmethod
+    def _when_open(routine: Routine, name: str, end: float, act: Callable[[], None]) -> None:
+        """A program that this same routine opened needs some seconds before it answers."""
+        opened = any(name in fold(item["name"]).split() for item in routine.programs)
+        while True:
+            try:
+                return act()
+            except (ObsClosedError, DiscordClosedError):
+                if not opened or time.monotonic() > end:
+                    raise
+            time.sleep(PROGRAM_PAUSE)
 
     def _wallpaper(self, routine: Routine, screens: int) -> list[str]:
         if not routine.wallpaper:

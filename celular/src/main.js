@@ -5,8 +5,10 @@ import * as companhia from './companhia.js'
 import * as conexao from './conexao.js'
 import * as dados from './dados.js'
 import * as guardar from './guardar.js'
+import * as ligacao from './ligacao.js'
 import { sendSometimes } from './saude.js'
 import { answerTouches, h, icon, iconButton, keepRows, loading, move } from './tela.js'
+import * as agenda from './telas/agenda.js'
 import * as agente from './telas/agente.js'
 import * as mundo from './telas/mundo.js'
 import * as musica from './telas/musica.js'
@@ -25,25 +27,30 @@ import * as ferramentas from './telas/ferramentas.js'
 import * as foco from './telas/foco.js'
 import * as hoje from './telas/hoje.js'
 import * as jogos from './telas/jogos.js'
+import * as ligacaoTela from './telas/ligacao.js'
 import * as leitor from './telas/leitor.js'
 import * as ler from './telas/ler.js'
 import * as lixeira from './telas/lixeira.js'
 import * as mais from './telas/mais.js'
+import * as casa from './telas/casa.js'
 import * as papeis from './telas/papeis.js'
 import * as plugins from './telas/plugins.js'
 import * as relatorio from './telas/relatorio.js'
 import * as revisar from './telas/revisar.js'
 import * as rotinas from './telas/rotinas.js'
+import * as transmissao from './telas/transmissao.js'
 import * as seguranca from './telas/seguranca.js'
 import * as spotify from './telas/spotify.js'
 import * as tarefas from './telas/tarefas.js'
 import * as academia from './telas/academia.js'
+import * as financas from './telas/financas.js'
+import * as github from './telas/github.js'
 
 // Cada tela tem title, tab (aba acesa), render(lugar, ...partes do endereço) e, se quiser,
 // parent (para onde o voltar vai), actions, full (sem a barra de baixo) e still (não se redesenha sozinha).
 const views = {
-  academia, hoje, tarefas, estudar, arquivos, mais, mundo, musica, anime, assistir, aparelhos, cadernos, calendario, categorias, ferramentas, foco, leitor, ler, lixeira,
-  relatorio, revisar, agente, conversa, plugins, camera, seguranca, controle, jogos, papeis, rotinas, spotify,
+  academia, agenda, financas, github, hoje, tarefas, estudar, arquivos, mais, mundo, musica, anime, assistir, aparelhos, cadernos, calendario, categorias, ferramentas, foco, leitor, ler, lixeira,
+  ligacao: ligacaoTela, relatorio, revisar, agente, conversa, plugins, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify,
 }
 const tabs = [['hoje', 'Hoje', 'home'], ['tarefas', 'Tarefas', 'tasks'], ['estudar', 'Estudar', 'copy'], ['arquivos', 'Arquivos', 'folder'], ['mais', 'Mais', 'more']]
 
@@ -149,6 +156,7 @@ async function start() {
     // Sincronizar sem novidade não redesenha a tela. Só Aparelhos mostra que está sincronizando.
     if (files || status !== before || location.hash === '#/aparelhos') refresh()
   })
+  ligacao.tell().catch(() => {})
   answerTouches()
   companhia.start()
   ameaca.start()

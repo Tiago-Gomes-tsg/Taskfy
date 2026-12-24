@@ -2,8 +2,15 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QGuiApplication, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QCloseEvent,
+    QDesktopServices,
+    QGuiApplication,
+    QIcon,
+    QKeySequence,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -34,6 +41,9 @@ from taskfy.ui.evolution_watch import EvolutionWatch
 from taskfy.ui.holo.shell import Shell
 from taskfy.ui.icons.icon_loader import svg_path
 from taskfy.ui.leisure_remote import LeisureDoor
+from taskfy.ui.live_remote import LiveDoor
+from taskfy.ui.phone_door import PhoneDoor
+from taskfy.ui.recording_sign import RecordingWatch
 from taskfy.ui.routine_remote import RoutineDoor
 from taskfy.ui.routine_runner import RoutineRunner
 from taskfy.ui.task_actions import TaskActions
@@ -58,6 +68,7 @@ class MainWindow(QMainWindow):
         self.force_quit = False
         self.threat: ThreatMode | None = None
         self.tray: SystemTray | None = None
+        self._noticed = ""
         self._today = local_today()
         self._stylesheet = ""
         self._hologram = False
@@ -76,6 +87,7 @@ class MainWindow(QMainWindow):
         self._sidebar_timer = QTimer(self)
         self._sidebar_timer.setSingleShot(True)
         self._sidebar_timer.setInterval(0)
+        self.phone_door = PhoneDoor(services, self)
         self._build()
         self._sidebar_timer.timeout.connect(self.sidebar.refresh_profile)
         self._build_system_tray()
@@ -84,6 +96,10 @@ class MainWindow(QMainWindow):
         self.leisure_door = LeisureDoor(services, self)
         self.routine_door = RoutineDoor(services, self)
         self.routine_door.changed.connect(self.routine_runner.changed)
+        self.phone_door.arrived.connect(self._phone_notices)
+        self.phone_door.said.connect(self._phone_said)
+        self.live_door = LiveDoor(services, self)
+        self.live_door.changed.connect(self.recording_watch.look)
         WorldAnswers(services)
         self.agent_hands = AgentHands(self)
         services.agent_service.window_env = self.agent_hands.env
@@ -130,17 +146,23 @@ class MainWindow(QMainWindow):
 
         self.day_teller = DayTeller(self)
         self.routine_runner = RoutineRunner(self)
+        self.recording_watch = RecordingWatch(self.services.obs_service, self)
+        self.recording_watch.changed.connect(self._recording_changed)
+        self.recording_watch.failed.connect(self.toast)
+        self.routine_runner.changed.connect(self.recording_watch.look)
         self.pages = PageMap(
             self.services,
             {
                 "dashboard": (self.actions, self.day_teller),
                 "routines": (self.routine_runner,),
+                "live": (self.recording_watch,),
                 "tasks": (self.actions,),
                 "agent": (self.agent_state,),
                 "calendar": (self.actions,),
                 "music": (self.audio_controller,),
                 "anime": (self.audio_controller,),
                 "files": (self.audio_controller,),
+                "phone": (self.phone_door,),
             },
             self._page_built,
         )
@@ -252,8 +274,11 @@ class MainWindow(QMainWindow):
         elif subject == "data":
             if not self._modal_open():
                 self.refresh_all()
-        elif self.stack.currentWidget() in (self.pages.open("devices"), self.pages.open("files")):
-            self.stack.currentWidget().refresh()
+        else:
+            if subject == "devices":
+                self.phone_door.review_devices()
+            if self.stack.currentWidget() in (self.pages.open("devices"), self.pages.open("files")):
+                self.stack.currentWidget().refresh()
 
     def answer_knock(self) -> None:
         """A device on the network asked to enter. Only a click on this computer lets it in."""
@@ -298,9 +323,31 @@ class MainWindow(QMainWindow):
     def toast(self, message: str, action: str = "", callback=None) -> None:
         self._toast.show_message(message, action, callback)
 
-    def notify(self, title: str, message: str) -> None:
-        """Tell the user something, in the tray when it is on and in the window otherwise."""
+    def _phone_notices(self, notices: list) -> None:
+        if len(notices) > 1:
+            names = ", ".join(dict.fromkeys(notice.name for notice in notices))
+            self.notify(f"{len(notices)} avisos do celular", names, "phone")
+        else:
+            [notice] = notices
+            title = f"{notice.name}: {notice.title}" if notice.title else notice.name
+            self.notify(title, notice.text or "Conteúdo escondido. Veja no celular.", "phone")
+
+    def _phone_said(self, text: str, address: str) -> None:
+        if address and self.isActiveWindow():
+            self.toast(text, "Abrir link", lambda: QDesktopServices.openUrl(QUrl(address)))
+        else:
+            self.notify("Celular", text, "phone")
+
+    def _open_noticed(self) -> None:
+        """The person clicked on the warning of the tray."""
+        if self._noticed:
+            self.open_from_tray()
+            self.show_page(self._noticed)
+
+    def notify(self, title: str, message: str, page: str = "") -> None:
+        """Tell the user something, in the tray when it is on and in the window otherwise. A click opens the page."""
         self.threat.give_way()
+        self._noticed = page
         if self.tray and self.tray.available() and self.tray.isVisible():
             self.tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 6000)
         else:
@@ -320,6 +367,15 @@ class MainWindow(QMainWindow):
         dialog.cancelled.connect(overlay.close)
         dialog.confirmed.connect(self.control_door.cancel)
         self.control_door.calmed.connect(overlay.close)
+
+    def _recording_changed(self) -> None:
+        if self.recording_watch.recording:
+            self.notify("O OBS está gravando", "O aviso no alto da tela fica até a gravação parar.")
+
+    def _close_live(self) -> None:
+        self.recording_watch.close()
+        self.services.obs_service.close()
+        self.services.discord_service.close()
 
     def _agent_finished(self, thread_id: int, by_itself: bool) -> None:
         if by_itself:
@@ -437,6 +493,7 @@ class MainWindow(QMainWindow):
             create_backup=self.backup_from_tray,
             quit_app=self.quit_from_tray,
         )
+        self.tray.messageClicked.connect(self._open_noticed)
         self.tray.menu.setStyleSheet(self._stylesheet)
         self._sync_runtime_preferences()
 
@@ -509,6 +566,7 @@ class MainWindow(QMainWindow):
         self.tray.hide()
         self.services.focus_service.suspend()
         self.services.link.stop()
+        self._close_live()
         QApplication.instance().quit()
 
     def show_loading(self, message: str = "Carregando...") -> LoadingOverlay:
@@ -525,6 +583,7 @@ class MainWindow(QMainWindow):
             return
         self.services.focus_service.suspend()
         self.services.link.stop()
+        self._close_live()
         self.services.security_service.practice.stop()
         self._close_agents()
         if workshop := self.pages.open("workshop"):

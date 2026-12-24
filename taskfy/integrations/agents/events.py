@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
@@ -123,3 +124,5 @@ class Launch:
     # Command that starts the Taskfy tools (MCP over stdio), and its environment.
     tools_command: list[str] = field(default_factory=list)
     tools_env: dict[str, str] = field(default_factory=dict)
+    # Whether the user already agreed to a Taskfy tool that would ask. Asked each time.
+    may: Callable[[str], bool] = lambda _name: False

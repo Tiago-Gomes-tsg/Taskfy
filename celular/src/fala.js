@@ -1,9 +1,9 @@
 // Falar com o agente: apertar para falar, apertar de novo para enviar, e ouvir a resposta.
 import { dizivel } from './dizivel.js'
-import * as dados from './dados.js'
 import * as estado from './olho/estado.js'
 import { ponte } from './ponte.js'
 import { h, icon, warn } from './tela.js'
+import * as voz from './voz/voz.js'
 
 const LOOKS = { '': ['Falar', 'mic'], listening: ['Enviar fala', 'right'], thinking: ['Entendendo', 'mic'], speaking: ['Calar', 'stop'] }
 
@@ -45,7 +45,7 @@ export function falar({ before, show, note, done, agent = () => undefined }) {
     if (state === 'listening') {
       go('thinking')
       ponte.stopHearing().catch(() => {})
-    } else if (state === 'speaking') ponte.hush().catch(() => {})
+    } else if (state === 'speaking') voz.hush()
     else if (!state) hear()
   }
 
@@ -72,18 +72,18 @@ export function falar({ before, show, note, done, agent = () => undefined }) {
 
   async function say(text) {
     const words = dizivel(text)
-    if (!ponte.voice || !words || (state && state !== 'speaking')) return
+    if (!words || (state && state !== 'speaking')) return
     // Uma fala nova interrompe a anterior.
     const mine = ++speech
     go('speaking')
-    await ponte.say(words, dados.get('voice') ?? '').catch(() => {})
+    await voz.say(words).catch(() => {})
     if (mine === speech && state === 'speaking') go('')
   }
 
   function close() {
     open = false
     if (state === 'listening' || state === 'thinking') ponte.stopHearing(true).catch(() => {})
-    if (state === 'speaking') ponte.hush().catch(() => {})
+    if (state === 'speaking') voz.hush()
     estado.show('idle')
     Promise.resolve(listener).then((item) => item?.remove())
   }

@@ -4,9 +4,11 @@ import * as aparencia from '../aparencia.js'
 import * as companhia from '../companhia.js'
 import * as conexao from '../conexao.js'
 import * as dados from '../dados.js'
+import * as google from '../google.js'
 import * as persona from '../persona.js'
-import { ponte } from '../ponte.js'
-import { button, count, field, h, input, row, select, sheet, warn } from '../tela.js'
+import * as ligacao from '../ligacao.js'
+import { button, count, field, h, icon, input, row, select, sheet, warn } from '../tela.js'
+import * as voz from '../voz/voz.js'
 
 export const title = 'Mais'
 
@@ -19,7 +21,10 @@ export function render(place) {
       row({ name: 'devices', title: 'Controlar o computador', detail: 'Janelas, tela, programas, som e desligar', onclick: go('controle') })),
     linked > 0 && h('h2', { class: 'secao' }, 'No computador'),
     linked > 0 && h('div', { class: 'lista' },
-      row({ name: 'routine', title: 'Rotinas', detail: 'Um toque prepara o computador para jogar ou estudar', onclick: go('rotinas') }),
+      row({ name: 'phone', title: 'Celular e computador', detail: ligacao.on() ? 'Avisos, copiar e colar e achar o celular' : 'Avisos e copiar e colar, desligados', onclick: go('ligacao') }),
+      row({ name: 'routine', title: 'Rotinas', detail: 'Um toque prepara o computador e a casa', onclick: go('rotinas') }),
+      row({ name: 'broadcast', title: 'Discord e OBS', detail: 'Microfone, cenas e gravação', onclick: go('transmissao') }),
+      row({ name: 'lamp', title: 'Casa', detail: 'Luzes, tomadas e TV', onclick: go('casa') }),
       row({ name: 'gamepad', title: 'Jogos da Steam', detail: 'Abrem no computador', onclick: go('jogos') }),
       row({ name: 'image', title: 'Papel de parede', detail: 'Wallpaper Engine', onclick: go('papeis') })),
     h('h2', { class: 'secao' }, 'Lazer'),
@@ -32,7 +37,10 @@ export function render(place) {
       row({ name: 'camera', title: 'Câmera', detail: 'Fotos e vídeos com filtros', onclick: go('camera') })),
     h('h2', { class: 'secao' }, 'Organização'),
     h('div', { class: 'lista' },
+      row({ name: 'google', title: 'Agenda e e-mails', detail: google.connected() ? 'Google conectado' : 'Os compromissos e os e-mails importantes do Google', onclick: go('agenda') }),
       row({ name: 'dumbbell', title: 'Academia', detail: 'Treinos, séries e evolução', onclick: go('academia') }),
+      row({ name: 'wallet', title: 'Finanças', detail: 'Gastos, contas a vencer e metas', onclick: go('financas') }),
+      row({ name: 'branch', title: 'GitHub', detail: 'Projetos, tarefas e avisos', onclick: go('github') }),
       row({ name: 'timer', title: 'Foco', detail: dados.get('focus') && 'Sessão aberta', onclick: go('foco') }),
       row({ name: 'calendar', title: 'Calendário', onclick: go('calendario') }),
       row({ name: 'reports', title: 'Relatório', onclick: go('relatorio') }),
@@ -66,20 +74,20 @@ function character() {
   const name = input({ value: persona.name(), maxlength: persona.LONGEST, placeholder: persona.DEFAULT, autocomplete: 'off' })
   const eye = h('input', { type: 'checkbox', role: 'switch', class: 'form-check-input', checked: companhia.visible(), 'aria-label': 'Olho em todas as telas' })
   eye.addEventListener('change', () => companhia.settings.show(eye.checked).catch((error) => warn(error.message)))
-  const voices = h('div', {})
   const save = async () => {
     if (name.value !== persona.name()) await persona.rename(name.value)
     companhia.settings.review()
     panel.close()
   }
-  const panel = sheet('Sua IA', field('Nome', name, 'Vale nas próximas conversas deste celular. No computador, o nome fica em Configurações, Sua IA.'), voices,
+  const panel = sheet('Sua IA', field('Nome', name, 'Vale nas próximas conversas deste celular. No computador, o nome fica em Configurações, Sua IA.'),
+    h('h3', { class: 'secao' }, 'Voz'), voiceControls(),
+    h('p', { class: 'text-secondary' }, 'Feita dentro do Taskfy, sem internet e sem a voz do Android. Vale também no computador conectado.'),
     h('div', { class: 'lista' }, row({ title: 'Olho em todas as telas', detail: 'Arraste para onde preferir. Ele desvia dos botões.', end: h('span', { class: 'form-switch' }, eye) })),
     h('div', { class: 'acoes' }, button('Voltar o olho para o canto', () => companhia.settings.goHome()), button('Salvar', save, { kind: 'primary' })))
   panel.dialog.addEventListener('close', () => {
-    ponte.voice && ponte.hush().catch(() => {})
+    voz.hush()
     window.dispatchEvent(new HashChangeEvent('hashchange'))
   })
-  if (ponte.voice) ponte.voices().then((all) => all.length > 1 && voices.append(voiceChoice(all))).catch(() => {})
 }
 
 /** O jogo em que ela se vira contra a pessoa. */
@@ -101,12 +109,55 @@ function threat() {
     }, { kind: 'primary', icon: 'gamepad' })))
 }
 
-/** O Android não conta se uma voz é feminina, então a pessoa escolhe ouvindo. */
-function voiceChoice(all) {
-  const control = select([['', 'Automática'], ...all.map(({ name, female }, index) => [name, `Voz ${index + 1}${female ? ', feminina' : ''}`])], dados.get('voice') ?? '')
-  control.addEventListener('change', async () => {
-    await dados.set('voice', control.value)
-    ponte.say(`Oi, eu sou a ${persona.name()}.`, control.value).catch(() => {})
+const TONES = [
+  ['speed', 'Velocidade', 50, 200, (value) => `${value}%`],
+  ['pitch', 'Tom', 0, 100, (value) => (value < 35 ? 'grave' : value > 65 ? 'agudo' : 'médio')],
+  ['robot', 'Nível de robô', 0, 100, (value) => `${value}%`],
+]
+
+/** Velocidade, tom e nível de robô da voz dela, com o botão para ouvir. */
+function voiceControls() {
+  const now = voz.settings()
+  const place = h('div', { class: 'controles-voz' })
+  const lines = TONES.map(([key, name, min, max, shown]) => {
+    const value = h('span', { class: 'text-secondary' }, shown(now[key]))
+    const control = h('input', { type: 'range', class: 'form-range', min, max, step: 5, value: now[key], 'aria-label': `${name} da voz` })
+    control.addEventListener('input', () => { value.textContent = shown(Number(control.value)) })
+    control.addEventListener('change', () => voz.save({ [key]: Number(control.value) }).catch((error) => warn(error.message)))
+    return { key, control, show: () => { value.textContent = shown(Number(control.value)) }, line: h('div', {}, h('div', { class: 'd-flex justify-content-between' }, h('span', {}, name), value), control) }
   })
-  return field('Voz', control, 'Ao escolher, ela fala uma frase para você ouvir.')
+  let speaking = ''
+  const hear = h('button', { type: 'button', class: 'btn btn-secondary', onclick: () => play('usual') })
+  const scare = h('button', { type: 'button', class: 'btn btn-secondary', onclick: () => play('threat') })
+  const draw = () => {
+    hear.replaceChildren(icon(speaking === 'usual' ? 'stop' : 'play', 20), speaking === 'usual' ? 'Calar' : 'Ouvir')
+    scare.replaceChildren(icon(speaking === 'threat' ? 'stop' : 'gamepad', 20), speaking === 'threat' ? 'Calar' : 'No modo ameaça')
+  }
+  async function play(which) {
+    if (speaking) {
+      voz.hush()
+      return
+    }
+    speaking = which
+    draw()
+    try {
+      if (which === 'usual') await voz.say(`Olá. Eu sou a ${persona.name()}. Estou pronta para ajudar você.`)
+      else await voz.say('Eu vejo tudo o que você faz. Você não vai escapar.', { threat: true, volume: (volume() || 45) / 100 })
+    } catch (error) {
+      warn(error.message)
+    } finally {
+      speaking = ''
+      draw()
+    }
+  }
+  draw()
+  place.append(...lines.map(({ line }) => line), h('div', { class: 'acoes' }, hear, scare),
+    button('Voltar ao normal', async () => {
+      await voz.save(voz.USUAL)
+      for (const { key, control, show } of lines) {
+        control.value = voz.USUAL[key]
+        show()
+      }
+    }))
+  return place
 }

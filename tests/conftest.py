@@ -73,7 +73,7 @@ def controlled(monkeypatch):
 def asked_outside(monkeypatch):
     """The tests must never open a game, change the wallpaper, or sign in on the computer that runs them."""
     from taskfy.core.services import spotify_service
-    from taskfy.integrations import spotify, wallpaper_engine
+    from taskfy.integrations import wallpaper_engine
     from taskfy.integrations.steam import library
 
     done: list[tuple] = []
@@ -81,7 +81,7 @@ def asked_outside(monkeypatch):
     monkeypatch.setattr(library, "ask_steam", lambda command, number: done.append((command, number)))
     monkeypatch.setattr(wallpaper_engine, "running", lambda folder: None)
     monkeypatch.setattr(wallpaper_engine, "start", lambda folder: done.append(("start",)))
-    monkeypatch.setattr(spotify.webbrowser, "open", lambda address: done.append(("browser", address)))
+    monkeypatch.setattr("webbrowser.open", lambda address: done.append(("browser", address)))
     monkeypatch.setattr(spotify_service, "open_program", lambda: done.append(("spotify",)))
     return done
 
@@ -93,6 +93,7 @@ def said(monkeypatch):
 
     done: list[str] = []
     monkeypatch.setattr(voice.Speaker, "say", lambda self, text: done.append(text) or True)
+    monkeypatch.setattr(voice.Speaker, "growl", lambda self, text, volume: done.append(text) or True)
     return done
 
 
@@ -105,3 +106,20 @@ def quiet_world(monkeypatch):
         raise client.OfflineError("Sem conexão com o site.")
 
     monkeypatch.setattr(client, "get", offline)
+
+
+@pytest.fixture(autouse=True)
+def far_from_discord(monkeypatch):
+    """The tests must never speak with the Discord of the computer that runs them."""
+    from uuid import uuid4
+
+    from taskfy.integrations import discord
+
+    pipe = rf"\\.\pipe\taskfy-teste-{uuid4().hex}-{{}}"
+    monkeypatch.setattr(discord, "PIPE", pipe)
+
+    def offline(*_args, **_kwargs):
+        raise discord.IntegrationUnavailableError("Os testes não usam a internet.")
+
+    monkeypatch.setattr(discord, "_ask_token", offline)
+    return pipe

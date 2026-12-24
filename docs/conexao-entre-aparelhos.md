@@ -49,6 +49,7 @@ A identidade e as senhas ficam em `secrets`, fora do backup. A porta é a 47810 
 - Para sincronizar uma tabela nova, acrescente um `Kind` em `KINDS`, em `taskfy/link/sync.py`. Colunas com caminhos ou estado de um só computador vão em `skip`.
 - Sincronizam: nome do perfil, categorias, prioridades, modelos, tarefas com subtarefas, foco concluído, baralhos, cartões, revisões, repositórios de leitura, séries e episódios de anime, progresso de leitura e cadernos com fontes e anotações, etapas da trilha de Segurança e títulos lidos direto do site, com a página.
 - Também sincroniza a academia: exercícios, treinos com seus itens e cada série feita. Exercícios e treinos de mesmo nome viram um só. As contas ficam em `gym_service.py` e se repetem em `celular/src/academia.js`: mude nos dois.
+- Também sincronizam as finanças: lançamentos, contas, metas e o que foi guardado nelas. Cada linha do extrato tem uma marca calculada do próprio conteúdo, então o mesmo extrato importado nos dois aparelhos conta uma vez, e uma conta paga nos dois também. As regras ficam em `money_service.py` e `statement.py` e se repetem em `celular/src/financas.js` e `celular/src/extrato.js`: mude nos dois. `celular/testes/financas.test.js` compara os dois lados.
 - Um título lido no site espera o repositório dele chegar. As senhas dos repositórios não sincronizam.
 - Não sincronizam: configurações, senhas, imagens de tarefas, notas de livros, ligações entre tarefa e livro, fila de música e séries lidas de uma pasta.
 - O progresso de leitura pertence ao conteúdo do arquivo e espera o arquivo chegar.
@@ -89,10 +90,38 @@ Endereços de `taskfy/ui/control_remote.py`. Todos respondem 403 até a pessoa l
 - `POST /controle/tela` com `{"screen": 0}`: `{image, screens}`, um JPEG em base64 e quantas telas existem. Tem uma liberação própria em Aparelhos, desligada até a pessoa ligar.
 
 - Steam, papel de parede e Spotify (`taskfy/ui/leisure_remote.py`): `GET` e `POST /controle/jogos` (`play`, `install`, `store`), `GET` e `POST /controle/papeis` (`use`, `random`, `start` e os comandos do programa), `POST /controle/figuras` com até 24 capas por pedido, `GET` e `POST /controle/spotify` e `POST /controle/spotify/lista`. Só telas com botões podem usar os endereços do Spotify, nunca o agente nem a voz.
-- Rotinas (`taskfy/ui/routine_remote.py`): `GET /controle/rotinas` responde `{"routines": [{id, name, icon, programs, volume, wallpaper, summary}]}`. `GET /controle/rotinas/opcoes` traz os programas, os papéis de parede, os desenhos e os modelos. `POST /controle/rotinas` com `run` responde `{"problems": [...]}`, com o que não funcionou, e pode levar uns 12 segundos se o Wallpaper Engine estiver fechado. `save` e `remove` respondem a lista nova. `save` só aceita `id` do que este computador ofereceu, nunca um caminho ou um comando. As rotinas ficam em cada computador e não são sincronizadas, porque os programas são dele.
+- Rotinas (`taskfy/ui/routine_remote.py`): `GET /controle/rotinas` responde `{"routines": [{id, name, icon, programs, volume, wallpaper, summary}]}`. `GET /controle/rotinas/opcoes` traz os programas, os papéis de parede, os desenhos e os modelos. `POST /controle/rotinas` com `run` responde `{"problems": [...]}`, com o que não funcionou, e pode levar uns 12 segundos se o Wallpaper Engine estiver fechado. `save` e `remove` respondem a lista nova. `save` só aceita `id` do que este computador ofereceu, nunca um caminho ou um comando. As rotinas ficam em cada computador e não são sincronizadas, porque os programas são dele. Os passos do Discord, do OBS e da casa são `mic` (`mute`, `unmute` ou vazio), `scene`, `record` (`start`, `stop` ou vazio) e `home` (`[{id, on}]`). Um aparelho antigo não envia esses campos, e o que estava salvo continua. As opções trazem `obs`, `scenes`, `discord` e `home`.
+- Discord, OBS e casa (`taskfy/ui/live_remote.py`): `GET` e `POST /controle/transmissao` (`action`: `mic_mute`, `scene`, `record` ou `obs_mute` com `name`; e `value`), `GET` e `POST /controle/casa` (`id`, `on`). Pedem a permissão de controlar o computador. Senhas e tokens nunca saem do computador, e conectar só é possível nele.
 
 As funções das janelas ficam em `taskfy/integrations/system/desktop.py` e servem a qualquer parte do programa, fora da thread da interface: `list_windows()`, `focus_window(id)`, `minimize_window(id)` e `close_window(id)`, que devolve falso se a janela continuou aberta.
 - `restart` e `shutdown` esperam 30 segundos. Dá para cancelar pelo aparelho ou no próprio computador. Programas com algo por salvar podem impedir o desligamento, porque o Taskfy não força o fechamento.
+
+## Avisos, copiar e colar e achar o celular
+
+O celular só pergunta, nunca atende. Por isso ele deixa uma pergunta aberta no computador, que responde quando tem algo
+a dizer ou depois de 50 segundos. No PC, isso fica em `taskfy/link/phones.py` e `taskfy/ui/phone_door.py`. No celular,
+em `Linha.java` (a conversa), `Ligacao.java` (as escolhas e o que fazer), `LigacaoService.java` (o aviso fixo que
+mantém tudo vivo) e `AvisosService.java` (a leitura dos avisos).
+
+| Pedido | O que faz |
+|---|---|
+| `POST /celular/ligacao` | Conta as novidades e espera por pedidos do computador |
+| `POST /celular/copiar` | Copia no computador o texto de `text` |
+| `POST /celular/copiar/imagem` | Copia no computador a imagem do corpo |
+| `GET /celular/imagem/<id>` | Entrega a imagem que o computador copiou |
+
+A ligação leva `line` (a conversa conhecida), `done` (o último pedido feito), `wants` (o que o computador queria),
+`allows` (o que o celular permite), `notices` (`all`, `items` e `gone`), `results` e `wait` (quanto a resposta pode
+esperar). A resposta traz `line`, `wants` e `events`: `ring`, `quiet`, `reply`, `dismiss` e `clip`. Um pedido volta até
+o celular confirmar o número dele, e o celular faz cada número uma vez só. Novidades vão com `wait` 0, porque só valem
+como entregues depois da resposta. Os avisos ficam na memória do computador e somem quando o Taskfy fecha.
+
+Cada parte precisa estar ligada nos dois aparelhos. Só saem do celular os avisos dos aplicativos escolhidos. Um aviso
+que parece ter um código ou uma senha vai sem o texto, e o que parece ser uma senha não é copiado sozinho: as regras
+estão em `taskfy/core/private_text.py` e `Segredos.java`, conferidas com os mesmos exemplos.
+
+O aplicativo tem duas versões, com a mesma assinatura. A `simples` não pede para ler os avisos, porque o Play Protect
+pode recusar a instalação de quem pede isso fora da loja. A `avisos` pede. Uma instala por cima da outra.
 
 ## Fora de casa
 

@@ -112,6 +112,15 @@ test('mudar e apagar esperam a pessoa, e um não é respeitado', async () => {
   const other = await start('Muda', 'free')
   await until(other, quiet)
   assert.equal(dados.find(uid).title, 'Outro')
+
+  // Dinheiro sempre pergunta, mesmo com as mudanças liberadas.
+  answers = [stream([call('lancar_dinheiro', { tipo: 'gasto', titulo: 'Padaria', valor: '10' })], 'tool_use'), stream([text('Certo.')], 'end_turn')]
+  const money = await start('Lança', 'free')
+  assert.match((await until(money, (answer) => answer.asked.length)).asked[0].detail, /Padaria/)
+  assert.equal(dados.list('money_entry').length, 0)
+  await ask('POST', '/agente/resposta', { thread: money, request: 'toolu_1', option: 'allow' })
+  await until(money, quiet)
+  assert.equal(dados.list('money_entry')[0].cents, -1000)
 })
 
 test('dados ruins de uma ferramenta voltam como erro e não executam nada', async () => {

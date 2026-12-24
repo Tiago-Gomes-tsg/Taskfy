@@ -1,0 +1,10 @@
+/* Finanças: o mês, as barras por categoria e o avanço das metas. */
+.mes-topo { display: flex; align-items: center; margin-bottom: 8px; }
+.mes-topo h2 { flex: 1; margin: 0; text-align: center; font-size: 1.125rem; }
+.dinheiro strong { font-size: 1.0625rem; white-space: nowrap; }
+.dinheiro { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+.valor { white-space: nowrap; font-weight: 600; }
+.barra { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.barra > span { display: block; height: 100%; border-radius: 4px; background: var(--primary); }
+.gasto { margin-bottom: 12px; }
+.gasto > div:first-child { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 4px; }

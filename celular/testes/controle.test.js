@@ -95,3 +95,27 @@ test('uma rotina é criada, usada, mudada e apagada pelo celular', async () => {
   assert.deepEqual([changed.id, changed.volume, changed.wallpaper], [made.id, null, null])
   assert.deepEqual((await ask('POST', 'rotinas', { action: 'remove', id: made.id })).routines, [])
 })
+
+test('Discord, OBS e casa pelo celular, e como passos de uma rotina', async () => {
+  const ask = (method, path, data) => conexao.ask(device, method, `/controle/${path}`, data)
+  const before = await ask('GET', 'transmissao')
+  assert.deepEqual([before.obs.configured, before.discord.configured, (await ask('GET', 'casa')).configured], [false, false, false])
+  await pc.run('live')
+  const { obs, discord } = await ask('GET', 'transmissao')
+  assert.deepEqual([obs.scenes, obs.recording, discord.muted], [['Jogo', 'Conversa', 'Volto já'], false, false])
+  assert.equal((await ask('POST', 'transmissao', { action: 'mic_mute', value: true })).discord.muted, true)
+  assert.equal((await ask('POST', 'transmissao', { action: 'record', value: true })).obs.recording, true)
+  const { devices } = await ask('POST', 'casa', { id: 'light.sala', on: true })
+  assert.deepEqual([devices[0].name, devices[0].on], ['Luz da sala', true])
+  await assert.rejects(ask('POST', 'casa', { id: 'lock.porta', on: false }), /não está mais/)
+
+  const options = await ask('GET', 'rotinas/opcoes')
+  assert.deepEqual([options.obs, options.discord, options.scenes.length, options.home.length], [true, true, 3, 6])
+  const save = { action: 'save', id: '', name: 'Fim', icon: 'home', programs: [], volume: null, wallpaper: '', mic: 'unmute', scene: 'Conversa', record: 'stop', home: [{ id: 'light.sala', on: false }] }
+  const [made] = (await ask('POST', 'rotinas', save)).routines
+  assert.equal(made.summary, 'Desliga Luz da sala, microfone do Discord ligado, cena Conversa, para a gravação do OBS')
+  assert.deepEqual(await ask('POST', 'rotinas', { action: 'run', id: made.id }), { problems: [] })
+  const after = await ask('GET', 'transmissao')
+  assert.deepEqual([after.obs.scene, after.obs.recording, after.discord.muted, (await ask('GET', 'casa')).devices[0].on], ['Conversa', false, false, false])
+  await ask('POST', 'rotinas', { action: 'remove', id: made.id })
+})

@@ -29,8 +29,11 @@ NAVIGATION = [
             ("agent", "Agente", "agent"),
             ("tasks", "Tarefas", "tasks"),
             ("calendar", "Calendário", "calendar"),
+            ("google", "Agenda e e-mails", "google"),
             ("focus", "Foco", "timer"),
             ("gym", "Academia", "dumbbell"),
+            ("money", "Finanças", "wallet"),
+            ("github", "GitHub", "branch"),
             ("routines", "Rotinas", "routine"),
             ("reports", "Relatórios", "reports"),
             ("world", "Mundo", "globe"),
@@ -59,6 +62,9 @@ NAVIGATION = [
         [
             ("files", "Arquivos", "folder"),
             ("devices", "Aparelhos", "devices"),
+            ("phone", "Celular", "phone"),
+            ("live", "Discord e OBS", "broadcast"),
+            ("home", "Casa", "lamp"),
         ],
     ),
     (

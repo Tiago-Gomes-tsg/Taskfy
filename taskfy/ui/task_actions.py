@@ -122,10 +122,10 @@ class TaskActions(QObject):
                     add(state, text, "", command(f"status:{value}"))
         add(menu, "Duplicar", "copy", command("duplicate"))
         if self.services.google_calendar.available() and task.due_datetime:
-            sent = lambda: self._send_to_google(task_id, "Tarefa enviada ao Google Calendar.")  # noqa: E731
-            add(menu, "Enviar ao Google Calendar", "upload", sent)
+            sent = lambda: self._send_to_google(task_id, "Tarefa enviada à Google Agenda.")  # noqa: E731
+            add(menu, "Enviar à Google Agenda", "upload", sent)
         if task.google_calendar_event_id:
-            add(menu, "Abrir no Google Calendar", "google", lambda: self._open_event(task_id))
+            add(menu, "Abrir na Google Agenda", "google", lambda: self._open_event(task_id))
         menu.addSeparator()
         if task.status != "archived":
             add(menu, "Arquivar", "archive", command("archive"))
@@ -210,11 +210,13 @@ class TaskActions(QObject):
             self,
             lambda: self.services.google_calendar.sync_task(task_id),
             done,
-            lambda error: self.window.toast(last_line(error, "Falha ao sincronizar com o Google Calendar.")),
+            lambda error: self.window.toast(last_line(error, "Falha ao enviar à Google Agenda.")),
         )
 
     def _open_event(self, task_id: int) -> None:
-        try:
-            self.services.google_calendar.open_event(task_id)
-        except TaskfyError as exc:
-            self.window.toast(str(exc))
+        run_in_background(
+            self,
+            lambda: self.services.google_calendar.open_event(task_id),
+            None,
+            lambda error: self.window.toast(last_line(error, "O evento não abriu.")),
+        )

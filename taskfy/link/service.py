@@ -418,7 +418,7 @@ class LinkService:
             sent_seq=0,
             **_clean_about(about, address),
         )
-        self._saw(device_id)
+        self.saw(device_id)
 
     def remove_device(self, device_id: str) -> None:
         """The device stops being accepted here now, and on the others as soon as they sync."""
@@ -432,7 +432,7 @@ class LinkService:
         self._library_versions.pop(device_id, None)
         self._tell("devices")
 
-    def _saw(self, device_id: str) -> None:
+    def saw(self, device_id: str) -> None:
         before = self.online(device_id)
         self._seen[device_id] = time.monotonic()
         self.store.save_peer(device_id, last_seen=_now())
@@ -472,7 +472,7 @@ class LinkService:
                 if address != peer.addresses[0] if peer.addresses else True:
                     others = [known for known in peer.addresses if known != address]
                     self.store.save_peer(device_id, addresses=[address, *others][:8])
-                self._saw(device_id)
+                self.saw(device_id)
                 return response
             if attempt:
                 break
@@ -582,7 +582,7 @@ class LinkService:
     def _serve_sync(self, request: Request) -> dict:
         data = request.json()
         device_id = request.device_id
-        self._saw(device_id)
+        self.saw(device_id)
         about = _clean_about(data.get("me") or {}, request.address)
         peer = self.store.peer(device_id)
         if peer and not about["port"]:

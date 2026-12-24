@@ -1,0 +1,27 @@
+{
+  "steps": [
+    ["1. Abra a página do token", "O link já vem preenchido só com leitura de issues e pull requests. A senha é digitada no site do GitHub."],
+    ["2. Em Repository access, escolha os seus projetos", "All repositories mostra todos. Only select repositories mostra só os que você marcar."],
+    ["3. Escolha Generate token e copie o código", "Ele começa com github_pat_ e aparece uma vez só. Vale por um ano, e você pode apagar antes no próprio GitHub."],
+    ["4. Volte para cá e cole", "Ele fica guardado só neste aparelho. No outro, crie um token também."]
+  ],
+  "token_page": "https://github.com/settings/personal-access-tokens/new?name=Taskfy&expires_in=365&issues=read&pull_requests=read",
+  "alerts_text": "O GitHub só entrega os avisos a um segundo token, do tipo antigo. Abra o link, confira que só notifications está marcado, escolha Generate token, copie o código que começa com ghp_ e cole aqui. O Taskfy recusa um token que possa mais do que isso.",
+  "alerts_page": "https://github.com/settings/tokens/new?description=Taskfy%20avisos&scopes=notifications",
+  "reasons": {
+    "approval_requested": "pede a sua aprovação",
+    "assign": "é para você",
+    "author": "você abriu",
+    "ci_activity": "execução automática terminou",
+    "comment": "você comentou",
+    "invitation": "convite aceito",
+    "manual": "você acompanha",
+    "member_feature_requested": "pedido da organização",
+    "mention": "citou você",
+    "review_requested": "pede a sua revisão",
+    "security_alert": "alerta de segurança",
+    "state_change": "você mudou a situação",
+    "subscribed": "você acompanha o projeto",
+    "team_mention": "citou a sua equipe"
+  }
+}

@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
+import android.net.Uri;
 import android.net.wifi.WifiInfo;
 import android.os.Build;
 import android.provider.Settings;
@@ -30,7 +31,8 @@ final class Protecao {
         "notifications", Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
         "wifi", Settings.ACTION_WIFI_SETTINGS,
         "sources", Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-        "apps", Settings.ACTION_APPLICATION_SETTINGS
+        "apps", Settings.ACTION_APPLICATION_SETTINGS,
+        "battery", Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
     );
 
     private Protecao() {}
@@ -48,7 +50,10 @@ final class Protecao {
             if (name != null) services.add(name.getPackageName());
         }
         facts.put("accessibility", new JSArray(services));
-        facts.put("listeners", new JSArray(NotificationManagerCompat.getEnabledListenerPackages(context)));
+        // O próprio Taskfy só entra nessa lista porque a pessoa o ligou aqui dentro.
+        Set<String> listeners = new LinkedHashSet<>(NotificationManagerCompat.getEnabledListenerPackages(context));
+        listeners.remove(context.getPackageName());
+        facts.put("listeners", new JSArray(listeners));
         Integer wifi = wifi(context);
         if (wifi != null) facts.put("wifi", wifi);
         return facts;
@@ -64,6 +69,12 @@ final class Protecao {
     }
 
     static void abrir(Context context, String page) {
+        // Os detalhes do próprio Taskfy, onde o Android deixa permitir as configurações restritas.
+        if (page.equals("taskfy")) {
+            Uri own = Uri.fromParts("package", context.getPackageName(), null);
+            context.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, own).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return;
+        }
         String action = TELAS.getOrDefault(page, Settings.ACTION_SETTINGS);
         try {
             context.startActivity(new Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

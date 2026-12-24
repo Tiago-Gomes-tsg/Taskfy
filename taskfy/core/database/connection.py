@@ -207,7 +207,7 @@ def _seed_sample_tasks(connection: sqlite3.Connection, now: str) -> None:
         },
         {
             "title": "Explore recursos opcionais",
-            "description": "O Google Calendar, o Drive e o Gmail são opcionais. A conexão fica na página Conta.",
+            "description": "A Google Agenda, o Gmail e o Drive são opcionais. A conexão fica em Agenda e e-mails.",
             "category": "Estudos",
             "priority": "Sem prioridade",
             "icon_name": "calendar",

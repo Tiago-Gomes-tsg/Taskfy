@@ -20,6 +20,7 @@ from taskfy.app.config import AppConfig
 from taskfy.core.database.connection import close_connections
 from taskfy.core.errors import ValidationError
 from taskfy.integrations.catalogs.model import Entry
+from taskfy.integrations.speech.tone import Tone
 from taskfy.link import discovery
 from taskfy.link import sync as sync_module
 from taskfy.link.errors import LinkError, UnreachableError
@@ -513,6 +514,17 @@ def test_gym_travels_and_joins_by_name(group):
     assert len(pc.gym_service.today()[ids[0]]) == 2
 
 
+def test_her_voice_is_the_same_on_every_device(group):
+    pc, phone = group("PC"), group("Celular")
+    phone.voice_service.set_tone(Tone(120, 30, 90))  # Before they met.
+    pair(phone, pc)
+    sync(pc, phone)
+    assert pc.voice_service.tone() == Tone(120, 30, 90)
+    pc.voice_service.set_tone(Tone(80, 60, 40))
+    sync(pc, phone)
+    assert phone.voice_service.tone() == pc.voice_service.tone() == Tone(80, 60, 40)
+
+
 def test_gym_logged_before_the_update_appears_after_it(group, monkeypatch):
     """2.21 knew nothing about the gym. It kept what came from the phone, and the next version shows it."""
     pc, phone = group("PC"), group("Celular")
@@ -865,3 +877,28 @@ def test_background_round_runs_and_stops(tmp_path, monkeypatch):
         time.sleep(0.01)
     link.set_enabled(False)
     assert "library" in told and not link.running()
+
+
+def test_money_travels_and_the_same_statement_is_imported_once(group):
+    from taskfy.core.statement import read_statement
+
+    pc, phone = group("PC"), group("Celular")
+    lines = read_statement(b"Data,Valor,Descricao\n03/12/2026,-90.00,Mercado Bom\n").lines
+    due = pc.money_service.save_bill("Luz", 5000, "2026-12-10", "month")
+    goal = pc.money_service.save_goal("save", 1000, "Viagem")
+    pc.money_service.put_in_goal(goal, 100)
+    for services in (pc, phone):
+        services.money_service.import_lines(lines)
+    pair(phone, pc)
+    sync(phone, pc, phone)
+    [there] = phone.money_service.bills()
+    # Both pay before talking: it is one payment, and one month ahead.
+    pc.money_service.pay_bill(due, day="2026-12-10")
+    phone.money_service.pay_bill(there.id, day="2026-12-10")
+    phone.money_service.put_in_goal(phone.money_service.goals()[0].goal.id, 50)
+    sync(phone, pc, phone)
+    for services in (pc, phone):
+        money = services.money_service
+        assert sorted(item.cents for item in money.entries()) == [-9000, -5000]
+        assert [bill.due for bill in money.bills()] == ["2027-01-10"]
+        assert [item.cents for item in money.goals()] == [150]

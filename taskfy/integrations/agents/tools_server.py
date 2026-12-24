@@ -10,6 +10,7 @@ import json
 import os
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from taskfy.core.tools import health
 from taskfy.core.vault import Vault
 from taskfy.integrations.agents import bridge
 from taskfy.integrations.agents.tools_format import flag, number, text, tool
+from taskfy.integrations.agents.tools_google import CHANGES, FREE_SETTING, GoogleTools
+from taskfy.integrations.agents.tools_google import TOOLS as GOOGLE
 from taskfy.integrations.agents.tools_more import TOOLS as MORE
 from taskfy.integrations.agents.tools_more import MoreTools
 from taskfy.integrations.system import probe
@@ -30,11 +33,12 @@ FLAG = "--agent-tools"
 VAULT_SETTING = "agent.vault"
 PART = 12_000  # Characters of a book or notebook given at a time.
 SCREENS = {
-    "hoje": "dashboard", "tarefas": "tasks", "calendario": "calendar", "foco": "focus", "relatorios": "reports",
+    "hoje": "dashboard", "agenda": "google", "tarefas": "tasks", "calendario": "calendar", "foco": "focus", "relatorios": "reports",
     "estudar": "study", "cadernos": "notebooks", "estante": "bookshelf", "musica": "music", "anime": "anime",
-    "mundo": "world", "academia": "gym", "rotinas": "routines", "agente": "agent", "conta": "account", "backup": "backup", "lixeira": "trash",
-    "arquivos": "files", "aparelhos": "devices", "oficina": "workshop", "ferramentas": "tools", "camera": "camera",
-    "seguranca": "security", "jogos": "games", "papeis de parede": "wallpapers", "spotify": "spotify", "configuracoes": "settings",
+    "mundo": "world", "academia": "gym", "financas": "money", "github": "github", "rotinas": "routines", "agente": "agent", "conta": "account", "backup": "backup", "lixeira": "trash",
+    "arquivos": "files", "aparelhos": "devices", "celular": "phone", "oficina": "workshop", "ferramentas": "tools", "camera": "camera",
+    "seguranca": "security", "jogos": "games", "papeis de parede": "wallpapers", "spotify": "spotify", "discord e obs": "live", "casa": "home",
+    "configuracoes": "settings",
 }  # fmt: skip
 # Privacy, permissions and the locks of the self-improvement are not here: only the person changes them.
 ADJUSTMENTS = {
@@ -233,6 +237,10 @@ TOOLS = [
     ),
     tool("abrir_tela", "Mostra uma tela do Taskfy no computador.", False, ("tela",), tela=text("Tela", *SCREENS)),
     tool("listar_aparelhos", "Lista os aparelhos do usuário e diz quais estão ligados agora.", True),
+    tool("tocar_celular", "Faz o celular do usuário tocar bem alto para ele achar, ou parar de tocar.", False,
+         parar=flag("Verdadeiro para parar")),
+    tool("copiar_para_o_celular", "Deixa um texto ou link copiado no celular do usuário, pronto para colar.", False, ("texto",),
+         texto=text("O que copiar")),
     tool(
         "baixar_arquivo",
         "Copia para este computador um arquivo que está em outro aparelho do usuário.",
@@ -266,25 +274,29 @@ TOOLS = [
         True,
         acao=text("O que fazer", *POWER_ACTIONS, "cancelar"),
     ),
+    tool("mudar_voz", "Muda a voz com que você fala no computador e no celular. Só o que vier muda. Sem nada, conta como ela está.", False,
+         velocidade=number("De 50 a 200 por cento. O normal é 100"), tom=number("De 0, grave, a 100, agudo. O normal é 50"),
+         robo=number("De 0, quase uma pessoa, a 100, só máquina. O normal é 60")),
     *MORE,
+    *GOOGLE,
 ]  # fmt: skip
 IN_WINDOW = frozenset(
     ("listar_musicas", "tocar_musica", "controlar_musica", "ajustar_som", "listar_programas", "abrir_programa")
     + ("listar_janelas", "mostrar_janela", "fechar_janela", "listar_jogos", "abrir_jogo")
     + ("listar_papeis_de_parede", "trocar_papel_de_parede", "foco", "abrir_tela", "energia")
     + ("listar_aparelhos", "baixar_arquivo", "abrir_arquivo", "abrir_site", "abrir_livro", "assistir_anime")
-    + ("mudar_aparencia", "mudar_ajuste", "listar_rotinas", "usar_rotina")
+    + ("mudar_aparencia", "mudar_ajuste", "listar_rotinas", "usar_rotina", "tocar_celular", "copiar_para_o_celular")
 )
 # These change nothing that is lost, so Claude Code does not stop to ask. The others wait for the user's yes.
 HARMLESS = (
     "tocar_musica", "controlar_musica", "ajustar_som", "abrir_programa", "mostrar_janela", "abrir_jogo",
     "trocar_papel_de_parede", "foco", "abrir_tela", "abrir_livro", "assistir_anime", "mudar_aparencia",
-    "usar_rotina",
+    "usar_rotina", "tocar_celular", "mudar_voz",
 )  # fmt: skip
 FREE = tuple(tool["name"] for tool in TOOLS if tool["annotations"]["readOnlyHint"]) + HARMLESS
 
 
-class ToolBox(MoreTools):
+class ToolBox(MoreTools, GoogleTools):
     def __init__(self, services):
         self.services = services
 
@@ -300,6 +312,14 @@ class ToolBox(MoreTools):
         if not folder:
             raise ValidationError("Nenhum cofre do Obsidian foi escolhido no Taskfy (Agente, Conexões).")
         return Vault(Path(folder))
+
+    def mudar_voz(self, velocidade: int | None = None, tom: int | None = None, robo: int | None = None) -> str:
+        voice = self.services.voice_service
+        asked = {name: int(value) for name, value in (("speed", velocidade), ("pitch", tom), ("robot", robo)) if value is not None}
+        if asked:
+            voice.set_tone(replace(voice.tone(), **asked))
+        tone = voice.tone()
+        return f"Velocidade {tone.speed}%, tom {tone.pitch}, robô {tone.robot}."
 
     def listar_tarefas(self, busca: str = "", situacao: str = "abertas") -> str:
         tasks = self.services.task_service.list_tasks(search=busca or None, sort_by="priority_smart")
@@ -407,6 +427,11 @@ class ToolBox(MoreTools):
         return "\n".join([health.summary(checks), *(f"- {check.title}: {check.value}. {check.advice}".rstrip(" .") for check in checks)])
 
 
+def needs_yes(name: str, settings) -> bool:
+    """Whether the person has to agree before the tool runs. Read each time, so turning the choice off is immediate."""
+    return name not in FREE and not (name in CHANGES and settings.get_bool(FREE_SETTING))
+
+
 def respond(message: dict, call: Callable[[str, dict], str]) -> dict | None:
     """Answer one JSON-RPC message. Notifications have no answer."""
     if "id" not in message:
@@ -458,7 +483,7 @@ def main() -> int:
     def call(name: str, arguments: dict) -> str:
         if not toolbox:
             toolbox.append(ToolBox(build_services(AppConfig.load())))
-        if name not in FREE and os.environ.get(bridge.QUESTIONS):
+        if os.environ.get(bridge.QUESTIONS) and needs_yes(name, toolbox[0].services.settings_service):
             bridge.ask(name, arguments, bridge.QUESTIONS)  # Refused, it raises, and nothing is done.
         return toolbox[0].call(name, arguments)
 

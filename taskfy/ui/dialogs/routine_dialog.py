@@ -1,4 +1,4 @@
-"""Create or edit a routine: name, drawing, programs, volume and wallpaper."""
+"""Create or edit a routine: name, drawing and what it does in the computer, in Discord, in OBS and in the house."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QSlider,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -19,16 +20,31 @@ from PySide6.QtWidgets import (
 from taskfy.core.services.routine_service import ICONS, Routine
 from taskfy.core.text import fold
 from taskfy.ui.components.inline_notice import InlineNotice
-from taskfy.ui.components.widgets import button, label, row
+from taskfy.ui.components.widgets import button, check_tab, label, row, scroll_column, tab_bar
 
 KEY = Qt.ItemDataRole.UserRole
+
+
+class Choice(QComboBox):
+    """Scrolling the list over it must not change what was chosen."""
+
+    def __init__(self, name: str, options, chosen: object = ""):
+        super().__init__()
+        self.setAccessibleName(name)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        for text, value in options:
+            self.addItem(text, value)
+        self.setCurrentIndex(max(0, self.findData(chosen)))
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
 
 
 class RoutineDialog(QWidget):
     cancelled = Signal()
     submitted = Signal()
 
-    def __init__(self, heading: str, routine: Routine, programs: list[dict], wallpapers: list[dict], parent=None):
+    def __init__(self, heading: str, routine: Routine, programs: list[dict], wallpapers: list[dict], extras: dict, parent=None):
         super().__init__(parent)
         self.setObjectName("InlineModal")
         self.setFixedWidth(560)
@@ -81,15 +97,23 @@ class RoutineDialog(QWidget):
         self.wallpaper.setEnabled(self.wallpaper.count() > 1)
         if self.wallpaper.count() == 1:
             self.wallpaper.setItemText(0, "Precisa do Wallpaper Engine")
-        for index, (text, field) in enumerate(
-            (("Nome", self.name), ("Desenho", drawings), ("Volume", line), ("Papel de parede", self.wallpaper))
-        ):
-            form.addWidget(label(text, "", wrap=False), index, 0)
-            if isinstance(field, QWidget):
-                form.addWidget(field, index, 1)
-            else:
-                form.addLayout(field, index, 1)
+        self._fill(form, (("Nome", self.name), ("Desenho", drawings)))
         root.addLayout(form)
+        self.tabs = tab_bar((("computer", "Computador", "devices"), ("live", "Discord, OBS e casa", "broadcast")), self.show_part)
+        root.addLayout(row(*self.tabs.values(), 1))
+        self.parts = QStackedWidget()
+        root.addWidget(self.parts)
+        part = QWidget()
+        self.parts.addWidget(part)
+        column = QVBoxLayout(part)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(10)
+        form = QGridLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(9)
+        form.setColumnStretch(1, 1)
+        self._fill(form, (("Volume", line), ("Papel de parede", self.wallpaper)))
+        column.addLayout(form)
         self.count = label("", "SectionTitle", wrap=False)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Procurar programa")
@@ -97,10 +121,10 @@ class RoutineDialog(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(230)
         self.search.textChanged.connect(self._filter)
-        root.addLayout(row(self.count, 1, self.search))
+        column.addLayout(row(self.count, 1, self.search))
         self.programs = QListWidget()
         self.programs.setAccessibleName("Programas que a rotina abre")
-        self.programs.setFixedHeight(210)
+        self.programs.setMinimumHeight(170)
         chosen = {item["id"]: item for item in routine.programs}
         # The chosen ones come first, also when Windows does not list them now.
         for item in [*chosen.values(), *(item for item in programs if item["id"] not in chosen)]:
@@ -111,13 +135,82 @@ class RoutineDialog(QWidget):
             self.programs.addItem(entry)
         self.programs.itemChanged.connect(lambda _item: self._tell_count())
         self._tell_count()
-        root.addWidget(self.programs)
+        column.addWidget(self.programs, 1)
         if not programs:
-            root.addWidget(label("O Windows não respondeu com a lista de programas. Feche e abra de novo para tentar."))
+            column.addWidget(label("O Windows não respondeu com a lista de programas. Feche e abra de novo para tentar."))
+        self.parts.addWidget(self._live_part(routine, extras))
+        self.show_part("computer")
         root.addLayout(
             row(1, button("Cancelar", self.cancelled.emit), button("Salvar", self.submitted.emit, "check", primary=True))
         )
         self.initial_focus = self.name
+
+    @staticmethod
+    def _fill(form: QGridLayout, fields) -> None:
+        for index, (text, field) in enumerate(fields):
+            form.addWidget(label(text, "", wrap=False), index, 0)
+            if isinstance(field, QWidget):
+                form.addWidget(field, index, 1)
+            else:
+                form.addLayout(field, index, 1)
+
+    def show_part(self, key: str) -> None:
+        check_tab(self.tabs, key)
+        self.parts.setCurrentIndex(list(self.tabs).index(key))
+
+    def _live_part(self, routine: Routine, extras: dict) -> QWidget:
+        """What needs a connected program. A step chosen before stays, even when the program is not connected now."""
+        part = QWidget()
+        column = QVBoxLayout(part)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(10)
+        same = ("Não mudar", "")
+        self.mic = Choice("Microfone do Discord", (same, ("Desligar", "mute"), ("Ligar", "unmute")), routine.mic)
+        scenes = list(dict.fromkeys([*extras["scenes"], *filter(None, [routine.scene])]))
+        self.scene = Choice("Cena do OBS", (same, *((name, name) for name in scenes)), routine.scene)
+        self.record = Choice("Gravação do OBS", (same, ("Começar a gravar", "start"), ("Parar de gravar", "stop")), routine.record)
+        for choices, connected in ((self.mic, extras["discord"]), (self.scene, extras["obs"]), (self.record, extras["obs"])):
+            if not connected and not choices.currentData():
+                choices.setItemText(0, "Conecte antes, na página Discord e OBS")
+                choices.setEnabled(False)
+        form = QGridLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(9)
+        form.setColumnStretch(1, 1)
+        self._fill(form, (("Microfone do Discord", self.mic), ("Cena do OBS", self.scene), ("Gravação do OBS", self.record)))
+        column.addLayout(form)
+        self.home_search = QLineEdit()
+        self.home_search.setPlaceholderText("Procurar aparelho")
+        self.home_search.setAccessibleName("Procurar aparelho")
+        self.home_search.setClearButtonEnabled(True)
+        self.home_search.setMinimumWidth(230)
+        self.home_search.textChanged.connect(self._filter_home)
+        column.addLayout(row(label("Casa", "SectionTitle", wrap=False), 1, self.home_search))
+        area, lines = scroll_column()
+        kept = {item["id"]: item for item in routine.home}
+        self.home: dict[str, tuple[str, QWidget, Choice]] = {}
+        for item in [*kept.values(), *(item for item in extras["home"] if item["id"] not in kept)]:
+            scene = item["id"].startswith("scene.")
+            options = (("Usar", True),) if scene else (("Ligar", True), ("Desligar", False))
+            chosen = kept[item["id"]]["on"] if item["id"] in kept else ""
+            choice = Choice(item["name"], (same, *options), chosen)
+            line = QWidget()
+            inside = row(label(item["name"], ""), choice)
+            inside.setStretch(0, 1)
+            inside.setContentsMargins(0, 0, 0, 0)
+            line.setLayout(inside)
+            lines.addWidget(line)
+            self.home[item["id"]] = (fold(item["name"]), line, choice)
+        if not self.home:
+            self.home_search.hide()
+            lines.addWidget(label("Nenhum aparelho. Conecte a sua casa na página Casa, e as luzes, tomadas e a TV aparecem aqui."))
+        lines.addStretch(1)
+        column.addWidget(area, 1)
+        return part
+
+    def _filter_home(self, text: str) -> None:
+        for name, line, _choice in self.home.values():
+            line.setVisible(fold(text.strip()) in name)
 
     def _pick_icon(self, key: str) -> None:
         for name, choice in self.icons.items():
@@ -151,4 +244,12 @@ class RoutineDialog(QWidget):
             "programs": self._chosen(),
             "volume": self.volume.value() if self.change_volume.isChecked() else None,
             "wallpaper": self.wallpaper.itemData(index) if index >= 0 else None,
+            "scene": self.scene.currentData(),
+            "record": self.record.currentData(),
+            "mic": self.mic.currentData(),
+            "home": [
+                {"id": key, "on": choice.currentData()}
+                for key, (_name, _line, choice) in self.home.items()
+                if choice.currentData() != ""
+            ],
         }

@@ -16,6 +16,9 @@ HIDDEN = "briefing.hidden"  # The day in which it was put away.
 # Name, icon and page of each line.
 PLACES = {
     "tasks": ("Tarefas", "tasks", "tasks"),
+    "agenda": ("Agenda", "calendar", "google"),
+    "mail": ("E-mails", "gmail", "google"),
+    "bills": ("Contas", "wallet", "money"),
     "gym": ("Treino", "dumbbell", "gym"),
     "weather": ("Tempo", "globe", "world"),
     "study": ("Estudo", "cards", "study"),

@@ -33,7 +33,7 @@ class RoutinesPage(QWidget):
         super().__init__(parent)
         self.service, self.runner = services.routine_service, runner
         root = page_layout(self, "Rotinas", button("Nova rotina", self.create, "plus", primary=True))
-        root.addWidget(label("Um toque prepara o computador. No celular, elas ficam em Mais, Rotinas."))
+        root.addWidget(label("Um toque prepara o computador e a casa. No celular, elas ficam em Mais, Rotinas."))
         self.empty = QWidget()
         column = QVBoxLayout(self.empty)
         column.setContentsMargins(0, 0, 0, 0)
@@ -94,24 +94,24 @@ class RoutinesPage(QWidget):
 
     def _open(self, title: str, item: Routine, model: dict | None = None) -> None:
         def ready(found: object) -> None:
-            programs, wallpapers = found
+            programs, wallpapers, extras = found
             start = item
             if model:
                 names = {fold(name) for name in model["programs"]}
                 known = tuple(program for program in programs if fold(program["name"]) in names)
                 start = Routine("", model["name"], model["icon"], known, model["volume"], None)
-            self._show_form(title, start, programs, wallpapers)
+            self._show_form(title, start, programs, wallpapers, extras)
 
         run_busy(
             self,
-            "Vendo os programas deste computador...",
-            lambda: (self.service.programs(), self.service.wallpapers()),
+            "Vendo o que este computador tem...",
+            lambda: (self.service.programs(), self.service.wallpapers(), self.service.extras()),
             ready,
             "Não foi possível ver os programas.",
         )
 
-    def _show_form(self, title: str, item: Routine, programs: list[dict], wallpapers: list[dict]) -> None:
-        dialog = RoutineDialog(title, item, programs, wallpapers)
+    def _show_form(self, title: str, item: Routine, programs: list[dict], wallpapers: list[dict], extras: dict) -> None:
+        dialog = RoutineDialog(title, item, programs, wallpapers, extras)
         overlay = open_modal(self, dialog)
         dialog.cancelled.connect(overlay.close)
 
@@ -136,4 +136,4 @@ class RoutinesPage(QWidget):
             self.service.remove(item.id)
             self.refresh()
 
-        confirm(self, f"Apagar {item.name}?", "Os programas e o papel de parede continuam no computador.", "Apagar", run)
+        confirm(self, f"Apagar {item.name}?", "Só a rotina some. Os programas e os aparelhos continuam como estão.", "Apagar", run)

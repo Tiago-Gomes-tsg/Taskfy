@@ -27,10 +27,21 @@ Aplicativo de computador para organizar tarefas, foco e estudos. Funciona offlin
 - Evolução por exercício: maior carga, volume, estimativa da carga máxima e últimos treinos.
 - No celular, a mesma academia com botões grandes e contagem de descanso. Funciona sem internet e sincroniza com o computador depois.
 
+**Finanças**
+- Gastos e entradas do mês por categoria, contas a vencer (com repetição e parcelas) e metas: juntar um valor ou gastar no máximo tanto por mês.
+- Lance à mão ou importe o extrato que você baixou do banco, em OFX ou CSV. Importar o mesmo período outra vez não repete nada.
+- Nada é ligado ao banco e nenhuma senha é pedida. Os dados ficam nos seus aparelhos. Eles só saem se você perguntar das finanças à Irmã Olho, porque a IA escolhida recebe o que foi consultado, ou se fizer o backup no Google Drive.
+
+**GitHub**
+- Seus projetos, as issues e pull requests em aberto e os avisos não lidos em uma tela, no computador e no celular. O Taskfy só lê: nada é criado ou mudado lá.
+- Cada aparelho usa um [token só de leitura](docs/github.md) que você cria no site do GitHub.
+
 **Acompanhamento**
 - Página Hoje com atrasadas, em andamento e próximos dias.
-- Resumo do dia, escrito e em voz alta: tarefas, treino, tempo na sua cidade e o que estudar. É feito sem IA e, no celular, funciona com o computador desligado. A previsão vem da [Open-Meteo](https://open-meteo.com) (CC BY 4.0).
-- Rotinas: um toque, no computador ou no celular, abre os programas e acerta o volume e o papel de parede. Você cria as suas, como modo jogo e modo estudo.
+- Resumo do dia, escrito e em voz alta: tarefas, contas a vencer, treino, tempo na sua cidade e o que estudar. É feito sem IA e, no celular, funciona com o computador desligado. A previsão vem da [Open-Meteo](https://open-meteo.com) (CC BY 4.0).
+- Rotinas: um toque, no computador ou no celular, abre os programas, acerta o volume e o papel de parede, fala com o Discord e o OBS e liga ou desliga aparelhos da casa. Você cria as suas, como modo jogo e modo estudo.
+- Discord e OBS: desligue o microfone, troque de cena e grave, no computador ou no celular. Enquanto o OBS grava, um aviso vermelho fica na tela. [Como conectar](docs/discord-obs-e-casa.md).
+- Casa: luzes, tomadas, TV, ventiladores e cenas do seu Home Assistant. Fechaduras, alarmes, portões e aquecedores ficam de fora.
 - Relatórios de tarefas e foco, nível, sequência e conquistas.
 
 **Lazer**
@@ -62,7 +73,8 @@ Fora do próprio PC, toda varredura pede que você confirme que pode testar o al
 **Aparelhos**
 - Conecte seus computadores e o celular com um código. Tarefas, estudos, leitura e anime continuam de onde você parou em qualquer um.
 - Controle um computador pelo celular ou por outro computador: música, volume, abrir programas, bloquear, suspender, reiniciar e desligar. Vem desligado e é liberado em cada computador.
-- O celular funciona sozinho: agente, globo, Spotify, estudos, treinos e arquivos não precisam do computador ligado. O que mudar é igualado quando os dois se encontram.
+- Veja no computador os avisos do celular, dos aplicativos que você escolher, e responda por ali quando o aplicativo deixar. Copie em um e cole no outro, com links e fotos, e faça o celular tocar alto para achar ele. Vai direto entre os aparelhos e vem desligado. Do celular para o computador, o Android exige um toque para copiar.
+- O celular funciona sozinho: agente, globo, Spotify, estudos, treinos, finanças, GitHub e arquivos não precisam do computador ligado. O que mudar é igualado quando os dois se encontram.
 - Escolha no celular o que copiar do computador, como livros e músicas, para abrir com ele desligado.
 - Fora de casa, funciona com o Tailscale. Veja o [passo a passo](docs/usar-fora-de-casa.md).
 
@@ -88,11 +100,11 @@ Em Agente, Conexões, clique em **Entrar** no Claude Code e termine a entrada na
 - **Obsidian**: escolha a pasta das notas. Substituir uma nota guarda a versão antiga em `.trash`.
 - **Plugins e skills**: a aba Plugins busca, instala, desliga e remove os do Claude Code. Dá para instalar todos os da lista ou só os selecionados, com uma confirmação só, e ver o andamento de cada um. Os da sua conta Claude aparecem à parte. Uma skill removida vai para uma pasta guardada, não é apagada.
 - **Outros aparelhos**: ligue em Conexões para usar o agente deste computador pelo celular ou por outro computador do seu grupo. O Taskfy precisa estar aberto nele.
-- **O que ele faz no Taskfy**: usa quase tudo o que você usa: tarefas, foco, academia, globo, Estante, Cadernos, cartões, anime, música, jogos, janelas, programas, arquivos dos aparelhos, Oficina, segurança, backup e aparência. Ver, tocar, abrir telas e programas e mudar a aparência acontece na hora. Criar, mudar, apagar, abrir sites e arquivos, fechar janelas e desligar o computador sempre esperam a sua confirmação, com qualquer IA. O que mexe na janela precisa do Taskfy aberto. Senhas, contas, privacidade, permissões, restaurar backup e testes de invasão continuam só com você. O Spotify fica de fora, porque as regras dele não permitem controle por IA.
-- **Voz**: clique em Falar (ou Ctrl+Espaço), diga o que quer e clique de novo para enviar. A resposta é lida em voz alta. No computador, o [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (licença MIT) entende português sem internet, depois de baixar 199 MB uma vez, com a sua permissão. No celular, funciona o reconhecimento do próprio Android, que pode usar a internet se o português não estiver baixado nele. O microfone só liga quando você aperta, e as confirmações continuam na tela.
+- **O que ele faz no Taskfy**: usa quase tudo o que você usa: tarefas, foco, academia, finanças, GitHub (só leitura), globo, Estante, Cadernos, cartões, anime, música, jogos, janelas, programas, arquivos dos aparelhos, Oficina, segurança, backup e aparência. Ver, tocar, abrir telas e programas e mudar a aparência acontece na hora. Criar, mudar, apagar, abrir sites e arquivos, fechar janelas e desligar o computador sempre esperam a sua confirmação, com qualquer IA. O que mexe na janela precisa do Taskfy aberto. Senhas, contas, privacidade, permissões, restaurar backup e testes de invasão continuam só com você. O Spotify fica de fora, porque as regras dele não permitem controle por IA.
+- **Voz**: clique em Falar (ou Ctrl+Espaço), diga o que quer e clique de novo para enviar. A resposta é lida em voz alta, com uma voz robótica feita dentro do próprio Taskfy, sem internet e sem a voz do sistema. No computador, o [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (licença MIT) entende português sem internet, depois de baixar 199 MB uma vez, com a sua permissão. No celular, funciona o reconhecimento do próprio Android, que pode usar a internet se o português não estiver baixado nele. O microfone só liga quando você aperta, e as confirmações continuam na tela.
 - **Permissões**: "Perguntar antes de agir" é o padrão. "Aceitar edições de arquivos" dispensa a pergunta só para editar. Apagar e enviar para o GitHub sempre perguntam.
 
-A IA do Taskfy se chama Irmã Olho. O nome muda em Configurações, Sua IA, e no celular em Mais, Sua IA, onde também se escolhe a voz.
+A IA do Taskfy se chama Irmã Olho. O nome muda em Configurações, Sua IA, e no celular em Mais, Sua IA, onde também se controlam a velocidade, o tom e o nível de robô da voz, iguais nos dois aparelhos. No modo ameaça, ela fica mais grave e assustadora.
 
 O rosto dela é um olho feito de caracteres, que mostra o que ela está fazendo: em repouso, ouvindo, pensando, falando, esperando a sua confirmação ou com erro. Cada IA tem uma variação. Ele acompanha você por todas as páginas do PC e do celular, em qualquer tema, desviando de botões e textos. Arraste para onde preferir, clique para conversar ou esconda na mesma configuração. No código, quem sabe o estado avisa por `window.agent_state.show(...)` (veja `taskfy/ui/agent_state.py`). Os dois programas repetem o desenho, e um teste compara. Sem animações, ele fica parado.
 
@@ -170,7 +182,9 @@ Senhas, chaves, tokens e logs não entram no backup.
 
 ## Google (opcional)
 
-**Google Calendar, Drive e Gmail.** Na página Conta, importe um OAuth Client JSON do tipo aplicativo para computador e conecte pelo navegador. O passo a passo está na própria página.
+**Google Agenda e Gmail.** Os compromissos e os e-mails importantes entram no resumo do dia, no computador e no celular, e a assistente cria e muda eventos com a sua confirmação. Ela não envia nem apaga e-mail. O cadastro é seu e é feito uma vez: veja o [passo a passo](docs/google-agenda-e-gmail.md).
+
+**Google Drive.** Marque Cópias no Google Drive na mesma página para enviar os backups.
 
 O token é salvo criptografado no computador. O `keyring` do sistema só é usado com `TASKFY_USE_KEYRING=true`. O modo offline, em Configurações, bloqueia essas conexões, os repositórios de leitura e a instalação de programas da Oficina.
 
@@ -198,7 +212,7 @@ pytest
 | Pasta | Conteúdo |
 | --- | --- |
 | `taskfy/core` | Regras, banco de dados e serviços, sem interface |
-| `taskfy/integrations` | Google e catálogos de leitura |
+| `taskfy/integrations` | Google, agentes e catálogos de leitura |
 | `taskfy/ui` | Janela, páginas, componentes e temas |
 | `tests` | Testes de regras e de interface |
 

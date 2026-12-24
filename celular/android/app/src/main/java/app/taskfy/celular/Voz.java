@@ -4,24 +4,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
-import android.speech.tts.TextToSpeech;
-import android.speech.tts.UtteranceProgressListener;
-import android.speech.tts.Voice;
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
-import java.util.Locale;
-import java.util.Set;
-import java.util.function.Consumer;
 
 /**
- * Ouve e fala com o que já vem no Android. O microfone só liga quando a pessoa aperta para falar. Prefere o
- * reconhecimento que funciona dentro do aparelho, e só usa o serviço de voz do sistema quando falta o português nele.
+ * Ouve com o que já vem no Android. Quem fala é a voz de src/voz. O microfone só liga quando a pessoa aperta para
+ * falar. Prefere o reconhecimento que funciona dentro do aparelho, e só usa o serviço de voz do sistema quando falta o português nele.
  */
 final class Voz {
 
@@ -34,17 +24,10 @@ final class Voz {
     }
 
     private static final String IDIOMA = "pt-BR";
-    private static final Locale BRASIL = Locale.forLanguageTag(IDIOMA);
 
     private final Context context;
-    private final Handler tela = new Handler(Looper.getMainLooper());
     private SpeechRecognizer escuta;
     private Ouvinte ouvinte;
-    private TextToSpeech fala;
-    private boolean pronta;
-    private final List<Runnable> esperando = new ArrayList<>();
-    private int pedido;
-    private Consumer<Boolean> aoCalar;
 
     Voz(Context context) {
         this.context = context;
@@ -168,115 +151,7 @@ final class Voz {
         ouvinte = null;
     }
 
-    /** `name` é a voz escolhida, ou vazio para a melhor. `done` recebe se falou até o fim. */
-    void falar(String text, String name, float tom, float ritmo, float volume, Consumer<Boolean> done) {
-        calar();
-        aoCalar = done;
-        int meu = ++pedido;
-        abrir(() -> {
-            if (meu != pedido) return;
-            if (!pronta) {
-                calou(meu, false);
-                return;
-            }
-            usar(name);
-            fala.setPitch(tom);
-            fala.setSpeechRate(ritmo);
-            dizer(text, volume, meu);
-        });
-    }
-
-    /** As vozes do Brasil que funcionam sem internet, para a resposta não sair do celular. */
-    void vozes(Consumer<List<Voice>> done) {
-        abrir(() -> done.accept(pronta ? doBrasil() : List.of()));
-    }
-
-    /** Liga o leitor do Android, se ainda não estiver ligado. Quem pede enquanto ele liga espera junto. */
-    private void abrir(Runnable then) {
-        if (fala != null && pronta) {
-            then.run();
-            return;
-        }
-        esperando.add(then);
-        if (esperando.size() > 1) return;
-        if (fala != null) fala.shutdown();
-        fala = new TextToSpeech(context, status -> tela.post(() -> {
-            pronta = status == TextToSpeech.SUCCESS && fala != null && preparar();
-            List<Runnable> all = new ArrayList<>(esperando);
-            esperando.clear();
-            for (Runnable one : all) one.run();
-        }));
-    }
-
-    private List<Voice> doBrasil() {
-        List<Voice> found = new ArrayList<>();
-        Set<Voice> voices = fala.getVoices();
-        for (Voice voice : voices == null ? Set.<Voice>of() : voices) {
-            if (voice.getLocale().equals(BRASIL) && !voice.isNetworkConnectionRequired()) found.add(voice);
-        }
-        // As femininas primeiro, quando a voz conta isso, e depois as melhores.
-        found.sort(Comparator.comparing((Voice voice) -> !feminina(voice))
-            .thenComparing(voice -> -voice.getQuality()).thenComparing(Voice::getName));
-        return found;
-    }
-
-    /** O Android não tem este dado. Alguns fabricantes escrevem no nome ou nas características. */
-    static boolean feminina(Voice voice) {
-        return (voice.getName() + voice.getFeatures()).toLowerCase(Locale.ROOT).contains("female");
-    }
-
-    private void usar(String name) {
-        List<Voice> found = doBrasil();
-        if (found.isEmpty()) return;
-        Voice chosen = found.get(0);
-        for (Voice voice : found) if (voice.getName().equals(name)) chosen = voice;
-        fala.setVoice(chosen);
-    }
-
-    private boolean preparar() {
-        if (fala.setLanguage(BRASIL) < TextToSpeech.LANG_AVAILABLE) return false;
-        fala.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-            @Override
-            public void onStart(String id) {}
-
-            @Override
-            public void onDone(String id) {
-                tela.post(() -> calou(Integer.parseInt(id), true));
-            }
-
-            @Override
-            public void onError(String id) {
-                tela.post(() -> calou(Integer.parseInt(id), false));
-            }
-        });
-        return true;
-    }
-
-    private void dizer(String text, float volume, int id) {
-        Bundle how = new Bundle();
-        how.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume);
-        String some = text.substring(0, Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength() - 1));
-        if (fala.speak(some, TextToSpeech.QUEUE_FLUSH, how, String.valueOf(id)) != TextToSpeech.SUCCESS) calou(id, false);
-    }
-
-    private void calou(int id, boolean spoke) {
-        if (id != pedido || aoCalar == null) return;
-        Consumer<Boolean> done = aoCalar;
-        aoCalar = null;
-        done.accept(spoke);
-    }
-
-    void calar() {
-        if (fala != null && pronta) fala.stop();
-        calou(pedido, false);
-    }
-
     void fechar() {
         cancelar();
-        calar();
-        pedido++;
-        esperando.clear();
-        if (fala != null) fala.shutdown();
-        fala = null;
     }
 }

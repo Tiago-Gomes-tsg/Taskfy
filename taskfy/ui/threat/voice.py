@@ -25,8 +25,9 @@ def volume_of(settings) -> int:
 class Noise(QObject):
     """Silent when there is no sound output, when the volume is zero or before the sounds are ready."""
 
-    def __init__(self, parent=None):
+    def __init__(self, voice, parent=None):
         super().__init__(parent)
+        self._voice = voice
         # Only now: the settings page also uses this file, and numpy is slow to load.
         from taskfy.ui.threat import sounds
 
@@ -69,8 +70,7 @@ class Noise(QObject):
             if self._sounds.RECIPES[name].get("loop"):
                 effect.setLoopCount(-2)  # QSoundEffect.Infinite
             self._effects[name] = effect
-        self._speaker = Speaker(self)
-        self._speaker.wake()  # Half a second the first time, before anything moves.
+        self._speaker = Speaker(self._voice, self)
         self._set_volumes()
 
     def _set_volumes(self) -> None:

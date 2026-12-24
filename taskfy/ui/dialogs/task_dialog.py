@@ -165,14 +165,14 @@ class TaskDialog(QWidget):
             self.book_combo.addItem(f"{book.title} ({book.kind.upper()})", book.id)
         book_row = row(self.book_combo, button("Importar", self.import_book, "book"))
         book_row.setStretch(0, 1)
-        self.sync_google = QCheckBox("Sincronizar com o Google Calendar")
+        self.sync_google = QCheckBox("Pôr também na Google Agenda")
 
         form = self._section(content, "Mais detalhes")
         form.addRow("Notas", self.notes_input)
         form.addRow("Imagem", image_row)
         form.addRow("Documento", book_row)
         form.addRow("", self.sync_google)
-        form.setRowVisible(self.sync_google, self.services.google_auth.is_connected())
+        form.setRowVisible(self.sync_google, self.services.google_auth.can("calendar"))
 
     def _section(self, content: QVBoxLayout, title: str) -> QFormLayout:
         section = QFrame()
@@ -287,7 +287,7 @@ class TaskDialog(QWidget):
         rule = self.recurrence_combo.currentData()
         if rule and not due:
             due = end_of_day(local_now().date()).isoformat(timespec="seconds")
-        sync = self.sync_google.isChecked() and self.services.google_auth.is_connected()
+        sync = self.sync_google.isChecked() and self.services.google_auth.can("calendar")
         return {
             "title": self.title_input.text(),
             "description": self.description_input.toPlainText(),

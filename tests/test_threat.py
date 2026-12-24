@@ -302,7 +302,7 @@ def test_nobody_there_nothing_happens(window, monkeypatch):
 def test_silence_does_not_open_the_sound(window):
     from taskfy.ui.threat.voice import Noise
 
-    noise = Noise(QObject(window))
+    noise = Noise(window.services.voice_service, QObject(window))
     called = []
     noise.prepare(0, lambda: called.append(True))
     noise.play("scream")
@@ -325,3 +325,19 @@ def test_it_never_starts_while_she_tells_the_day(window, monkeypatch):
     assert hushed and not teller.speaking
     window.services.settings_service.set("briefing.told", "")
     assert teller._quiet()  # And the summary does not talk over the game.
+
+
+def test_the_page_below_never_mixes_with_the_name_of_the_game(window):
+    show = start(window)
+    show._timer.stop()
+    show.mute.hide()
+    show._clock = 0.3  # The page is still almost whole.
+    show.pause("Pausado")
+    seen = []
+    for color in (Qt.GlobalColor.white, Qt.GlobalColor.black):
+        show._below.fill(color)
+        picture = show.grab().toImage()
+        plate = show._plate("MODO AMEAÇA · é só um jogo").toAlignedRect().adjusted(2, 2, -2, -2)
+        seen.append(picture.copy(plate))
+        assert plate.width() > 150
+    assert seen[0] == seen[1]

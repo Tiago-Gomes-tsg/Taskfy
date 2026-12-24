@@ -4,12 +4,13 @@ Recebe um comando JSON por linha e responde com uma linha JSON.
 """
 
 import json
+import os
 import sys
 import tempfile
 import time
 import wave
 import zipfile
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -22,10 +23,16 @@ from taskfy.app.config import AppConfig  # noqa: E402
 from taskfy.core.errors import NotFoundError, TaskfyError  # noqa: E402
 from taskfy.core.notebook_text import split  # noqa: E402
 from taskfy.core.quick_add import parse_quick_task  # noqa: E402
-from taskfy.core.services.briefing_service import weather_text  # noqa: E402
+from taskfy.core.services.briefing_service import agenda_text, mail_text, weather_text  # noqa: E402
+from taskfy.core.services.github_service import read_alerts, read_projects, read_tasks  # noqa: E402
+from taskfy.core.services.money_service import next_due  # noqa: E402
+from taskfy.core.statement import parse_cents, read_statement  # noqa: E402
 from taskfy.core.time_utils import local_now  # noqa: E402
 from taskfy.integrations.agents import events  # noqa: E402
 from taskfy.integrations.forecast import read  # noqa: E402
+from taskfy.integrations.google.calendar_service import period, read_event  # noqa: E402
+from taskfy.integrations.google.gmail_service import Mail  # noqa: E402
+from taskfy.integrations.google.text import plain  # noqa: E402
 from taskfy.link import discovery  # noqa: E402
 
 CELL = """A célula é a menor unidade da vida. As mitocôndrias produzem a energia que ela usa.
@@ -33,6 +40,13 @@ CELL = """A célula é a menor unidade da vida. As mitocôndrias produzem a ener
 O núcleo guarda o material genético. A membrana escolhe o que entra e o que sai."""
 CHAPTER = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{0}</title></head>
 <body><h1>{0}</h1>{1}<script>document.title='x'</script></body></html>"""
+
+
+def _try(action, value):
+    try:
+        return action(value)
+    except TaskfyError as error:
+        return str(error)
 
 
 def make_epub(path: Path) -> None:
@@ -218,6 +232,18 @@ def start_control(services, app, root: Path) -> None:
     start_leisure(services, app, root)
 
 
+def start_live(services) -> None:
+    """Discord, OBS e uma casa de mentira, já conectados."""
+    from taskfy.integrations import discord
+    from tests import fake_programs as fake
+
+    fake.FakeDiscord(discord.PIPE)
+    discord._ask_token = lambda _fields: {"access": "acesso-1", "refresh": "", "expires": time.time() + 9999}
+    services.discord_service.connect(fake.CLIENT_ID)
+    services.obs_service.connect(fake.FakeObs().port, fake.PASSWORD)
+    services.home_service.connect(fake.FakeHome().address, fake.TOKEN)
+
+
 def start_leisure(services, app, root: Path) -> None:
     """Steam, Wallpaper Engine e Spotify de mentira."""
     from PySide6.QtGui import QColor, QGuiApplication, QImage
@@ -287,6 +313,11 @@ def start_leisure(services, app, root: Path) -> None:
     spotify.recent = lambda: songs[:20]
     spotify.top = lambda _kind, _period: songs[20:40]
     app.leisure = leisure_remote.LeisureDoor(services)
+    from taskfy.integrations import discord
+    from taskfy.ui.live_remote import LiveDoor
+
+    discord.PIPE = r"\\.\pipe\taskfy-celular-{}"  # Nunca o Discord de verdade.
+    app.live = LiveDoor(services)
     routine_service.WALLPAPER_REST = 0
     app.routines = RoutineDoor(services)
     start_world(services)
@@ -321,15 +352,58 @@ def start_world(services) -> None:
     WorldAnswers(services)
 
 
-def start_agent(services):
-    """O agente vive na thread da interface, então o programa precisa de uma."""
-    from PySide6.QtCore import QCoreApplication
+def start_app():
+    """Uma interface sem janela. A área de transferência dela é só dela, nunca a deste computador."""
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtGui import QGuiApplication
 
+    return QGuiApplication([])
+
+
+def start_phone(services, app) -> None:
+    from taskfy.integrations.system import session
+    from taskfy.ui.phone_door import PhoneDoor
+
+    session.is_locked = lambda: False
+    app.phone, app.said = PhoneDoor(services), []
+    app.phone.said.connect(lambda text, address: app.said.append([text, address]))
+    app.phone.arrived.connect(lambda new: app.said.extend([f"{item.name}: {item.text}", ""] for item in new))
+
+
+def phone_command(app, value) -> object:
+    from PySide6.QtGui import QGuiApplication, QImage
+
+    door, (name, *values) = app.phone, value
+    phone = next((peer.device_id for peer in door.devices()), "")
+    if name == "turn":
+        return door.turn(*values)
+    if name == "see":
+        notices = [[item.key, item.name, item.title, item.text, item.can_reply, item.hidden] for item in door.phones.notices()]
+        said, app.said = app.said, []
+        return {"notices": notices, "said": said, "allows": [part for part in ("notices", "clip", "ring") if door.phones.allows(phone, part)]}
+    if name in ("copy", "paint"):
+
+        def copy(_request) -> dict:
+            if name == "copy":
+                QGuiApplication.clipboard().setText(values[0])
+            else:
+                image = QImage(8, 8, QImage.Format.Format_RGB32)
+                image.fill(0x336699)
+                QGuiApplication.clipboard().setImage(image)
+            return {}
+
+        return door._here(copy)(None)
+    if name == "copied":
+        return door._here(lambda _request: {"text": QGuiApplication.clipboard().text(), "width": QGuiApplication.clipboard().image().width()})(None)
+    return getattr(door.phones, name)(phone, *values)
+
+
+def start_agent(services, app):
+    """O agente vive na thread da interface, então o programa precisa de uma."""
     from taskfy.integrations.agents.plugins import Plugin
     from taskfy.ui.agent_remote import ALLOWED, AgentDoor
     from taskfy.ui.agent_runner import AgentRunner
 
-    app = QCoreApplication([])
     service = services.agent_service
     service.open_agent = lambda _thread, emit: FakeAgent(emit)
     service._program = lambda key: "x" if key == "claude" else ""
@@ -361,7 +435,6 @@ def start_agent(services):
     service.plugins.change = change
     app.runner = AgentRunner(service)
     app.door = AgentDoor(services, app.runner)
-    return app
 
 
 def main() -> None:
@@ -414,12 +487,16 @@ def main() -> None:
                 return [c.text for c in book.ask(notebook.id, value[1], Event()).citations]
             if command == "split":
                 return [[item.text, item.place] for item in split(value, "p. 1")]
+            if command == "phone":
+                return phone_command(app, value)
             if command == "controlled":
                 return app.done
             if command == "control":
                 return services.settings_service.set_bool("control.remote", value)
             if command == "spotify":
                 return services.settings_service.set_bool("teste.spotify", value)
+            if command == "live":
+                return start_live(services)
             if command == "screen":
                 return services.settings_service.set_bool("control.screen", value)
             if command == "addresses":
@@ -448,6 +525,14 @@ def main() -> None:
                 return [[line.key, line.text] for line in services.briefing_service.lines(now=now)]
             if command == "weather_text":
                 return [weather_text("Recife, Pernambuco", read(json.dumps(item).encode())) for item in value]
+            if command == "google_text":
+                now = datetime.fromisoformat(value["now"]).astimezone()
+                found = [[event for item in day if (event := read_event(item))] for day in value["days"]]
+                mails = [[Mail("", sender, subject, now, "") for sender, subject in some] for some in value["mails"]]
+                return [[agenda_text(day, now) for day in found], [mail_text(some) for some in mails], [plain(text, 20) for text in value["plain"]]]
+            if command == "google_period":
+                begins, ends, whole = period(*value)
+                return [begins.isoformat(timespec="seconds"), ends.isoformat(timespec="seconds"), whole]
             if command == "health":
                 return list(services.tools_service.device_facts(link.devices()[0]))
             if command == "quick":
@@ -455,7 +540,39 @@ def main() -> None:
                 found = parse_quick_task(value["text"], now=now)
                 due = found.due.isoformat() if found.due else None
                 return [found.title, due, found.recurrence_rule, found.estimated_minutes]
+            if command == "github":
+                found = [read_projects(value["projects"]), read_tasks(*value["tasks"]), read_alerts(value["alerts"])]
+                return [[asdict(item) for item in part] for part in found]
+            money = services.money_service
+            if command == "statement":
+                found = read_statement(value.encode("cp1252"))
+                return [[[i.mark, i.day, i.title, i.cents, money.guess(i.title)] for i in found.lines], found.card, found.inverted]
+            if command == "cents":
+                return [_try(parse_cents, item) for item in value]
+            if command == "next_due":
+                return [next_due(*item) for item in value]
+            if command == "money_import":
+                money.import_lines(read_statement(value.encode()).lines)
+                return None
+            if command == "money_bill":
+                return money.save_bill(*value)
+            if command == "money_pay":
+                [bill] = money.bills()
+                return money.pay_bill(bill.id, 0, value)
+            if command == "money":
+                return [
+                    sorted([item.title, item.cents, item.day, item.category] for item in money.entries()),
+                    [[bill.title, bill.due, bill.times] for bill in money.bills()],
+                    [[item.goal.name, item.cents] for item in money.goals()],
+                ]
             gym = services.gym_service
+            if command == "voice":
+                from taskfy.integrations.speech.tone import Tone
+
+                if value:
+                    services.voice_service.set_tone(Tone(*value))
+                tone = services.voice_service.tone()
+                return [tone.speed, tone.pitch, tone.robot]
             if command == "gym_fill":
                 bench = gym.save_exercise("Supino reto", "Peito")
                 workout = gym.save_workout("Treino A", [0, 3])
@@ -479,9 +596,12 @@ def main() -> None:
                     answer = {"error": repr(error)}
                 print(json.dumps(answer), flush=True)
 
-        if "--com-agente" in sys.argv:
-            app = start_agent(services)
-            start_control(services, app, root)
+        if "--com-agente" in sys.argv or "--com-celular" in sys.argv:
+            app = start_app()
+            start_phone(services, app)
+            if "--com-agente" in sys.argv:
+                start_agent(services, app)
+                start_control(services, app, root)
 
             def listen_and_quit() -> None:
                 listen()

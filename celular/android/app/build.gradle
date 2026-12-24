@@ -11,8 +11,8 @@ android {
         applicationId "app.taskfy.celular"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 11
-        versionName "0.11.0"
+        versionCode 12
+        versionName "0.12.0"
         resourceConfigurations += ['pt', 'pt-rBR']
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -34,6 +34,13 @@ android {
             }
         }
     }
+    // As duas têm os mesmos dados e a mesma assinatura, e uma instala por cima da outra. A versão `avisos` pede para
+    // ler os avisos do celular, e por isso o Play Protect pode recusar a instalação dela fora da loja.
+    flavorDimensions = ["acesso"]
+    productFlavors {
+        simples { dimension "acesso" }
+        avisos { dimension "acesso" }
+    }
     buildTypes {
         release {
             if (chave) signingConfig signingConfigs.release
@@ -49,6 +56,8 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    // Só para pedir o acesso à Google Agenda e ao Gmail, na tela do próprio Google.
+    implementation "com.google.android.gms:play-services-auth:$playServicesAuthVersion"
 }
 
 apply from: 'capacitor.build.gradle'

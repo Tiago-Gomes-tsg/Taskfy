@@ -281,7 +281,8 @@ def test_only_what_loses_nothing_is_free():
         "energia", "fechar_janela", "editar_tarefa", "marcar_etapa", "restaurar_tarefa", "criar_categoria", "editar_cartao",
         "progresso_do_livro", "marcar_episodio", "registrar_serie", "montar_treino", "definir_meu_lugar", "testar_computador",
         "fazer_backup", "exportar_tarefas", "usar_oficina", "apagar", "baixar_arquivo", "abrir_arquivo", "abrir_site",
-        "mudar_ajuste",
+        "mudar_ajuste", "criar_evento", "mudar_evento", "copiar_para_o_celular",
+        "lancar_dinheiro", "criar_conta_a_pagar", "marcar_conta_paga", "criar_meta", "guardar_na_meta",
     }  # fmt: skip
     assert set(AgentHands.ACTIONS) == IN_WINDOW
 
