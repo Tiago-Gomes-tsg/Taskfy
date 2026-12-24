@@ -5,9 +5,9 @@ from __future__ import annotations
 import random
 import time
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QFont, QImage, QPainter
-from PySide6.QtWidgets import QFrame, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from taskfy.ui import motion
 from taskfy.ui.agent_state import (
@@ -40,6 +40,8 @@ class AgentEye(QWidget):
         self.caption = CAPTION if caption else 0
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumSize(96, 60)
+        self.slowest = 0  # Milliseconds between two pictures while nothing happens, when more than usual.
+        self.faint = False  # It has something below that must be seen.
         self.spent_ms = 0.0
         self._picture: QImage | None = None
         self._glow: QImage | None = None
@@ -64,11 +66,17 @@ class AgentEye(QWidget):
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(230, 134 + self.caption)
 
+    def wear(self, line: int, caption: bool) -> None:
+        """Another size of character, for another size of eye."""
+        self.line, self.caption = line, CAPTION if caption else 0
+        self._picture = None
+        self.update()
+
     def text(self) -> str:
         return TEXTS[self.state.state]
 
     def _describe(self) -> None:
-        self.setAccessibleName(f"Agente: {self.text()}")
+        self.setAccessibleName(f"{self.state.name}: {self.text()}")
 
     def _state_changed(self) -> None:
         self._describe()
@@ -124,7 +132,9 @@ class AgentEye(QWidget):
         self._render()
         pace = QUICK_MS if quick else FRAME_MS[self.state.state]
         if not window.isActiveWindow():
-            pace = max(pace, AWAY_MS)
+            pace = max(pace, AWAY_MS, self.slowest * 2)
+        elif not quick and self.state.state == IDLE:
+            pace = max(pace, self.slowest)
         # The eye never takes more than a tenth of the time of the interface.
         self._timer.setInterval(int(max(pace, self.spent_ms * 10)))
 
@@ -209,7 +219,7 @@ class AgentEye(QWidget):
             warm = warm * (0.55 + 0.45 * (int(clock * 1.6) % 2))
         main, second = self._colors(variation)
         ink = main + (second - main) * warm[:, :, None]
-        self._picture = ascii.compose(light, ink, cell, signs, haze=0.05)
+        self._picture = ascii.compose(light, ink, cell, signs, haze=0.32 if self._drawing.plain else 0.05)
         self._picture.setDevicePixelRatio(ratio)
         self._glow = ascii.glow(light, ink)
         took = (time.perf_counter() - started) * 1000
@@ -236,65 +246,16 @@ class AgentEye(QWidget):
                 (self.width() - size.width()) / 2, (self.height() - self.caption - size.height()) / 2, size.width(), size.height()
             )
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.setOpacity(0.10 if theme.is_light() else 0.28)
+            strength = 0.4 if self.faint else 1.0
+            painter.setOpacity((0.10 if theme.is_light() else 0.28) * strength)
             painter.drawImage(place, self._glow)
-            painter.setOpacity(1)
+            painter.setOpacity(strength)
             painter.drawImage(place.topLeft().toPoint(), self._picture)
         if self.caption:
+            painter.setOpacity(1)
             font = QFont("Consolas")
             font.setPixelSize(12)
             painter.setFont(font)
             painter.setPen(QColor(theme.color("danger" if self.state.state == ERROR else "text")))
             area = QRectF(0, self.height() - self.caption, self.width(), self.caption)
             painter.drawText(area, Qt.AlignmentFlag.AlignCenter, f"[ {self.text()} ]")
-
-
-class EyeCorner(QFrame):
-    """The eye in the corner of the window, while the agent needs the user and its own page is not open."""
-
-    clicked = Signal()
-
-    def __init__(self, parent: QWidget, state: AgentState, elsewhere):
-        super().__init__(parent)
-        self.setObjectName("EyeCorner")
-        self.setFixedSize(244, 164)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Abrir o agente")
-        self.setAccessibleName("Abrir o agente")
-        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.state = state
-        self._elsewhere = elsewhere  # Tells whether the page of the agent is out of sight.
-        self.eye = AgentEye(state)
-        self.eye.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.addWidget(self.eye)
-        parent.installEventFilter(self)
-        state.changed.connect(self.review)
-        self.hide()
-
-    def review(self) -> None:
-        wanted = self.state.state == WAITING or (self.state.source == "voice" and self.state.state != IDLE)
-        self.setVisible(wanted and self._elsewhere())
-        if self.isVisible():
-            self._place()
-            self.raise_()
-
-    def _place(self) -> None:
-        area = self.parentWidget().rect()
-        self.move(area.width() - self.width() - 20, area.height() - self.height() - 20)
-
-    def eventFilter(self, _watched, event) -> bool:  # noqa: N802
-        if event.type() == QEvent.Type.Resize and self.isVisible():
-            self._place()
-        return False
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
-            self.clicked.emit()
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self.clicked.emit()
-        else:
-            super().keyPressEvent(event)

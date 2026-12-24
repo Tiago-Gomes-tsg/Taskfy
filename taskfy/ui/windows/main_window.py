@@ -18,8 +18,8 @@ from taskfy.ui import motion
 from taskfy.ui.agent_hands import AgentHands
 from taskfy.ui.agent_state import AgentState, follow
 from taskfy.ui.audio_controller import AudioController
-from taskfy.ui.components.agent_eye import EyeCorner
 from taskfy.ui.components.command_palette import CommandPalette
+from taskfy.ui.components.companion import Companion
 from taskfy.ui.components.empty_state import ICON
 from taskfy.ui.components.loading_overlay import LoadingOverlay
 from taskfy.ui.components.modal_overlay import ModalOverlay
@@ -27,12 +27,15 @@ from taskfy.ui.components.sidebar import NAVIGATION, Sidebar
 from taskfy.ui.components.toast import Toast
 from taskfy.ui.components.widgets import open_modal, run_busy
 from taskfy.ui.control_remote import WAIT_SECONDS, ControlDoor
+from taskfy.ui.day_teller import DayTeller
 from taskfy.ui.dialogs.confirm_dialog import ConfirmDialog
 from taskfy.ui.dialogs.knock_dialog import KnockDialog
 from taskfy.ui.evolution_watch import EvolutionWatch
 from taskfy.ui.holo.shell import Shell
 from taskfy.ui.icons.icon_loader import svg_path
 from taskfy.ui.leisure_remote import LeisureDoor
+from taskfy.ui.routine_remote import RoutineDoor
+from taskfy.ui.routine_runner import RoutineRunner
 from taskfy.ui.task_actions import TaskActions
 from taskfy.ui.themes import theme
 from taskfy.ui.tray.system_tray import SystemTray
@@ -77,6 +80,8 @@ class MainWindow(QMainWindow):
         self.control_door = ControlDoor(services, self.audio_controller, self)
         self.control_door.warned.connect(self.warn_power)
         self.leisure_door = LeisureDoor(services, self)
+        self.routine_door = RoutineDoor(services, self)
+        self.routine_door.changed.connect(self.routine_runner.changed)
         WorldAnswers(services)
         self.agent_hands = AgentHands(self)
         services.agent_service.window_env = self.agent_hands.env
@@ -115,13 +120,17 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(shell)
         self._toast = Toast(shell)
-        self.eye_corner = EyeCorner(shell, self.agent_state, self._agent_out_of_sight)
-        self.eye_corner.clicked.connect(lambda: self.show_page("agent"))
+        self.agent_state.rename(self.services.agent_service.name())
+        self.companion = Companion(shell, self.stack, self.agent_state, self.services.settings_service)
+        self.companion.clicked.connect(lambda: self.show_page("agent"))
 
+        self.day_teller = DayTeller(self)
+        self.routine_runner = RoutineRunner(self)
         self.pages = PageMap(
             self.services,
             {
-                "dashboard": (self.actions,),
+                "dashboard": (self.actions, self.day_teller),
+                "routines": (self.routine_runner,),
                 "tasks": (self.actions,),
                 "agent": (self.agent_state,),
                 "calendar": (self.actions,),
@@ -149,11 +158,8 @@ class MainWindow(QMainWindow):
             page.restore_requested.connect(self.restore_backup)
         elif key == "agent":
             follow(self.agent_state, page.local_runner)
-            page.local_runner.asked.connect(lambda thread: self._agent_news(thread, "O agente espera a sua resposta"))
+            page.local_runner.asked.connect(lambda thread: self._agent_news(thread, f"{self.agent_state.name} espera a sua resposta"))
             page.local_runner.finished.connect(self._agent_finished)
-
-    def _agent_out_of_sight(self) -> bool:
-        return self.stack.currentWidget() is not self.pages.open("agent")
 
     def prepare_agent(self) -> None:
         """Build the agent page, which also answers the other devices, before anyone opens it."""
@@ -214,9 +220,9 @@ class MainWindow(QMainWindow):
         changed = self.stack.currentWidget() is not page
         self.stack.setCurrentWidget(page)
         self.sidebar.set_active(key)
-        self.eye_corner.review()
         if changed:
             motion.enter_page(page)
+        self.companion.arrive()
 
     def refresh_all(self) -> None:
         """Redraw what is on screen. Hidden pages are refreshed when they are opened."""
@@ -270,6 +276,8 @@ class MainWindow(QMainWindow):
 
     def _page_changed(self) -> None:
         self.apply_theme()
+        self.agent_state.rename(self.services.agent_service.name())
+        self.companion.review()
         self._sync_runtime_preferences()
         self._sidebar_timer.start()
         self.services.link.refresh_soon()
@@ -300,7 +308,7 @@ class MainWindow(QMainWindow):
 
     def _agent_finished(self, thread_id: int, by_itself: bool) -> None:
         if by_itself:
-            self._agent_news(thread_id, "O agente terminou")
+            self._agent_news(thread_id, f"{self.agent_state.name} terminou")
 
     def _agent_news(self, thread_id: int, title: str) -> None:
         if not self.pages["agent"].on_screen(thread_id):
@@ -335,6 +343,8 @@ class MainWindow(QMainWindow):
             return
         commands = [("create_task", "Criar tarefa", "plus"), ("create_backup", "Criar backup", "backup")]
         commands.append(("review_cards", "Revisar cartões", "cards"))
+        for item in self.services.routine_service.routines():
+            commands.append((f"routine:{item.id}", f"Usar {item.name}", item.icon))
         for _title, entries in NAVIGATION:
             commands += [(f"page:{key}", text, icon_name) for key, text, icon_name in entries]
 
@@ -358,6 +368,8 @@ class MainWindow(QMainWindow):
             self.show_page(value)
         elif kind == "task":
             self.actions.open(int(value))
+        elif kind == "routine":
+            self.routine_runner.run(value)
         elif kind == "create_task":
             self.actions.create()
         elif kind == "review_cards":
@@ -399,7 +411,7 @@ class MainWindow(QMainWindow):
     def _build_system_tray(self) -> None:
         self.tray = SystemTray(
             self,
-            open_window=self.open_from_tray,
+            open_window=self.open_by_person,
             create_task=self.create_task_from_tray,
             toggle_focus=lambda: self.pages["focus"].toggle(),
             toggle_music=self.audio_controller.toggle_playback,
@@ -460,6 +472,11 @@ class MainWindow(QMainWindow):
         self.show()
         self.raise_()
         self.activateWindow()
+
+    def open_by_person(self) -> None:
+        """Not used when something else brings the window forward, such as a warning."""
+        self.open_from_tray()
+        self.day_teller.open_day()
 
     def create_task_from_tray(self) -> None:
         self.open_from_tray()

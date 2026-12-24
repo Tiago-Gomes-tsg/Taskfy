@@ -31,6 +31,7 @@ NAVIGATION = [
             ("calendar", "Calendário", "calendar"),
             ("focus", "Foco", "timer"),
             ("gym", "Academia", "dumbbell"),
+            ("routines", "Rotinas", "routine"),
             ("reports", "Relatórios", "reports"),
             ("world", "Mundo", "globe"),
         ],

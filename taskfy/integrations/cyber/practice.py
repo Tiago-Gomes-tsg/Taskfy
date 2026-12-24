@@ -60,6 +60,31 @@ def login(name: str, password: str, fixed: bool) -> tuple[str, str]:
         database.close()
 
 
+def query_problem(command: str) -> str:
+    """What is still wrong with a login command written by the person, or nothing when it is safe."""
+    def who(name: str, password: str) -> str:
+        filled = command.replace("{nome}", name).replace("{senha}", password)
+        database = _database()
+        try:
+            found = database.execute(filled, (name, password) if "?" in command else ()).fetchone()
+            return str(found[0]) if found else ""
+        finally:
+            database.close()
+
+    try:
+        if who("ana", "suco123") != "ana":
+            return "A Ana digitou a senha certa e não entrou. Confira a ordem: nome e depois senha."
+        if who("ana", "errada"):
+            return "A Ana entrou com a senha errada. O comando precisa conferir a senha."
+    except (sqlite3.Error, sqlite3.Warning, ValueError) as error:
+        return f"O banco não entendeu: {error}"
+    try:
+        tricked = who("dona' --", "x") or who("x", "' OR '1'='1")
+    except (sqlite3.Error, sqlite3.Warning, ValueError):
+        tricked = "erro"
+    return "Funciona para a Ana, mas uma aspa digitada ainda muda o comando." if tricked else ""
+
+
 class _Site(ThreadingHTTPServer):
     daemon_threads = True
     # On Windows, reusing the address would let another program share the port.

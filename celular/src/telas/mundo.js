@@ -300,7 +300,7 @@ export function render(place) {
 
   function showSources() {
     sheet('De onde vêm os dados',
-      h('p', {}, 'Tudo vem de fontes gratuitas, sem cadastro. Navios, tempo no mapa e aurora chegam pelo Taskfy do seu computador.'),
+      h('p', {}, 'Tudo vem de fontes gratuitas, sem cadastro. O celular busca sozinho, sem precisar do computador.'),
       h('p', {}, 'Para mostrar o tempo e os aviões de um lugar, o celular manda a posição aproximada desse lugar para a Open-Meteo e a adsb.fi. O Taskfy não usa o GPS.'),
       h('div', { class: 'lista' }, fontes.SOURCES.map(([name, source, url]) => row({ name: 'right', title: name, detail: source, onclick: () => { window.open(url, '_blank', 'noopener') } }))))
   }

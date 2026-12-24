@@ -21,7 +21,7 @@ RATE = 16_000  # Samples per second that the model takes, mono and 16 bits.
 PROGRAM, MODEL = "whisper-cli.exe", "modelo.bin"
 MAX_UNPACKED = 200 * 1024**2
 # Words it should expect. Plain letters, because the program reads its options in the old code page of Windows.
-HINT = "Conversa com o assistente do Taskfy: tarefas, foco, Cadernos, Estante, janelas, programas."
+HINT = "Conversa com a Irmã Olho, do Taskfy: tarefas, foco, Cadernos, Estante, janelas, programas."
 SECONDS = 120  # The longest wait for an answer.
 QUIET = 330  # Below this peak (about -40 dB) there was no voice, and the model makes up words.
 

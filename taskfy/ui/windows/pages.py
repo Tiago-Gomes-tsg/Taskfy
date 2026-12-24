@@ -17,6 +17,7 @@ PAGES = {
     "calendar": ("calendar_page", "CalendarPage"),
     "focus": ("focus_page", "FocusPage"),
     "gym": ("gym_page", "GymPage"),
+    "routines": ("routines_page", "RoutinesPage"),
     "reports": ("reports_page", "ReportsPage"),
     "bookshelf": ("bookshelf_page", "BookshelfPage"),
     "study": ("study_page", "StudyPage"),

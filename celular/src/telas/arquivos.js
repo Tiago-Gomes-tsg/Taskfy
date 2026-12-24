@@ -1,18 +1,43 @@
 import { fold } from '../adicionar.js'
 import * as conexao from '../conexao.js'
+import * as guardar from '../guardar.js'
 import { ponte } from '../ponte.js'
 import { store } from '../receber.js'
-import { button, chips, confirm, empty, formatSize, h, iconButton, input, longList, row, sheet, toast, warn } from '../tela.js'
+import { button, chips, confirm, empty, field, formatSize, h, iconButton, input, longList, row, select, sheet, toast, warn } from '../tela.js'
 import { play } from './musica.js'
 
 export const title = 'Arquivos'
 export const actions = () => [
   conexao.peers().length > 0 && iconButton('Atualizar', 'restore', () => conexao.sync()),
+  conexao.peers().length > 0 && iconButton('Guardar no celular', 'download', keep),
   iconButton('Adicionar arquivos deste celular', 'plus', add),
 ]
 const KINDS = { book: ['Livros', 'book'], music: ['Músicas', 'music'], video: ['Vídeos', 'play'], image: ['Imagens', 'image'], document: ['Documentos', 'copy'], other: ['Outros', 'folder'] }
 let kind = 'all'
 let search = ''
+
+/** Escolhe o que fica sempre copiado aqui, para abrir com os outros aparelhos desligados. */
+function keep() {
+  const now = guardar.settings()
+  const boxes = Object.entries(KINDS).map(([key, [name]]) => {
+    const box = h('input', { type: 'checkbox', role: 'switch', class: 'form-check-input', checked: now.kinds.includes(key), 'aria-label': name })
+    return [key, box, h('label', { class: 'linha' }, h('span', { class: 'linha-texto' }, name), h('span', { class: 'form-switch p-0' }, box))]
+  })
+  const limit = select(guardar.LIMITS.map((value) => [value, `${value} GB`]), now.limit)
+  const save = async () => {
+    const kinds = boxes.filter(([, box]) => box.checked).map(([key]) => key)
+    await guardar.configure({ kinds, limit: Number(limit.value) })
+    panel.close()
+    if (!kinds.length) return toast('Nada novo será copiado. O que já está aqui continua.')
+    toast('Copiando enquanto o Taskfy estiver aberto na mesma rede.')
+    guardar.run()
+  }
+  const panel = sheet('Guardar no celular',
+    h('p', {}, 'O Taskfy copia sozinho o que você marcar, e tudo abre mesmo com o computador desligado.'),
+    h('div', { class: 'lista' }, boxes.map(([, , label]) => label)),
+    field('Usar no máximo', limit, 'Conta tudo que o Taskfy já tem neste celular. Os arquivos menores vêm primeiro.'),
+    button('Salvar', save, { kind: 'primary', class: 'btn btn-primary w-100' }))
+}
 
 /** Copia para o Taskfy arquivos escolhidos na memória do celular. Os originais ficam onde estão. */
 function add() {
@@ -43,8 +68,8 @@ export async function render(place) {
   if (!items.length) {
     const linked = conexao.peers().length > 0
     return void place.append(empty('folder', 'Nenhum arquivo ainda',
-      linked ? 'No computador, abra Arquivos e escolha as pastas que quer ver aqui.' : 'Conecte este celular ao computador para ver os arquivos dele.',
-      !linked && button('Conectar', () => { location.hash = '#/aparelhos' }, { kind: 'primary', icon: 'devices' })))
+      linked ? 'No computador, abra Arquivos e escolha as pastas que quer ver aqui.' : 'Adicione arquivos deste celular, ou conecte o computador para ver os dele também.',
+      h('div', { class: 'acoes' }, !linked && button('Conectar o computador', () => { location.hash = '#/aparelhos' }, { icon: 'devices' }), button('Adicionar', add, { kind: 'primary', icon: 'plus' }))))
   }
   const list = h('div', {})
   const draw = () => {
@@ -101,6 +126,7 @@ export function details(item, items, changed = () => {}) {
   const send = (peer) => copy(`Enviando para ${peer.name}`, () => conexao.send(item, peer.id), `Enviado. Está em Arquivos, na pasta Baixados de ${peer.name}.`)
   const remove = async () => {
     if (!elsewhere && !(await confirm('Excluir a única cópia?', 'Nenhum outro aparelho seu tem este arquivo no Taskfy. O que estiver na galeria do celular continua lá.', 'Excluir'))) return
+    await guardar.forget(item.sha256)
     await conexao.removeDownload(item)
     changed()
     panel.close()
@@ -111,7 +137,7 @@ export function details(item, items, changed = () => {}) {
   const status = h('p', { class: 'dica', role: 'status' })
   const panel = sheet(item.title,
     h('p', { class: 'mb-1' }, `Está em: ${conexao.places(item).join(' e ')}.`), h('p', { class: 'text-secondary' }, formatSize(item.size)),
-    !available && h('p', {}, 'O aparelho que tem este arquivo está desligado ou fora de alcance.'),
+    !available && h('p', {}, 'O aparelho que tem este arquivo está desligado ou fora de alcance. Para não depender dele, use Guardar no celular, no alto da tela Arquivos.'),
     !opens && h('p', {}, here ? 'O Taskfy não abre este tipo de arquivo. Use outro aplicativo.' : 'O Taskfy não abre este tipo de arquivo. Baixe para abrir em outro aplicativo.'),
     status,
     h('div', { class: 'acoes mt-0' },

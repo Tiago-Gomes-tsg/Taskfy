@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
 from taskfy.core.errors import IntegrationUnavailableError, TaskfyError, ValidationError
+from taskfy.core.persona import persona
 from taskfy.core.vault import Vault
 from taskfy.integrations.agents import bridge
 from taskfy.integrations.agents.acp import AcpAgent
@@ -378,7 +379,8 @@ def test_tools_ask_by_themselves_when_the_agent_does_not(tmp_path, monkeypatch):
 
 def test_hermes_asks_about_every_command_and_never_writes_the_key(tmp_path):
     home = HermesHome(tmp_path)
-    env = home.prepare(OPENROUTER, "modelo", "segredo-123")
+    env = home.prepare(OPENROUTER, "modelo", "segredo-123", persona("Irmã Olho"))
+    assert "Seu nome é Irmã Olho" in (home.home / "SOUL.md").read_text(encoding="utf-8")
     saved = "".join(path.read_text(encoding="utf-8") for path in home.home.rglob("*") if path.is_file())
     assert env["OPENROUTER_API_KEY"] == "segredo-123" and "segredo-123" not in saved
     assert json.loads((home.home / "config.yaml").read_text())["approvals"]["mode"] == "manual"
@@ -570,7 +572,7 @@ def test_news_of_a_conversation_that_is_not_open(window, page, monkeypatch):
     window.show_page("tasks")
     tell(agent, Started("s1"), PermissionAsked("p", "x", options=(Option("allow", "Permitir"),)))
     tell(agent, TextBlock("Fim"), TurnFinished())
-    assert news == [("O agente espera a sua resposta", "Arrume o menu"), ("O agente terminou", "Arrume o menu")]
+    assert news == [("Irmã Olho espera a sua resposta", "Arrume o menu"), ("Irmã Olho terminou", "Arrume o menu")]
 
 
 def test_an_error_and_a_program_that_closes(page):

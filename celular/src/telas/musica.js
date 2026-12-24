@@ -18,7 +18,7 @@ const watchers = new Set()
 
 export async function render(place) {
   const songs = (await conexao.library()).filter((item) => item.kind === 'music')
-  if (!songs.length) return void place.append(empty('music', 'Nenhuma música', 'As músicas das pastas escolhidas no computador aparecem aqui.'))
+  if (!songs.length) return void place.append(empty('music', 'Nenhuma música', 'Adicione músicas em Arquivos. As das pastas escolhidas no computador também aparecem aqui.'))
   const list = h('div', {})
   const draw = () => {
     const found = songs.filter((song) => fold(song.title).includes(fold(search)))
@@ -69,6 +69,7 @@ function previous() {
 }
 
 export const pause = () => audio?.pause()
+export const isPlaying = () => Boolean(audio && !audio.paused)
 
 async function step(by) {
   if (by < 0 && audio.currentTime > 4) { audio.currentTime = 0; return }

@@ -14,6 +14,7 @@ import android.os.BatteryManager;
 import android.os.Build;
 import android.os.StatFs;
 import android.os.SystemClock;
+import android.speech.tts.Voice;
 import android.util.Base64;
 import android.webkit.MimeTypeMap;
 import android.webkit.WebResourceRequest;
@@ -79,6 +80,8 @@ public class TaskfyLink extends Plugin {
     private final Map<String, JSObject> abertos = new ConcurrentHashMap<>();
     private final Set<String> passando = ConcurrentHashMap.newKeySet();
 
+    private volatile Volta entrada;
+
     private interface Tarefa {
         JSObject fazer() throws Exception;
     }
@@ -127,6 +130,7 @@ public class TaskfyLink extends Plugin {
     @Override
     protected void handleOnDestroy() {
         if (voz != null) voz.fechar();
+        cancelarEntrada();
         MusicaService.aviso = null;
         getContext().stopService(new Intent(getContext(), MusicaService.class));
         trabalho.shutdownNow();
@@ -469,6 +473,39 @@ public class TaskfyLink extends Plugin {
     }
 
     @PluginMethod
+    public void signIn(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            cancelarEntrada();
+            try (Volta volta = new Volta(call.getInt("port", 0))) {
+                entrada = volta;
+                Uri page = Uri.parse(call.getString("url", "").replace("{port}", String.valueOf(volta.porta())));
+                if (!"https".equals(page.getScheme())) throw new IOException("Este endereço não é válido.");
+                try {
+                    getActivity().startActivity(new Intent(Intent.ACTION_VIEW, page));
+                } catch (android.content.ActivityNotFoundException error) {
+                    throw new IOException("Nenhum navegador abriu neste celular.", error);
+                }
+                return new JSObject().put("code", volta.esperar(call.getString("state", ""))).put("port", volta.porta());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancelSignIn(PluginCall call) {
+        cancelarEntrada();
+        call.resolve();
+    }
+
+    private void cancelarEntrada() {
+        try {
+            Volta antes = entrada;
+            if (antes != null) antes.close();
+        } catch (IOException ignorado) {
+            // Já estava fechada.
+        }
+    }
+
+    @PluginMethod
     public void web(PluginCall call) {
         emSegundoPlano(call, () -> {
             JSObject options = call.getData();
@@ -746,7 +783,16 @@ public class TaskfyLink extends Plugin {
 
     @PluginMethod
     public void say(PluginCall call) {
-        naTela(() -> voz.falar(call.getString("text", ""), spoke -> call.resolve(new JSObject().put("spoke", spoke))));
+        naTela(() -> voz.falar(call.getString("text", ""), call.getString("voice", ""), spoke -> call.resolve(new JSObject().put("spoke", spoke))));
+    }
+
+    @PluginMethod
+    public void voices(PluginCall call) {
+        naTela(() -> voz.vozes(found -> {
+            JSArray all = new JSArray();
+            for (Voice voice : found) all.put(new JSObject().put("name", voice.getName()).put("female", Voz.feminina(voice)));
+            call.resolve(new JSObject().put("voices", all));
+        }));
     }
 
     @PluginMethod

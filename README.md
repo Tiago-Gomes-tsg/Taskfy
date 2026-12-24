@@ -29,6 +29,8 @@ Aplicativo de computador para organizar tarefas, foco e estudos. Funciona offlin
 
 **Acompanhamento**
 - Página Hoje com atrasadas, em andamento e próximos dias.
+- Resumo do dia, escrito e em voz alta: tarefas, treino, tempo na sua cidade e o que estudar. É feito sem IA e, no celular, funciona com o computador desligado. A previsão vem da [Open-Meteo](https://open-meteo.com) (CC BY 4.0).
+- Rotinas: um toque, no computador ou no celular, abre os programas e acerta o volume e o papel de parede. Você cria as suas, como modo jogo e modo estudo.
 - Relatórios de tarefas e foco, nível, sequência e conquistas.
 
 **Lazer**
@@ -49,8 +51,9 @@ Aplicativo de computador para organizar tarefas, foco e estudos. Funciona offlin
 
 **Segurança**
 - Proteção: mostra o que está fraco neste PC, explica por que importa e abre a página certa do Windows. O Taskfy não muda nenhuma configuração.
+- Defesa: Microsoft Defender, programas desatualizados, YARA-X, Gitleaks e OSV-Scanner, usados dentro do Taskfy. Os três últimos são instalados e removidos por um botão, pelo winget. Cada um traz explicação, passo a passo e exercício.
 - Pentest: aparelhos da rede, portas, análise de site, Nmap, conexões do PC, senhas e arquivos. Cada resultado vem com uma explicação.
-- Laboratório: um site de treino com cinco falhas e a correção de cada uma, sem Docker; OWASP Juice Shop e WebGoat no Docker; e scripts de estudo para ler e mudar. Tudo aberto só para este PC.
+- Laboratório: dez salas de treino, cinco de ataque no site de treino e cinco de proteção, com modo guiado, modo sozinho com dicas graduais e progresso salvo; um site de treino com cinco falhas e a correção de cada uma, sem Docker; OWASP Juice Shop e WebGoat no Docker; e scripts de estudo para ler e mudar. Tudo aberto só para este PC.
 - Estudo: trilha de 8 etapas, com ideias principais, perguntas e prática dentro do Taskfy, e cartões prontos para a página Estudar.
 - OpenHack: o Taskfy abre e fecha o programa se ele já estiver no PC, montado com o Bun. É um projeto separado, com licença AGPL-3.0.
 
@@ -59,10 +62,13 @@ Fora do próprio PC, toda varredura pede que você confirme que pode testar o al
 **Aparelhos**
 - Conecte seus computadores e o celular com um código. Tarefas, estudos, leitura e anime continuam de onde você parou em qualquer um.
 - Controle um computador pelo celular ou por outro computador: música, volume, abrir programas, bloquear, suspender, reiniciar e desligar. Vem desligado e é liberado em cada computador.
+- O celular funciona sozinho: agente, globo, Spotify, estudos, treinos e arquivos não precisam do computador ligado. O que mudar é igualado quando os dois se encontram.
+- Escolha no celular o que copiar do computador, como livros e músicas, para abrir com ele desligado.
 - Fora de casa, funciona com o Tailscale. Veja o [passo a passo](docs/usar-fora-de-casa.md).
 
 **Agente**
 - Converse com o Claude Code usando a sua assinatura, com as suas skills e plugins, ou com o Hermes e o modelo que você escolher. Codex (GPT) e Grok também se conectam.
+- No celular, um agente próprio trabalha sem o computador, com uma chave da Anthropic que você cadastra nele. O uso da chave é pago à parte, com limite por mês.
 - Projetos com pasta e instruções, várias conversas ao mesmo tempo e pedido de confirmação antes de apagar ou enviar algo.
 - Peça em uma conversa, no computador ou no celular, e ele usa o próprio Taskfy: tarefas, foco, Cadernos, cartões, livros, música, som, programas, janelas, jogos da Steam, papel de parede, arquivos dos aparelhos, saúde do computador e notas do Obsidian.
 - Gastos em tokens por mês, por IA e por conversa, com limite.
@@ -86,7 +92,9 @@ Em Agente, Conexões, clique em **Entrar** no Claude Code e termine a entrada na
 - **Voz**: clique em Falar (ou Ctrl+Espaço), diga o que quer e clique de novo para enviar. A resposta é lida em voz alta. No computador, o [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (licença MIT) entende português sem internet, depois de baixar 199 MB uma vez, com a sua permissão. No celular, funciona o reconhecimento do próprio Android, que pode usar a internet se o português não estiver baixado nele. O microfone só liga quando você aperta, e as confirmações continuam na tela.
 - **Permissões**: "Perguntar antes de agir" é o padrão. "Aceitar edições de arquivos" dispensa a pergunta só para editar. Apagar e enviar para o GitHub sempre perguntam.
 
-Um olho feito de caracteres mostra o que o agente está fazendo: em repouso, ouvindo, pensando, falando, esperando a sua confirmação ou com erro. Cada IA tem uma variação. Fora da página Agente, ele aparece no canto quando a voz está em uso ou quando falta a sua resposta. No código, quem sabe o estado avisa por `window.agent_state.show(...)` (veja `taskfy/ui/agent_state.py`). Sem animações, ele fica parado.
+A IA do Taskfy se chama Irmã Olho. O nome muda em Configurações, Sua IA, e no celular em Mais, Sua IA, onde também se escolhe a voz.
+
+O rosto dela é um olho feito de caracteres, que mostra o que ela está fazendo: em repouso, ouvindo, pensando, falando, esperando a sua confirmação ou com erro. Cada IA tem uma variação. Ele acompanha você por todas as páginas do PC e do celular, em qualquer tema, desviando de botões e textos. Arraste para onde preferir, clique para conversar ou esconda na mesma configuração. No código, quem sabe o estado avisa por `window.agent_state.show(...)` (veja `taskfy/ui/agent_state.py`). Os dois programas repetem o desenho, e um teste compara. Sem animações, ele fica parado.
 
 ## Anime
 

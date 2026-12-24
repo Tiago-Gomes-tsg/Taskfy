@@ -299,16 +299,16 @@ def qss(t: dict[str, str]) -> str:
     QMenu::separator {{ height: 1px; background: {t['line']}; margin: 4px 8px; }}
     QMenu::icon {{ padding-left: 8px; }}
     QCheckBox {{ spacing: 9px; background: transparent; }}
-    QCheckBox::indicator {{
+    QCheckBox::indicator, QListWidget::indicator {{
         width: 17px;
         height: 17px;
         border-radius: 6px;
         border: 2px solid {t['input_border']};
         background: {t['input']};
     }}
-    QCheckBox::indicator:hover {{ border-color: {t['primary']}; }}
+    QCheckBox::indicator:hover, QListWidget::indicator:hover {{ border-color: {t['primary']}; }}
     QCheckBox:focus {{ color: {t['primary']}; }}
-    QCheckBox::indicator:checked {{
+    QCheckBox::indicator:checked, QListWidget::indicator:checked {{
         background: {t['accent']};
         border-color: {t['border']};
         image: url("{svg}/qss_check.svg");
@@ -327,8 +327,9 @@ def qss(t: dict[str, str]) -> str:
         border-radius: 14px;
     }}
 
-    QFrame#EyeCorner {{ background: {t['surface']}; border: 2px solid {t['border']}; border-radius: 14px; }}
-    QFrame#EyeCorner:hover, QFrame#EyeCorner:focus {{ border-color: {t['primary']}; }}
+    QFrame#Companion {{ background: transparent; border: 2px solid transparent; border-radius: 14px; }}
+    QFrame#Companion[talking="true"] {{ background: {t['surface']}; border-color: {t['border']}; }}
+    QFrame#Companion:hover {{ background: {t['surface']}; border-color: {t['primary']}; }}
 
     /* Lists and tables */
     QTableWidget, QListWidget, QTreeWidget, QCalendarWidget QAbstractItemView {{
@@ -448,10 +449,11 @@ def hologram_qss(t: dict[str, str]) -> str:
     QTextBrowser#MessageText {{ border: 0; padding: 0; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDateTimeEdit:focus,
     QDateEdit:focus, QTimeEdit:focus {{ border-color: {t['primary']}; }}
-    QCheckBox::indicator {{ border-radius: 2px; }}
+    QCheckBox::indicator, QListWidget::indicator {{ border-radius: 2px; }}
     QScrollBar::handle, QProgressBar, QProgressBar::chunk, QSlider::groove:horizontal, QSlider::sub-page:horizontal {{
         border-radius: 0;
     }}
     QSlider::handle:horizontal {{ border-radius: 2px; border: 1px solid {t['text']}; }}
-    QFrame#EyeCorner {{ border: 1px solid {t['primary']}; border-radius: 3px; }}
+    QFrame#Companion {{ border-width: 1px; border-radius: 3px; }}
+    QFrame#Companion[talking="true"] {{ border-color: {t['primary']}; }}
     """

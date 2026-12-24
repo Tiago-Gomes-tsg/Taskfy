@@ -6,6 +6,8 @@ from pathlib import Path
 block_cipher = None
 root = Path.cwd()
 sys.path.insert(0, str(root))
+sys.path.insert(0, str(root / "packaging"))
+import sqlite  # noqa: E402
 from taskfy_evolution.runtime import pack_source  # noqa: E402
 
 # The program carries its own source, which is where the self-improvement starts from.
@@ -32,6 +34,9 @@ a = Analysis(
 )
 # OpenCV brings its own video reader, which the app does not use. Qt records and plays the videos.
 a.binaries = [item for item in a.binaries if "opencv_videoio_ffmpeg" not in item[0]]
+fixed = str(sqlite.library(root / "build" / "sqlite"))
+assert any(item[0].lower() == "sqlite3.dll" for item in a.binaries)
+a.binaries = [(item[0], fixed, item[2]) if item[0].lower() == "sqlite3.dll" else item for item in a.binaries]
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz,

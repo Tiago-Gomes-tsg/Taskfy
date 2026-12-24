@@ -13,17 +13,17 @@ export async function ask(method, path, data) {
   }
 }
 
-/** Busca, mostra que está buscando e oferece tentar de novo. `draw` recebe a resposta. */
-export async function ready(place, name, load, draw) {
-  if (!chosen()) {
+/** Busca, mostra que está buscando e oferece tentar de novo. `draw` recebe a resposta. `who` é outro que responde no lugar do computador. */
+export async function ready(place, name, load, draw, who = '') {
+  if (!who && !chosen()) {
     return void place.replaceChildren(empty('devices', 'Nenhum computador conectado', 'Conecte o computador para usar os programas dele por aqui.',
       button('Conectar um computador', () => { location.hash = '#/aparelhos' }, { kind: 'primary' })))
   }
-  place.replaceChildren(loading(`Falando com ${chosen().name}…`))
+  place.replaceChildren(loading(`Falando com ${who || chosen().name}…`))
   try {
     draw(await load())
   } catch (error) {
-    place.replaceChildren(empty(name, 'Não abriu', error.message, button('Tentar de novo', () => ready(place, name, load, draw))))
+    place.replaceChildren(empty(name, 'Não abriu', error.message, button('Tentar de novo', () => ready(place, name, load, draw, who))))
   }
 }
 

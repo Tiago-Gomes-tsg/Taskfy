@@ -77,3 +77,21 @@ test('sem a liberação no computador, nada responde', async () => {
   await assert.rejects(act('lock'), /não está liberado/)
   await pc.run('control', true)
 })
+
+test('uma rotina é criada, usada, mudada e apagada pelo celular', async () => {
+  const ask = (method, path, data) => conexao.ask(device, method, `/controle/${path}`, data)
+  assert.deepEqual((await ask('GET', 'rotinas')).routines, [])
+  const { programs, wallpapers, icons, models } = await ask('GET', 'rotinas/opcoes')
+  assert.deepEqual([programs.length, wallpapers.length, models[0].name], [3, 5, 'Modo jogo'])
+  const save = { action: 'save', id: '', name: 'Modo estudo', icon: icons[1][0], programs: [programs[0].id], volume: 15, wallpaper: wallpapers[1].id }
+  const [made] = (await ask('POST', 'rotinas', save)).routines
+  assert.equal(made.summary, 'Abre Bloco de Notas, volume em 15%, papel de parede Aurora')
+  assert.deepEqual(await ask('POST', 'rotinas', { action: 'run', id: made.id }), { problems: [] })
+  assert.equal((await conexao.ask(device, 'GET', '/controle')).sound.volume, 15)
+  assert.equal((await ask('GET', 'papeis')).used, wallpapers[1].id)
+  assert.equal((await pc.run('controlled')).at(-1), programs[0].id)
+  await assert.rejects(ask('POST', 'rotinas', { ...save, name: 'Outra', programs: ['cmd.exe'] }), /menu Iniciar/)
+  const [changed] = (await ask('POST', 'rotinas', { ...save, id: made.id, volume: null, wallpaper: '' })).routines
+  assert.deepEqual([changed.id, changed.volume, changed.wallpaper], [made.id, null, null])
+  assert.deepEqual((await ask('POST', 'rotinas', { action: 'remove', id: made.id })).routines, [])
+})

@@ -196,8 +196,11 @@ async function attempt(id, send) {
   throw new Error(`${peer.name} está desligado ou fora de alcance.`)
 }
 
-export const ask = (id, method, path, data) =>
-  attempt(id, async (target) =>
+// O agente deste celular atende como se fosse um aparelho, e as telas dele não mudam.
+const HERE = 'aqui'
+
+export const ask = async (id, method, path, data) =>
+  id === HERE ? (await import('./agente/aqui.js')).ask(method, path, data) : attempt(id, async (target) =>
     parseReply(await ponte.request({ ...target, method, path, body: data === undefined ? undefined : JSON.stringify(data) })))
 
 // Sincronizar

@@ -2,9 +2,11 @@ import { fold } from '../adicionar.js'
 import * as cadernos from '../cadernos.js'
 import * as conexao from '../conexao.js'
 import * as dados from '../dados.js'
+import * as ia from '../ia.js'
 import { readTexts } from '../livro.js'
 import { button, card, confirm, count, empty, field, h, icon, iconButton, input, row, sheet, textarea, toast, warn } from '../tela.js'
 import { formatMoment } from '../tempo.js'
+import { setup } from './agente.js'
 
 export const tab = 'estudar'
 export const parent = (uid) => (dados.find(uid) ? 'cadernos' : 'estudar')
@@ -58,10 +60,27 @@ function renderNotebook(place, notebook) {
     question.blur()
     await cadernos.ask(notebook.uid, question.value)
   }
+  /** A IA lê os trechos daqui e responde, sem o computador. Sem pergunta, faz um resumo. */
+  const think = async (wanted) => {
+    if (!ia.ready()) return setup()
+    if (ia.limit() && ia.spent() >= ia.limit() && !(await confirm('Limite do mês atingido', 'O gasto deste mês chegou ao valor que você definiu. Perguntar mesmo assim?', 'Perguntar'))) return
+    status.textContent = 'A IA está lendo as fontes…'
+    try { await cadernos.askAi(notebook.uid, wanted) } finally { status.textContent = '' }
+  }
+  const status = h('p', { class: 'dica', role: 'status' })
+  const askAi = () => {
+    if (!question.value.trim()) {
+      toast('Escreva a pergunta no campo acima.')
+      return question.focus()
+    }
+    question.blur()
+    return think(question.value)
+  }
   place.append(
     row({ name: 'folder', title: sources.length ? count(sources.length, 'fonte', 'fontes') : 'Nenhuma fonte ainda',
       detail: sources.length ? sources.map((item) => item.title).join(', ').slice(0, 90) : 'Adicione um PDF, um livro ou um texto', onclick: () => showSources(notebook), end: icon('right', 20) }),
     sources.length > 0 && h('form', { class: 'rapida', onsubmit: ask }, question, h('button', { class: 'btn btn-primary btn-icone', 'aria-label': 'Buscar' }, icon('search'))),
+    sources.length > 0 && h('div', { class: 'acoes mt-0' }, button('Perguntar à IA', askAi, { icon: 'agent' }), button('Resumir', () => think(''), { icon: 'list' })), status,
     button('Anotar', () => editNote(notebook), { icon: 'edit', class: 'btn btn-secondary w-100 my-2' }),
     ...cadernos.entries(notebook.uid).slice(0, 100).map((entry) => entryCard(notebook, entry)))
 }

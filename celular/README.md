@@ -40,15 +40,23 @@ cd android
 - `src/dados.js`: registros, versões e gravação no aparelho.
 - `src/conexao.js`: entrada no grupo, sincronização e arquivos.
 - `src/regras.js`, `src/tempo.js`, `src/adicionar.js`: as regras de tarefas, revisões e datas do PC. Uma mudança em `taskfy/core` precisa ser repetida aqui.
-- `src/blocos.js` e `src/marcacao.js`: o Markdown das respostas do agente, que trabalha no computador.
+- `src/blocos.js` e `src/marcacao.js`: o Markdown das respostas do agente.
+- `src/agente/`: o agente que roda no próprio celular. `aqui.js` responde aos mesmos endereços do agente do PC, e `ferramentas.js` é o que ele pode fazer. `src/ia.js` fala com a API do Claude, com a chave que a pessoa cadastra. O histórico só cresce: mudar uma mensagem, as instruções ou as ferramentas de uma conversa faz a API recusar.
+- `src/spotify.js`: o Spotify sem o computador. Nem o agente nem a voz podem usar este arquivo: as regras do Spotify não deixam.
+- `src/guardar.js`: copia sozinho os arquivos dos outros aparelhos, para abrir com eles desligados.
+- `src/mundo/fontes.js` e `src/mundo/grib.js`: os dados do globo. Com um computador ligado, os pesados vêm dele. Sem ele, o celular busca direto.
 - `src/internet.js`, `src/catalogo.js` e `src/anime.js`: sites e servidores que a pessoa adicionou. Repetem as regras de `taskfy/integrations/catalogs` e `taskfy/integrations/anime`.
 - `src/receber.js`: guarda fotos, vídeos e arquivos escolhidos no celular.
 - `src/protecao.js`: o que a proteção do celular quer dizer e o teste de senha. Repete contas de `taskfy/core/cyber/reading.py`.
 - `src/trilha.json`: a trilha de estudo do PC, copiada por `ferramentas/temas.py`.
+- `src/persona.js`: o nome e o jeito da IA. O texto é o de `taskfy/core/persona.py`, e um teste compara os dois.
+- `src/olho/`: o olho. `estado.js` guarda o que a IA está fazendo, `desenho.js` repete as contas de `taskfy/ui/holo/eye.py` (um teste compara), `olho.js` anima e `seguir.js` acompanha uma conversa que ficou trabalhando depois que a pessoa saiu dela.
+- `src/companhia.js`: leva o olho por todas as telas e procura um lugar sem botões. Onde não há lugar, ele fica fraco e o toque passa por ele.
+- `src/holo.js`: o fundo e a luz do tema Holograma. O resto dele são as regras `[data-holo]` de `src/estilo.css`.
 - `src/fala.js` e `src/dizivel.js`: falar com o agente e a resposta lida em voz alta. O segundo repete as regras de `taskfy/core/speakable.py`.
 - `src/mundo/`: o globo. `globo.js` desenha, `ceu.js` e `contas.js` calculam, `fontes.js` busca os dados e `textos.js` conta sobre cada coisa. `src/mundo.json` traz os desenhos e as cores do PC, copiados por `ferramentas/temas.py`.
 - `src/livro.js`: EPUB, PDF, CBZ e texto.
-- `android/app/src/main/java/app/taskfy/celular/`: `Conexao`, `Internet`, `Fluxo`, `Baixar` e `Enviar` não usam o Android e são testadas no computador. `TaskfyLink` é o plugin, `Protecao` lê a proteção do celular, `Galeria` leva arquivos a outros aplicativos, `MusicaService` mantém a música com a tela apagada, `Voz` ouve e fala com o que já vem no Android, e `TelaCheia` abre os vídeos em tela cheia.
+- `android/app/src/main/java/app/taskfy/celular/`: `Conexao`, `Internet`, `Fluxo`, `Baixar`, `Enviar` e `Volta` não usam o Android e são testadas no computador. `TaskfyLink` é o plugin, `Protecao` lê a proteção do celular, `Galeria` leva arquivos a outros aplicativos, `MusicaService` mantém a música com a tela apagada, `Voz` ouve e fala com o que já vem no Android, e `TelaCheia` abre os vídeos em tela cheia.
 - `src/telas/`: uma tela por arquivo, registradas em `src/main.js`.
 
 ## O que falta
@@ -56,3 +64,7 @@ cd android
 - Testar em um celular de verdade: a parte Android ainda não rodou em nenhum.
 - Aumentar `versionCode` em `android/app/build.gradle` a cada instalador novo.
 - Só no PC: Oficina, os testes de rede e o laboratório da Segurança, e máscaras, avatares e fundos da Câmera.
+
+## O Client ID do Spotify
+
+Para já vir preenchido no aplicativo, crie `.env.local` nesta pasta com `VITE_SPOTIFY_ID=` e o seu Client ID. O arquivo não vai para o repositório. Sem ele, o aplicativo pede o código na tela.

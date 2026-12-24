@@ -76,6 +76,7 @@ class AgentDoor(Door):
             for key in service.installed_engines()
         ]
         return {
+            "name": service.name(),
             "engines": engines,
             "engine": service.default_engine() if engines else "",
             "modes": list(MODES.items()),

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 
 from taskfy.core.errors import NotFoundError, ValidationError
 from taskfy.integrations.agents.bridge import Bridge
@@ -51,12 +51,13 @@ class AgentHands(Door):
         "listar_musicas", "tocar_musica", "controlar_musica", "ajustar_som", "listar_programas", "abrir_programa",
         "listar_janelas", "mostrar_janela", "fechar_janela", "listar_jogos", "abrir_jogo", "listar_papeis_de_parede",
         "trocar_papel_de_parede", "foco", "abrir_tela", "energia", "listar_aparelhos", "baixar_arquivo", "abrir_arquivo",
-        "abrir_site", "abrir_livro", "assistir_anime", "mudar_aparencia", "mudar_ajuste",
+        "abrir_site", "abrir_livro", "assistir_anime", "mudar_aparencia", "mudar_ajuste", "listar_rotinas", "usar_rotina",
     )  # fmt: skip
     # These touch no widget, and reading the Start menu or the games would hold the window.
     SLOW = (
         "listar_programas", "abrir_programa", "listar_janelas", "mostrar_janela", "fechar_janela", "listar_jogos",
         "abrir_jogo", "listar_papeis_de_parede", "trocar_papel_de_parede", "listar_aparelhos", "baixar_arquivo",
+        "listar_rotinas", "usar_rotina",
     )  # fmt: skip
 
     def __init__(self, window):
@@ -161,6 +162,16 @@ class AgentHands(Door):
         found = pick(nome, control.programs(), lambda item: item["name"], "Programa")
         control.open_program(found["id"])
         return f"Abrindo {found['name']}."
+
+    def listar_rotinas(self) -> str:
+        found = self.window.services.routine_service.routines()
+        return "\n".join(f"{item.name}: {item.summary()}" for item in found) or "Nenhuma rotina criada."
+
+    def usar_rotina(self, nome: str) -> str:
+        service = self.window.services.routine_service
+        found = pick(nome, service.routines(), lambda item: item.name, "Rotina")
+        problems = service.run(found.id, len(QGuiApplication.screens()))
+        return f"{found.name}: " + ("tudo pronto." if not problems else "isto não funcionou: " + "; ".join(problems))
 
     # Windows
 

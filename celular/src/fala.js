@@ -1,12 +1,14 @@
 // Falar com o agente: apertar para falar, apertar de novo para enviar, e ouvir a resposta.
 import { dizivel } from './dizivel.js'
+import * as dados from './dados.js'
+import * as estado from './olho/estado.js'
 import { ponte } from './ponte.js'
 import { h, icon, warn } from './tela.js'
 
 const LOOKS = { '': ['Falar', 'mic'], listening: ['Enviar fala', 'right'], thinking: ['Entendendo', 'mic'], speaking: ['Calar', 'stop'] }
 
 /** O botão de falar de uma conversa. `before` é o que já estava escrito, `show` escreve e `done` recebe se havia algo. */
-export function falar({ before, show, note, done }) {
+export function falar({ before, show, note, done, agent = () => undefined }) {
   let state = ''
   let open = true
   let turn = 0
@@ -21,6 +23,7 @@ export function falar({ before, show, note, done }) {
     button.disabled = state === 'thinking'
     button.classList.toggle('ativo', state === 'listening')
     meter.hidden = state !== 'listening'
+    estado.show(state || 'idle', { agent: agent() })
     if (!open) return
     note(state === 'listening' ? 'Pode falar. Toque de novo para enviar.' : state === 'thinking' ? 'Entendendo o que você disse…' : '')
   }
@@ -29,7 +32,10 @@ export function falar({ before, show, note, done }) {
 
   const listener = ponte.onVoice((event) => {
     if (!open || state !== 'listening') return
-    if (event.level !== undefined) meter.firstChild.style.transform = `scaleX(${event.level / 100})`
+    if (event.level !== undefined) {
+      meter.firstChild.style.transform = `scaleX(${event.level / 100})`
+      estado.level(event.level / 100)
+    }
     if (event.partial) show(together(event.partial))
     // Quem fala sabe por onde a voz passa.
     if (event.listening && !event.local) note('Pode falar. O português não está baixado neste celular, então o serviço de voz dele pode usar a internet.')
@@ -59,6 +65,7 @@ export function falar({ before, show, note, done }) {
         go('')
         show(started)
       }
+      estado.show('error', { agent: agent() })
       warn(error.message)
     }
   }
@@ -69,7 +76,7 @@ export function falar({ before, show, note, done }) {
     // Uma fala nova interrompe a anterior.
     const mine = ++speech
     go('speaking')
-    await ponte.say(words).catch(() => {})
+    await ponte.say(words, dados.get('voice') ?? '').catch(() => {})
     if (mine === speech && state === 'speaking') go('')
   }
 
@@ -77,6 +84,7 @@ export function falar({ before, show, note, done }) {
     open = false
     if (state === 'listening' || state === 'thinking') ponte.stopHearing(true).catch(() => {})
     if (state === 'speaking') ponte.hush().catch(() => {})
+    estado.show('idle')
     Promise.resolve(listener).then((item) => item?.remove())
   }
 

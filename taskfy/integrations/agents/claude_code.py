@@ -304,6 +304,8 @@ _VERBS = {
     "mcp__taskfy__ajustar_som": "Mudar o som do computador",
     "mcp__taskfy__listar_programas": "Ver os programas",
     "mcp__taskfy__abrir_programa": "Abrir programa",
+    "mcp__taskfy__listar_rotinas": "Ver as rotinas",
+    "mcp__taskfy__usar_rotina": "Usar rotina",
     "mcp__taskfy__listar_janelas": "Ver as janelas abertas",
     "mcp__taskfy__mostrar_janela": "Mostrar janela",
     "mcp__taskfy__fechar_janela": "Fechar janela",

@@ -31,6 +31,9 @@ export const ponte = {
   web: (options) => call('web', options),
   webUrl: async (options) => (await call('webUrl', options)).url,
   webDownload: async (options) => (await call('webDownload', options)).sha256,
+  // Abre o site para a pessoa entrar e espera a volta. `{port}` no endereço vira a porta aberta.
+  signIn: (options) => call('signIn', options),
+  cancelSignIn: () => call('cancelSignIn'),
   onProgress: (listener) => native?.addListener('progress', listener),
   health: () => call('health'),
   // A música continua com a tela apagada, com os botões do sistema. No navegador não há o que fazer.
@@ -41,7 +44,9 @@ export const ponte = {
   voice: Boolean(native),
   hear: async () => (await call('hear')).text,
   stopHearing: (forget = false) => call('stopHearing', { forget }),
-  say: (text) => call('say', { text }),
+  say: (text, voice = '') => call('say', { text, voice }),
+  // As vozes em português que funcionam sem internet: [{ name, female }].
+  voices: async () => (await call('voices')).voices,
   hush: () => call('hush'),
   onVoice: (listener) => native?.addListener('voice', listener),
   bars: (light) => native && SystemBars.setStyle({ style: light ? 'LIGHT' : 'DARK' }).catch(() => {}),

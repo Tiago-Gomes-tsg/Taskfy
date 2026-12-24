@@ -32,6 +32,7 @@ from taskfy.core.security.secrets import SecretStore
 from taskfy.core.services.agent_service import AgentService
 from taskfy.core.services.anime_service import AnimeService
 from taskfy.core.services.book_service import BookService
+from taskfy.core.services.briefing_service import BriefingService
 from taskfy.core.services.category_service import CategoryService
 from taskfy.core.services.export_service import ExportService
 from taskfy.core.services.flashcard_service import FlashcardService
@@ -42,6 +43,7 @@ from taskfy.core.services.notebook_service import NotebookService
 from taskfy.core.services.priority_service import PriorityService
 from taskfy.core.services.profile_service import ProfileService
 from taskfy.core.services.reading_service import ReadingService
+from taskfy.core.services.routine_service import RoutineService
 from taskfy.core.services.security_service import SecurityService
 from taskfy.core.services.settings_service import SettingsService
 from taskfy.core.services.spotify_service import SpotifyService
@@ -75,6 +77,7 @@ class Services:
     analytics_service: AnalyticsService
     notification_service: NotificationService
     backup_service: BackupService
+    briefing_service: BriefingService
     book_service: BookService
     reading_service: ReadingService
     anime_service: AnimeService
@@ -86,6 +89,7 @@ class Services:
     export_service: ExportService
     workshop_service: WorkshopService
     tools_service: ToolsService
+    routine_service: RoutineService
     security_service: SecurityService
     world_service: WorldService
     settings_service: SettingsService
@@ -175,7 +179,13 @@ def build_services(config: AppConfig | None = None) -> Services:
     tools_service = ToolsService(settings_service)
     tools_service.connect(link)
     workshop_service = WorkshopService(config.data_dir / "programs", settings_service)
+    gym_service = GymService(GymRepository(config.db_path))
+    world_service = WorldService(settings_service, config.data_dir / "mundo")
+    security_service = SecurityService(
+        SecurityRepository(config.db_path), settings_service, flashcard_service, config.data_dir / "scripts"
+    )
 
+    wallpaper_service = WallpaperService()
     return Services(
         config=config,
         task_service=task_service,
@@ -186,6 +196,16 @@ def build_services(config: AppConfig | None = None) -> Services:
         analytics_service=analytics_service,
         notification_service=notification_service,
         backup_service=backup_service,
+        briefing_service=BriefingService(
+            tasks=task_service,
+            gym=gym_service,
+            cards=flashcard_service,
+            books=book_service,
+            security=security_service,
+            profile=profile_service,
+            world=world_service,
+            settings=settings_service,
+        ),
         book_service=book_service,
         reading_service=reading_service,
         anime_service=anime_service,
@@ -193,17 +213,16 @@ def build_services(config: AppConfig | None = None) -> Services:
         flashcard_service=flashcard_service,
         notebook_service=NotebookService(NotebookRepository(config.db_path), book_service, agent_service),
         gamification_service=gamification_service,
-        gym_service=GymService(GymRepository(config.db_path)),
+        gym_service=gym_service,
         export_service=export_service,
         workshop_service=workshop_service,
         tools_service=tools_service,
-        security_service=SecurityService(
-            SecurityRepository(config.db_path), settings_service, flashcard_service, config.data_dir / "scripts"
-        ),
-        world_service=WorldService(settings_service, config.data_dir / "mundo"),
+        security_service=security_service,
+        world_service=world_service,
         settings_service=settings_service,
         steam_service=SteamService(settings_service, config.data_dir / "steam-biblioteca.json"),
-        wallpaper_service=WallpaperService(),
+        wallpaper_service=wallpaper_service,
+        routine_service=RoutineService(settings=settings_service, wallpapers=wallpaper_service),
         voice_service=VoiceService(config.data_dir / "voz", settings_service),
         spotify_service=SpotifyService(settings_service),
         profile_service=profile_service,

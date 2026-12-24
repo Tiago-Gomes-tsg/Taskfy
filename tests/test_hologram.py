@@ -7,15 +7,18 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import QEventLoop, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractButton, QApplication, QPushButton, QWidget
 
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
 from taskfy.core.database.connection import close_connections
+from taskfy.core.persona import DEFAULT_NAME
 from taskfy.ui import agent_state, motion
 from taskfy.ui.agent_state import TEXTS, AgentState, follow
 from taskfy.ui.components.agent_eye import AgentEye
+from taskfy.ui.components.companion import EVERYWHERE, TALKING, Companion
 from taskfy.ui.holo import ascii, eye
 from taskfy.ui.themes import theme
 from taskfy.ui.windows.main_window import MainWindow
@@ -173,19 +176,97 @@ def test_without_animations_the_eye_only_changes_with_the_state(app):
 # Window
 
 
-def test_the_corner_eye_appears_only_away_from_the_agent_page(window):
-    window.show_page("dashboard")
-    window.agent_state.show("thinking", source="agent")
-    assert not window.eye_corner.isVisible()  # Working is no reason to cover the page.
-    window.agent_state.show("waiting", source="agent")
-    assert window.eye_corner.isVisible()
-    window.eye_corner.clicked.emit()
+def settled(window) -> Companion:
+    wait(120)
+    window.companion._stop()
+    window.companion.move(window.companion._goal)
+    return window.companion
+
+
+def test_the_eye_goes_with_the_user_to_every_page_without_covering_controls(window):
+    window.resize(1280, 760)
+    for number in range(14):
+        window.services.task_service.create_task({"title": f"Tarefa {number}"})
+    for key in window.pages:
+        window.show_page(key)
+        eye = settled(window)
+        page = window.stack.currentWidget()
+        shown = [found for found in page.findChildren(AgentEye) if found.isVisible()]
+        assert eye.isVisible() != bool(shown), key
+        assert window.stack.geometry().contains(eye.geometry()), key
+        for control in page.findChildren(QAbstractButton) if eye.isVisible() else ():
+            if control.isVisible() and not control.visibleRegion().isEmpty():
+                seen = control.visibleRegion().boundingRect().translated(control.mapTo(window.centralWidget(), QPoint()))
+                assert not seen.intersects(eye.geometry()), f"{key}: {control.text()}"
+
+
+def test_the_eye_moves_away_from_what_appears_below_it(window):
+    window.show_page("music")
+    eye = settled(window)
+    before = eye.geometry()
+    late = QPushButton("Novo", window.stack.currentWidget())
+    late.setGeometry(before.translated(-window.stack.pos()))
+    late.show()
+    window.activateWindow()
+    wait(900)
+    settled(window)
+    assert not eye.geometry().intersects(before)
+
+
+def test_without_a_free_place_the_eye_lets_the_mouse_through(window):
+    window.show_page("music")
+    page = window.stack.currentWidget()
+    cover = QPushButton("Tudo", page)
+    cover.setGeometry(page.rect())
+    cover.show()
+    window.companion.review()
+    assert window.companion.eye.faint
+    assert window.companion.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    cover.hide()
+    window.companion.review()
+    assert not window.companion.eye.faint
+
+
+def test_the_user_drags_the_eye_and_it_stays_there(window):
+    window.show_page("music")
+    eye = settled(window)
+    area = eye._area()
+    QTest.mousePress(eye, Qt.MouseButton.LeftButton, pos=QPoint(20, 20))
+    QTest.mouseMove(eye, QPoint(20, 20) + QPoint(area.left(), area.center().y()) - eye.pos())
+    QTest.mouseRelease(eye, Qt.MouseButton.LeftButton, pos=QPoint(20, 20))
+    assert window.stack.currentWidget() is window.pages["music"]  # It was not a click.
+    assert settled(window).x() < area.center().x()
+    window.show_page("focus")
+    assert settled(window).x() < area.center().x()
+    QTest.mouseClick(eye, Qt.MouseButton.LeftButton)
     assert window.stack.currentWidget() is window.pages["agent"]
-    assert not window.eye_corner.isVisible()
-    window.show_page("tasks")
-    assert window.eye_corner.isVisible()
+
+
+def test_the_eye_grows_to_ask_and_can_be_hidden(window):
+    window.show_page("dashboard")
+    settled(window)
+    window.agent_state.show("waiting", source="agent")
+    assert window.companion.size() == TALKING
     window.agent_state.show("idle", source="agent")
-    assert not window.eye_corner.isVisible()
+    assert window.companion.size() != TALKING
+    window.services.settings_service.set_bool(EVERYWHERE, False)
+    window.companion.review()
+    assert not window.companion.isVisible()
+    window.agent_state.show("waiting", source="agent")  # Who waits for an answer is always seen.
+    assert window.companion.isVisible()
+
+
+def test_the_name_changes_everywhere(window):
+    window.show_page("settings")
+    page = window.pages["settings"]
+    assert page.agent_name.text() == window.agent_state.name == DEFAULT_NAME == "Irmã Olho"
+    page.agent_name.setText("  Lua   Nova ")
+    page.agent_name.editingFinished.emit()
+    assert window.agent_state.name == window.services.agent_service.name() == "Lua Nova"
+    assert "Lua Nova" in window.companion.toolTip()
+    page.agent_name.setText(" ")
+    page.agent_name.editingFinished.emit()
+    assert window.agent_state.name == DEFAULT_NAME
 
 
 def test_every_page_opens_in_the_hologram_theme(window, app):

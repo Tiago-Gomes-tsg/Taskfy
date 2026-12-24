@@ -10,7 +10,7 @@ export function render(place) {
   for (const [kind, name, one, icon] of KINDS) {
     const items = dados.list(kind).sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || byName(a.name, b.name))
     place.append(h('h2', { class: 'secao' }, name),
-      items.length ? h('div', { class: 'lista' }, items.map((item) => row({ name: icon, color: item.color, title: item.name, onclick: () => edit(kind, one, item) }))) : empty(icon, `Nenhuma ${one}`, 'As do computador aparecem aqui depois de conectar.'),
+      items.length ? h('div', { class: 'lista' }, items.map((item) => row({ name: icon, color: item.color, title: item.name, onclick: () => edit(kind, one, item) }))) : empty(icon, `Nenhuma ${one}`, 'Crie as suas aqui. Se conectar o computador, as dele também aparecem.'),
       button(`Nova ${one}`, () => edit(kind, one), { icon: 'plus', class: 'btn btn-secondary w-100' }))
   }
 }

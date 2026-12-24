@@ -4,13 +4,15 @@ from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
-from taskfy.core.cyber import lessons, protection
+from taskfy.core.cyber import lessons, protection, rooms
 from taskfy.core.errors import TaskfyError
 from taskfy.core.services.security_service import script_about
 from taskfy.core.time_utils import format_moment, utc_now_iso
 from taskfy.integrations.cyber import programs
 from taskfy.ui.components.check_list import CheckList, CheckRow, open_link
+from taskfy.ui.components.defense_panel import DefensePanel
 from taskfy.ui.components.pentest_panel import PentestPanel
+from taskfy.ui.components.training_rooms import RoomList, RoomView
 from taskfy.ui.components.widgets import (
     button,
     card,
@@ -37,7 +39,7 @@ WINDOWS_PAGES = {
     "network": "ms-settings:network-status",
     "patches": "ms-settings:windowsupdate",
 }
-MODES = (("protection", "Proteção", "shield"), ("pentest", "Pentest", "search"), ("lab", "Laboratório", "play"), ("study", "Estudo", "book"))
+MODES = (("protection", "Proteção", "shield"), ("defense", "Defesa", "tools"), ("pentest", "Pentest", "search"), ("lab", "Laboratório", "play"), ("study", "Estudo", "book"))
 
 
 class SecurityPage(QWidget):
@@ -61,8 +63,9 @@ class SecurityPage(QWidget):
         self.practice_timer = QTimer(self, interval=2000)
         self.practice_timer.timeout.connect(self._show_practice)
         self.stack = QStackedWidget()
+        self.defense = DefensePanel(self.service)
         self.pentest = PentestPanel(self.service)
-        for page in (self._build_protection(), self.pentest, self._build_lab(), self._build_study()):
+        for page in (self._build_protection(), self.defense, self.pentest, self._build_laboratory(), self._build_study()):
             self.stack.addWidget(page)
         root.addWidget(self.stack, 1)
         self.mode = ""
@@ -81,9 +84,12 @@ class SecurityPage(QWidget):
     def refresh(self) -> None:
         if self.mode == "protection" and not self.analyzed and not self.analyzing:
             self.analyze()
+        elif self.mode == "defense":
+            self.defense.refresh()
         elif self.mode == "pentest":
             self.pentest.refresh()
         elif self.mode == "lab":
+            self.rooms.refresh()
             self._show_practice()
             self._show_programs()
             self._show_scripts()
@@ -138,8 +144,39 @@ class SecurityPage(QWidget):
 
     # Laboratory
 
+    def _build_laboratory(self) -> QWidget:
+        self.lab_stack = QStackedWidget()
+        self.rooms = RoomList(self.service, self.open_room)
+        self.lab_stack.addWidget(self._build_lab())
+        self.room: RoomView | None = None
+        return self.lab_stack
+
+    def open_room(self, room: rooms.Room) -> None:
+        self.close_room()
+        self.room = RoomView(self.service, room, self.close_room, self.open_site)
+        self.lab_stack.addWidget(self.room)
+        self.lab_stack.setCurrentWidget(self.room)
+
+    def close_room(self) -> None:
+        if self.room:
+            self.lab_stack.removeWidget(self.room)
+            self.room.deleteLater()
+            self.room = None
+        self.lab_stack.setCurrentIndex(0)
+        self.rooms.refresh()
+
+    def open_site(self) -> None:
+        if self.service.practice.address:
+            self.open_practice()
+        else:
+            self.toggle_practice()
+
     def _build_lab(self) -> QWidget:
         area, column = scroll_column()
+        column.addWidget(label("Salas de treino", "SectionTitle"))
+        column.addWidget(label("Cada sala tem uma história, objetivos para cumprir e a defesa no fim. No modo guiado, eu ensino cada passo. No modo sozinho, você tenta, pede dicas aos poucos e vê a explicação se travar."))
+        column.addWidget(self.rooms)
+        column.addSpacing(8)
         column.addWidget(label("Site de treino", "SectionTitle"))
         column.addWidget(label("Uma lanchonete de mentira com cinco falhas de propósito. Já vem no Taskfy, não precisa do Docker e só este PC alcança. Cada falha tem a versão corrigida, para você ver a defesa funcionar."))
         self.practice_text = label("", "")
@@ -165,7 +202,7 @@ class SecurityPage(QWidget):
             column.addWidget(_line(lab.name, f"{lab.about} O primeiro uso baixa {lab.size}.", opened, power))
         column.addSpacing(8)
         column.addWidget(label("Programas de profissional", "SectionTitle"))
-        column.addWidget(label("O Taskfy não instala nada. O botão leva ao site oficial, que é de onde se baixa ferramenta de segurança."))
+        column.addWidget(label("Estes você instala pelo site oficial, e cada um abre na própria janela. As ferramentas de proteção que rodam dentro do Taskfy ficam na aba Defesa."))
         self.programs = QVBoxLayout()
         column.addLayout(self.programs)
         column.addSpacing(8)
@@ -185,6 +222,8 @@ class SecurityPage(QWidget):
         self.practice_power.setText("Desligar" if address else "Ligar")
         self.practice_power.setIcon(icon("stop" if address else "play", "on_primary"))
         (self.practice_timer.start if address else self.practice_timer.stop)()
+        if self.room:
+            self.room.refresh()
 
     def toggle_practice(self) -> None:
         try:

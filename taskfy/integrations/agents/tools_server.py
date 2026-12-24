@@ -32,7 +32,7 @@ PART = 12_000  # Characters of a book or notebook given at a time.
 SCREENS = {
     "hoje": "dashboard", "tarefas": "tasks", "calendario": "calendar", "foco": "focus", "relatorios": "reports",
     "estudar": "study", "cadernos": "notebooks", "estante": "bookshelf", "musica": "music", "anime": "anime",
-    "mundo": "world", "academia": "gym", "agente": "agent", "conta": "account", "backup": "backup", "lixeira": "trash",
+    "mundo": "world", "academia": "gym", "rotinas": "routines", "agente": "agent", "conta": "account", "backup": "backup", "lixeira": "trash",
     "arquivos": "files", "aparelhos": "devices", "oficina": "workshop", "ferramentas": "tools", "camera": "camera",
     "seguranca": "security", "jogos": "games", "papeis de parede": "wallpapers", "spotify": "spotify", "configuracoes": "settings",
 }  # fmt: skip
@@ -42,6 +42,7 @@ ADJUSTMENTS = {
     "continuar_na_bandeja": "runtime.keep_running_on_close",
     "iniciar_minimizado": "runtime.start_minimized",
     "ler_respostas_em_voz_alta": "agent.voice_answer",
+    "olho_em_todas_as_paginas": "ui.eye",
 }
 POWER_ACTIONS = {"bloquear": "lock", "suspender": "sleep", "reiniciar": "restart", "desligar": "shutdown"}
 KINDS = {"livro": "book", "musica": "music", "video": "video", "imagem": "image", "documento": "document"}
@@ -185,6 +186,9 @@ TOOLS = [
         ("nome",),
         nome=text("Nome do programa, como em listar_programas"),
     ),
+    tool("listar_rotinas", "Lista as rotinas, que preparam o computador com programas, volume e papel de parede.", True),
+    tool("usar_rotina", "Prepara o computador com uma rotina da pessoa.", False, ("nome",),
+         nome=text("Nome da rotina, como em listar_rotinas")),  # fmt: skip
     tool("listar_janelas", "Lista as janelas abertas neste computador.", True),
     tool(
         "mostrar_janela",
@@ -268,12 +272,13 @@ IN_WINDOW = frozenset(
     + ("listar_janelas", "mostrar_janela", "fechar_janela", "listar_jogos", "abrir_jogo")
     + ("listar_papeis_de_parede", "trocar_papel_de_parede", "foco", "abrir_tela", "energia")
     + ("listar_aparelhos", "baixar_arquivo", "abrir_arquivo", "abrir_site", "abrir_livro", "assistir_anime")
-    + ("mudar_aparencia", "mudar_ajuste")
+    + ("mudar_aparencia", "mudar_ajuste", "listar_rotinas", "usar_rotina")
 )
 # These change nothing that is lost, so Claude Code does not stop to ask. The others wait for the user's yes.
 HARMLESS = (
     "tocar_musica", "controlar_musica", "ajustar_som", "abrir_programa", "mostrar_janela", "abrir_jogo",
     "trocar_papel_de_parede", "foco", "abrir_tela", "abrir_livro", "assistir_anime", "mudar_aparencia",
+    "usar_rotina",
 )  # fmt: skip
 FREE = tuple(tool["name"] for tool in TOOLS if tool["annotations"]["readOnlyHint"]) + HARMLESS
 

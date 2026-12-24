@@ -25,6 +25,12 @@ class Prova {
 
     private static String fazer(String[] args) throws Exception {
         if (args[0].equals("cortado")) return cortado();
+        if (args[0].equals("volta")) {
+            try (Volta volta = new Volta(Integer.parseInt(args[1]))) {
+                System.out.println(volta.porta());
+                return "codigo " + volta.esperar(args[2]);
+            }
+        }
         if (args[0].equals("site")) return site(args);
         if (args[0].equals("zip")) {
             File file = new File(args[1]);

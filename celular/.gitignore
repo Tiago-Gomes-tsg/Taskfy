@@ -1,3 +1,6 @@
 node_modules/
 dist/
 .ponte/
+
+# O Client ID do Spotify e outros valores só desta máquina
+.env.local

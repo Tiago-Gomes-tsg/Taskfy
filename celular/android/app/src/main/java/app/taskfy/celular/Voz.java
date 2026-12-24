@@ -13,6 +13,8 @@ import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -40,6 +42,7 @@ final class Voz {
     private Ouvinte ouvinte;
     private TextToSpeech fala;
     private boolean pronta;
+    private final List<Runnable> esperando = new ArrayList<>();
     private int pedido;
     private Consumer<Boolean> aoCalar;
 
@@ -165,34 +168,71 @@ final class Voz {
         ouvinte = null;
     }
 
-    /** `done` recebe se falou até o fim. */
-    void falar(String text, Consumer<Boolean> done) {
+    /** `name` é a voz escolhida, ou vazio para a melhor. `done` recebe se falou até o fim. */
+    void falar(String text, String name, Consumer<Boolean> done) {
         calar();
         aoCalar = done;
         int meu = ++pedido;
-        if (fala != null && pronta) {
+        abrir(() -> {
+            if (meu != pedido) return;
+            if (!pronta) {
+                calou(meu, false);
+                return;
+            }
+            usar(name);
             dizer(text, meu);
+        });
+    }
+
+    /** As vozes do Brasil que funcionam sem internet, para a resposta não sair do celular. */
+    void vozes(Consumer<List<Voice>> done) {
+        abrir(() -> done.accept(pronta ? doBrasil() : List.of()));
+    }
+
+    /** Liga o leitor do Android, se ainda não estiver ligado. Quem pede enquanto ele liga espera junto. */
+    private void abrir(Runnable then) {
+        if (fala != null && pronta) {
+            then.run();
             return;
         }
+        esperando.add(then);
+        if (esperando.size() > 1) return;
         if (fala != null) fala.shutdown();
         fala = new TextToSpeech(context, status -> tela.post(() -> {
             pronta = status == TextToSpeech.SUCCESS && fala != null && preparar();
-            if (meu != pedido) return;
-            if (pronta) dizer(text, meu);
-            else calou(meu, false);
+            List<Runnable> all = new ArrayList<>(esperando);
+            esperando.clear();
+            for (Runnable one : all) one.run();
         }));
+    }
+
+    private List<Voice> doBrasil() {
+        List<Voice> found = new ArrayList<>();
+        Set<Voice> voices = fala.getVoices();
+        for (Voice voice : voices == null ? Set.<Voice>of() : voices) {
+            if (voice.getLocale().equals(BRASIL) && !voice.isNetworkConnectionRequired()) found.add(voice);
+        }
+        // As femininas primeiro, quando a voz conta isso, e depois as melhores.
+        found.sort(Comparator.comparing((Voice voice) -> !feminina(voice))
+            .thenComparing(voice -> -voice.getQuality()).thenComparing(Voice::getName));
+        return found;
+    }
+
+    /** O Android não tem este dado. Alguns fabricantes escrevem no nome ou nas características. */
+    static boolean feminina(Voice voice) {
+        return (voice.getName() + voice.getFeatures()).toLowerCase(Locale.ROOT).contains("female");
+    }
+
+    private void usar(String name) {
+        List<Voice> found = doBrasil();
+        if (found.isEmpty()) return;
+        Voice chosen = found.get(0);
+        for (Voice voice : found) if (voice.getName().equals(name)) chosen = voice;
+        fala.setVoice(chosen);
     }
 
     private boolean preparar() {
         if (fala.setLanguage(BRASIL) < TextToSpeech.LANG_AVAILABLE) return false;
-        Set<Voice> voices = fala.getVoices();
-        Voice best = null;
-        // Uma voz que funciona sem internet, para a resposta não sair do celular.
-        for (Voice voice : voices == null ? Set.<Voice>of() : voices) {
-            if (!voice.getLocale().equals(BRASIL) || voice.isNetworkConnectionRequired()) continue;
-            if (best == null || voice.getQuality() > best.getQuality()) best = voice;
-        }
-        if (best != null) fala.setVoice(best);
         fala.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override
             public void onStart(String id) {}
@@ -231,6 +271,7 @@ final class Voz {
         cancelar();
         calar();
         pedido++;
+        esperando.clear();
         if (fala != null) fala.shutdown();
         fala = null;
     }

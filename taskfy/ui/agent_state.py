@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
+from taskfy.core.persona import DEFAULT_NAME
+
 IDLE, LISTENING, THINKING, SPEAKING, WAITING, ERROR = "idle", "listening", "thinking", "speaking", "waiting", "error"
 TEXTS = {
     IDLE: "Em repouso",
@@ -35,6 +37,7 @@ class AgentState(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.state, self.agent, self.source = IDLE, "", ""
+        self.name = DEFAULT_NAME  # Of who the eye is.
         self._sources: dict[str, tuple[str, str]] = {}
         # A signal reaches the interface thread wherever `show` was called from.
         self._told.connect(self._receive, Qt.ConnectionType.AutoConnection)
@@ -42,6 +45,11 @@ class AgentState(QObject):
         self._calm.setSingleShot(True)
         self._calm.setInterval(ERROR_MS)
         self._calm.timeout.connect(self._forget_errors)
+
+    def rename(self, name: str) -> None:
+        if name != self.name:
+            self.name = name
+            self.changed.emit()
 
     def show(self, state: str, *, agent: str | None = None, source: str = "voice") -> None:
         if state not in TEXTS:

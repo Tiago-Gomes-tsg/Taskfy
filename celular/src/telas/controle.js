@@ -109,7 +109,7 @@ function build(peer, act) {
   const programs = button('Abrir um programa', () => openProgram(peer, act), { icon: 'search', class: 'btn btn-secondary w-100 mb-3' })
   const windows = button('Janelas abertas', () => showWindows(peer), { icon: 'table', class: 'btn btn-secondary w-100 mb-2' })
   const view = button('Ver a tela', () => showScreen(peer), { icon: 'image', class: 'btn btn-secondary w-100 mb-3' })
-  const shortcuts = h('div', { class: 'lista' }, [['gamepad', 'Jogos da Steam', 'jogos'], ['image', 'Papel de parede', 'papeis'], ['headphones', 'Spotify', 'spotify']].map(([name, title, page]) =>
+  const shortcuts = h('div', { class: 'lista' }, [['routine', 'Rotinas', 'rotinas'], ['gamepad', 'Jogos da Steam', 'jogos'], ['image', 'Papel de parede', 'papeis'], ['headphones', 'Spotify', 'spotify']].map(([name, title, page]) =>
     row({ name, title, onclick: () => { location.hash = `#/${page}` } })))
   const facts = h('p', { class: 'text-secondary', role: 'status' })
   const warning = h('div', { role: 'alert' })

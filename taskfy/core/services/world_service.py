@@ -16,6 +16,8 @@ from urllib.parse import urlencode
 
 from taskfy.core.errors import TaskfyError, ValidationError
 from taskfy.core.services.settings_service import SettingsService
+from taskfy.core.time_utils import local_today
+from taskfy.integrations import forecast
 from taskfy.integrations.world import client
 
 if TYPE_CHECKING:
@@ -108,6 +110,18 @@ class WorldService:
     def remove_norway(self) -> None:
         self._norway = ("", 0.0)
         self.settings.delete_secret(NORWAY_SECRET)
+
+    def forecast(self, place: dict) -> forecast.Forecast:
+        """Today in one city, kept for an hour. A copy of another day is not today's weather."""
+        name = f"forecast-{place['lat']:.1f}-{place['lon']:.1f}"
+        data, _at, problem = self._fetch(name, forecast.url(place), HOUR)
+        seen = forecast.read(data)
+        if seen.day != local_today().isoformat() and not problem:
+            data, _at, problem = self._fetch(name, forecast.url(place), 0)
+            seen = forecast.read(data)
+        if seen.day != local_today().isoformat() and problem:
+            raise ValidationError(problem)
+        return seen
 
     # Data. These run in a thread.
 

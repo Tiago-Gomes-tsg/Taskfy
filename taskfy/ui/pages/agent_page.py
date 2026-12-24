@@ -626,11 +626,11 @@ class AgentPage(QWidget):
             empty.action_requested.connect(self.remote.poll)
         elif installed:
             project = next((item for item in self.service.list_projects() if item.id == self.project_id), None)
-            place = f" Ele trabalha na pasta {project.folder}." if project and project.folder else ""
+            place = f" Eu trabalho na pasta {project.folder}." if project and project.folder else ""
             empty = EmptyState(
-                f"Nova conversa em {project.name}" if project else "O que vamos fazer?",
+                f"Nova conversa em {project.name}" if project else f"Sou a {self.state.name}. O que vamos fazer?",
                 f"Peça para tocar uma música, abrir um programa, estudar um Caderno ou organizar o dia.{place}"
-                " Antes de apagar, fechar ou enviar algo, ele pede a sua confirmação.",
+                " Antes de apagar, fechar ou enviar algo, eu peço a sua confirmação.",
                 projection=False,
             )
         elif self.remote:

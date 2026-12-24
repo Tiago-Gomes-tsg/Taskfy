@@ -1,8 +1,9 @@
-// Os dados ao vivo do globo. O que é leve vem direto das fontes públicas. O que é pesado vem do computador, já resumido.
+// Os dados ao vivo do globo, direto das fontes públicas. Com um computador ligado, o que é pesado vem dele, já resumido.
 // A leitura das respostas repete a de taskfy/integrations/world/sources.py.
 import * as conexao from '../conexao.js'
-import { readJson, readText } from '../internet.js'
+import { read as readSite, readJson, readText } from '../internet.js'
 import desenho from '../mundo.json'
+import { read as readGrib } from './grib.js'
 
 const MINUTE = 60
 const HOUR = 3600
@@ -14,7 +15,7 @@ const seconds = (text) => Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(text) ? text : `
 
 export const LAYERS = [
   { key: 'planes', title: 'Aviões', about: 'Perto de onde você olha, e os militares do mundo. Vermelho é emergência.' },
-  { key: 'ships', title: 'Navios', pc: true, every: 3 * MINUTE, about: 'Mar Báltico ao vivo, e navios que informam o tempo no resto do mundo.' },
+  { key: 'ships', title: 'Navios', every: 3 * MINUTE, about: 'Mar Báltico ao vivo, e navios que informam o tempo no resto do mundo.' },
   { key: 'satellites', title: 'Satélites', every: 12 * HOUR, about: 'Estações espaciais e os mais brilhantes.' },
   { key: 'quakes', title: 'Terremotos', every: 5 * MINUTE, about: 'De 2,5 ou mais, nas últimas 24 horas.' },
   { key: 'events', title: 'Incêndios, vulcões e tempestades', every: HOUR, about: 'O que a NASA acompanha agora.' },
@@ -113,6 +114,38 @@ export const readSatellites = careful((csv) => {
 export const readShips = careful(({ rows }) => rows.map(([name, lon, lat, speed, heading, when, kind, raw], index) =>
   ({ ...raw, id: raw.id ?? `mar-${index}`, name, lon, lat, speed, heading, when, kind, size: 0.5 })))
 
+// Os navios chegam como os do computador: linhas de nome, lugar, velocidade, rumo, hora, cor e o resto.
+const SHIP_LIFE = 6 * HOUR
+const shipColor = (code) => ({ 6: 1, 7: 2, 8: 3 })[Math.floor(number(code) / 10)] ?? 0
+
+export const readShipNames = careful((answer) => new Map(answer.map((item) => [item.mmsi, {
+  name: (item.name ?? '').trim(), type: number(item.shipType), destination: (item.destination ?? '').trim(), callsign: (item.callSign ?? '').trim(),
+}])))
+
+export const readBalticShips = careful((answer, names) => answer.features.map(({ geometry, properties: info }) => {
+  const about = names.get(info.mmsi) ?? {}
+  // 102,3 nós e 360 graus querem dizer que o navio não informa.
+  const [speed, course] = [number(info.sog), number(info.cog)]
+  return [about.name || `Navio ${info.mmsi}`, ...geometry.coordinates.slice(0, 2), speed < 102 ? speed * 0.514444 : 0, course < 360 ? course : 0,
+    number(info.timestampExternal) / 1000, shipColor(about.type), { id: info.mmsi, source: 'Fintraffic', ...about }]
+}))
+
+/** Navios de qualquer mar que informam o tempo. O boletim esconde o nome e arredonda o lugar. */
+export const readFarShips = careful((page, at) => {
+  if (!page.includes('Ship Observations Report')) throw new Error('outra página')
+  const seen = new Map()
+  for (const [, line] of page.matchAll(/<span[^>]*>\s*(SHIP\s[^<]*)<\/span>/g)) {
+    const parts = line.trim().split(/\s+/)
+    if (parts.length < 15 || seen.has(`${parts[2]}/${parts[3]}`)) continue
+    const value = (index) => (parts[index] === '-' ? null : Number(parts[index]))
+    let when = new Date(at * 1000).setUTCHours(Number(parts[1]), 0, 0, 0) / 1000
+    if (when > at + 600) when -= 24 * HOUR
+    seen.set(`${parts[2]}/${parts[3]}`, ['Navio em alto-mar', Number(parts[3]), Number(parts[2]), 0, 0, when, 4,
+      { source: 'NOAA', wind: value(5), waves: value(7), air: value(11), water: value(12) }])
+  }
+  return [...seen.values()]
+})
+
 const bytes = (text, Kind) => new Kind(Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0)).buffer)
 /** Linhas de 90° a -90° e colunas de 0° a 358° leste, de 2 em 2 graus. */
 export const GRID = { rows: 91, columns: 180, step: 2 }
@@ -124,6 +157,53 @@ export const readWeather = careful((answer) => ({
   east: Float32Array.from(bytes(answer.east, Int8Array), (value) => value / 2),
   north: Float32Array.from(bytes(answer.north, Int8Array), (value) => value / 2),
 }))
+
+function pack(values, Kind) {
+  const all = new Uint8Array(Kind.from(values).buffer)
+  let text = ''
+  for (let at = 0; at < all.length; at += 8192) text += String.fromCharCode(...all.subarray(at, at + 8192))
+  return btoa(text)
+}
+
+/** Fica com um valor a cada dois graus, no mesmo formato em que o computador manda. */
+function shrink(grid, scale, Kind) {
+  const [low, high] = Kind === Int8Array ? [-128, 127] : [0, 255]
+  const small = []
+  for (let row = 0; row < GRID.rows; row += 1) {
+    for (let column = 0; column < GRID.columns; column += 1) {
+      small.push(Math.min(high, Math.max(low, Math.round(grid[row * GRID.step * 360 + column * GRID.step] * scale) || 0)))
+    }
+  }
+  return pack(small, Kind)
+}
+
+export const readForecast = careful((data) => {
+  const found = {}
+  // A temperatura do chão vem antes da do ar, a 2 metros.
+  for (const map of readGrib(data)) if (map.instant && map.rows === 181 && map.columns === 360) found[map.code] = map.values
+  return {
+    temperature: shrink(found['0/0'].map((value) => value - 273.15), 1, Int8Array), rain: shrink(found['1/7'], 36000, Uint8Array),
+    clouds: shrink(found['6/1'], 1, Uint8Array), east: shrink(found['2/2'], 2, Int8Array), north: shrink(found['2/3'], 2, Int8Array),
+  }
+})
+
+export const readAurora = careful((answer) => {
+  const grid = new Float32Array(181 * 360)
+  for (const [longitude, latitude, chance] of answer.coordinates) grid[(90 - latitude) * 360 + longitude % 360] = chance
+  return { taken: seconds(answer['Forecast Time']), aurora: shrink(grid, 1, Uint8Array) }
+})
+
+/** O endereço da previsão para a hora pedida, na rodada publicada `back` vezes atrás, e a hora exata dela. */
+export function forecastRun(target, at, back) {
+  // O modelo roda a cada 6 horas, e cada rodada leva umas 4 horas para sair.
+  const run = (Math.floor((at - 3.7 * HOUR) / 21600) - back) * 21600
+  const ahead = Math.max(3, Math.round((target - run) / 10800) * 3)
+  const [day, hour] = [new Date(run * 1000).toISOString().slice(0, 10).replaceAll('-', ''), new Date(run * 1000).toISOString().slice(11, 13)]
+  const options = new URLSearchParams({ dir: `/gfs.${day}/${hour}/atmos`, file: `gfs.t${hour}z.pgrb2.1p00.f${String(ahead).padStart(3, '0')}` })
+  for (const name of ['UGRD', 'VGRD', 'TMP', 'PRATE', 'TCDC']) options.set(`var_${name}`, 'on')
+  for (const name of ['10_m_above_ground', '2_m_above_ground', 'surface', 'entire_atmosphere']) options.set(`lev_${name}`, 'on')
+  return [`https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_1p00.pl?${options}`, run + ahead * HOUR]
+}
 
 export function sample(grid, longitude, latitude) {
   const x = ((longitude % 360) + 360) % 360 / GRID.step
@@ -137,17 +217,17 @@ export function sample(grid, longitude, latitude) {
 // Pedidos. Cada resposta fica guardada, para o globo abrir na hora e funcionar sem internet.
 
 const computer = () => conexao.peers().find((peer) => conexao.isOnline(peer.id))
-export const hasComputer = () => Boolean(computer())
 
-async function fromComputer(path) {
+/** O computador ligado responde menor e já lido. Sem ele, ou se ele não souber, o celular busca sozinho. */
+async function either(path, direct) {
   const peer = computer()
-  if (!peer) throw new Error('Precisa do Taskfy aberto no computador.')
-  try {
-    return await conexao.ask(peer.id, 'GET', `/mundo/${path}`)
-  } catch (error) {
-    if (error.status === 404) throw new Error(`Atualize o Taskfy em ${peer.name} para ver isto aqui.`, { cause: error })
-    throw error
+  if (peer) {
+    try {
+      const answer = await conexao.ask(peer.id, 'GET', `/mundo/${path}`)
+      if (!answer.problem) return answer
+    } catch { /* Um Taskfy antigo, ou desligado agora há pouco. */ }
   }
+  return direct()
 }
 
 async function json(url) {
@@ -161,19 +241,41 @@ const ASK = {
   quakes: async () => ({ items: readQuakes(await json('https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson')) }),
   events: async () => ({ items: readEvents(await json('https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=500')) }),
   launches: async () => ({ items: readLaunches(await json('https://ll.thespacedevs.com/2.3.0/launches/upcoming/?limit=20&hide_recent_previous=true'), now()) }),
-  ships: async () => { const answer = await fromComputer('navios'); return { items: readShips(answer), taken: answer.taken } },
+  ships: async () => { const answer = await either('navios', ships); return { items: readShips(answer), taken: answer.taken } },
   async satellites() {
     // A CelesTrak bloqueia uma casa que pede a mesma lista muitas vezes, então a do computador vem antes.
-    if (hasComputer()) {
-      try {
-        const answer = await fromComputer('satelites')
-        return { items: answer.rows.map(([name, id, ...values]) => satellite(id, name, values)), taken: answer.taken }
-      } catch { /* O computador não sabe responder: pede direto. */ }
-    }
-    const lists = []
-    for (const group of ['stations', 'visual']) lists.push(...readSatellites((await readText(CELESTRAK + group)).text))
-    return { items: [...new Map(lists.map((item) => [item.id, item])).values()] }
+    const answer = await either('satelites', async () => {
+      const lists = []
+      for (const group of ['stations', 'visual']) lists.push(...readSatellites((await readText(CELESTRAK + group)).text))
+      return { items: [...new Map(lists.map((item) => [item.id, item])).values()], taken: now() }
+    })
+    return answer.items ? answer : { items: answer.rows.map(([name, id, ...values]) => satellite(id, name, values)), taken: answer.taken }
   },
+}
+
+async function ships() {
+  const at = now()
+  const names = await fresh('nomes-dos-navios', 6 * HOUR, async () => ({ list: [...readShipNames(await json('https://meri.digitraffic.fi/api/ais/v1/vessels'))] }))
+    .catch(() => ({ list: [] })) // Sem os nomes, os navios ainda aparecem.
+  const parts = await Promise.allSettled([
+    json('https://meri.digitraffic.fi/api/ais/v1/locations').then((answer) => readBalticShips(answer, new Map(names.list))),
+    readText('https://www.ndbc.noaa.gov/ship_obs.php?uom=M&time=2').then(({ text }) => readFarShips(text, at)),
+  ])
+  if (parts.every((part) => part.status === 'rejected')) throw parts[0].reason
+  const rows = parts.flatMap((part) => part.value ?? []).filter(([, , , , , when]) => when > at - SHIP_LIFE && when < at + 600)
+  return { rows, taken: rows.reduce((last, row) => Math.max(last, row[5]), 0) || at }
+}
+
+async function forecast(hours) {
+  let problem
+  for (let back = 0; back < 4; back += 1) {
+    const [url, taken] = forecastRun(now() + hours * HOUR, now(), back)
+    try {
+      const { bytes: data } = await readSite(url)
+      return { ...readForecast(data), taken }
+    } catch (error) { problem = error } // A rodada mais nova pode ainda não ter saído.
+  }
+  throw problem
 }
 
 const store = () => caches.open('mundo')
@@ -205,7 +307,7 @@ async function fresh(key, every, ask) {
     return value
   } catch (error) {
     // Quem recusa é deixado em paz por um tempo.
-    if (!error.message.includes('computador')) refused.set(key, { until: now() + 2 * MINUTE, problem: error.message })
+    refused.set(key, { until: now() + 2 * MINUTE, problem: error.message })
     if (!old) throw error
     return { ...old, problem: error.message }
   }
@@ -230,14 +332,14 @@ export async function route(callsign) {
 }
 
 export async function weather(hours = 0) {
-  const answer = await fresh(`tempo-${hours}`, HOUR, () => fromComputer(`tempo?horas=${hours}`))
+  const answer = await fresh(`tempo-${hours}`, HOUR, () => either(`tempo?horas=${hours}`, () => forecast(hours)))
   // Uma previsão velha demais mostraria o tempo de ontem como o de agora.
   if (Math.abs(answer.taken - now() - hours * HOUR) > 6 * HOUR) throw new Error(answer.problem ?? 'A previsão guardada é antiga.')
   return { ...answer, data: readWeather(answer) }
 }
 
 export async function aurora() {
-  const answer = await fresh('aurora', 15 * MINUTE, () => fromComputer('aurora'))
+  const answer = await fresh('aurora', 15 * MINUTE, () => either('aurora', async () => readAurora(await json('https://services.swpc.noaa.gov/json/ovation_aurora_latest.json'))))
   if (now() - answer.taken > 3 * HOUR) throw new Error(answer.problem ?? 'A previsão guardada é antiga.')
   return { ...answer, data: { aurora: Float32Array.from(bytes(answer.aurora, Uint8Array)) } }
 }

@@ -1,0 +1,151 @@
+// O resumo do dia: tarefas, treino, tempo e estudo, sem IA e sem precisar do computador.
+// As frases são as de taskfy/core/services/briefing_service.py, e testes/resumo.test.js compara as duas.
+import * as academia from './academia.js'
+import { fold } from './adicionar.js'
+import * as conexao from './conexao.js'
+import * as dados from './dados.js'
+import * as persona from './persona.js'
+import * as regras from './regras.js'
+import { addDays, dayKey, daysBetween } from './tempo.js'
+import trilha from './trilha.json' with { type: 'json' }
+
+const HOUR = 3600_000
+const LONGEST_NAME = 70
+const WEEKDAYS = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado']
+const SKY = [[0, 'Céu limpo'], [2, 'Sol com algumas nuvens'], [3, 'Tempo nublado'], [48, 'Tem neblina'], [57, 'Tem garoa'], [67, 'Tem chuva'], [77, 'Tem neve'], [82, 'Tem pancadas de chuva'], [86, 'Tem neve']]
+
+const count = (number, one, many) => `${number} ${number === 1 ? one : many}`
+const two = (number) => String(number).padStart(2, '0')
+function quoted(text) {
+  const letters = [...text.trim().split(/\s+/).join(' ')]
+  return `“${letters.length <= LONGEST_NAME ? letters.join('') : `${letters.slice(0, LONGEST_NAME).join('').trimEnd()}…`}”`
+}
+
+// Tempo
+
+export const home = () => dados.get('world')?.home ?? null
+export const setHome = (place) => dados.set('world', { ...dados.get('world'), home: place })
+const spotOf = (place) => `${place.lat.toFixed(1)}/${place.lon.toFixed(1)}`
+
+export function weatherText(place, { now, high, low, rain, code }) {
+  const chance = `${rain}% de chance de chuva`
+  const ending = rain >= 50 ? `, com ${chance}. Leve guarda-chuva.` : rain >= 20 ? `, com ${chance}.` : '.'
+  const sky = SKY.find(([limit]) => code <= limit)?.[1] ?? 'Tem tempestade'
+  return `Em ${place.split(',')[0]} faz ${now} ${Math.abs(now) === 1 ? 'grau' : 'graus'}, com máxima de ${high} e mínima de ${low}. ${sky} hoje${ending}`
+}
+
+export function readForecast(answer) {
+  try {
+    const day = Object.fromEntries(Object.entries(answer.daily).map(([name, values]) => [name, values[0]]))
+    const whole = (value) => {
+      if (!Number.isFinite(value)) throw new Error('Falta um número.')
+      return Math.floor(value + 0.5)
+    }
+    return {
+      day: day.time, now: whole(answer.current.temperature_2m), high: whole(day.temperature_2m_max), low: whole(day.temperature_2m_min),
+      rain: whole(day.precipitation_probability_max ?? 0), code: whole(day.weather_code),
+    }
+  } catch (error) {
+    throw new Error('O site da previsão respondeu de um jeito que o Taskfy não entende.', { cause: error })
+  }
+}
+
+/** A previsão guardada, se for de hoje e da cidade escolhida. Vale também sem internet. */
+export function weather(today = new Date()) {
+  const kept = dados.get('forecast')
+  return kept && home() && kept.spot === spotOf(home()) && kept.day === dayKey(today) ? kept : null
+}
+
+/** Busca a previsão quando a guardada tem mais de uma hora. Sem cidade não há o que buscar. */
+export async function lookWeather() {
+  const place = home()
+  if (!place || (weather() && Date.now() - weather().at >= 0 && Date.now() - weather().at < HOUR)) return
+  let reply
+  try {
+    reply = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${place.lat.toFixed(1)}&longitude=${place.lon.toFixed(1)}&current=temperature_2m`
+      + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1', { signal: AbortSignal.timeout(15_000) })
+  } catch (error) {
+    throw new Error('Sem internet para ver a previsão.', { cause: error })
+  }
+  if (!reply.ok) throw new Error('O site da previsão não respondeu. Tente mais tarde.')
+  await dados.set('forecast', { ...readForecast(await reply.json()), spot: spotOf(place), at: Date.now() })
+}
+
+// Frases
+
+function tasksLine(now) {
+  const open = regras.tasks().map((task) => [task, regras.dueOf(task)]).filter(([, due]) => due)
+  const late = open.filter(([, due]) => due < now)
+  const today = open.filter(([, due]) => due >= now && daysBetween(now, due) === 0)
+  if (!late.length && !today.length) return 'Nenhuma tarefa vence hoje.'
+  if (!today.length) return `Nada vence hoje, mas você tem ${count(late.length, 'tarefa atrasada', 'tarefas atrasadas')}. Comece por ${quoted(late[0][0].title)}.`
+  const [first, due] = today[0]
+  const wholeDay = due.getHours() === 23 && due.getMinutes() === 59
+  const which = today.length === 1 && !late.length ? 'É' : 'A primeira de hoje é'
+  return `Você tem ${count(today.length, 'tarefa', 'tarefas')} para hoje${late.length ? ` e ${count(late.length, 'atrasada', 'atrasadas')}` : ''}. `
+    + `${which} ${quoted(first.title)}${wholeDay ? '' : `, às ${two(due.getHours())}:${two(due.getMinutes())}`}.`
+}
+
+function gymLine(now) {
+  const workout = academia.workoutFor(now)
+  if (workout) {
+    const done = academia.today().length
+    if (done) return `Você já fez ${count(done, 'série', 'séries')} hoje. O treino é ${quoted(workout.name)}.`
+    const size = academia.items(workout.uid).length
+    return `Hoje é dia de ${quoted(workout.name)}${size ? `, com ${count(size, 'exercício', 'exercícios')}` : ''}.`
+  }
+  for (let ahead = 1; ahead < 8; ahead += 1) {
+    const day = addDays(now, ahead)
+    const next = academia.workoutFor(day)
+    if (next) {
+      const weekend = [0, 6].includes(day.getDay())
+      return `Hoje não tem treino marcado. O próximo é ${quoted(next.name)}, ${ahead === 1 ? 'amanhã' : `${weekend ? 'no' : 'na'} ${WEEKDAYS[day.getDay()]}`}.`
+    }
+  }
+  return ''
+}
+
+/** O livro deixado no meio mais recentemente. */
+async function lastRead() {
+  const middle = (item) => item.progress_percent > 0 && item.progress_percent < 100
+  const reading = dados.list('reading').filter(middle)
+  const files = new Map(reading.length ? (await conexao.library()).map((item) => [item.sha256, item.title]) : [])
+  return [...dados.list('online').filter(middle), ...reading.filter((item) => files.has(item.sha256)).map((item) => ({ ...item, title: files.get(item.sha256) }))]
+    .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))[0]
+}
+
+async function studyLine(now) {
+  const due = new Map()
+  for (const card of regras.dueCards(null, now)) due.set(card.deck_id, (due.get(card.deck_id) ?? 0) + 1)
+  const order = (a, b) => b.due - a.due || (fold(a.name) < fold(b.name) ? -1 : 1)
+  const decks = [...due].map(([uid, number]) => ({ name: dados.find(uid).name, due: number })).sort(order)
+  if (decks.length) {
+    const all = decks.reduce((sum, deck) => sum + deck.due, 0)
+    const text = `Para estudar, ${count(all, 'cartão espera', 'cartões esperam')} revisão`
+    return decks.length === 1 ? `${text}, de ${quoted(decks[0].name)}.` : `${text}. Comece por ${quoted(decks[0].name)}, que tem ${decks[0].due}.`
+  }
+  const book = await lastRead()
+  if (book) return `Para estudar, continue ${quoted(book.title)}. Você parou em ${book.progress_percent}%.`
+  const learned = new Set(dados.list('step').filter((item) => item.done && item.key.startsWith('lesson:')).map((item) => item.key.slice(7)))
+  const next = trilha.lessons.find((lesson) => !learned.has(lesson.key))
+  if (learned.size && next) return `Para estudar, a próxima etapa de Segurança é ${quoted(next.title.replace(/^.*?\. /, ''))}.`
+  return 'Nenhum cartão para revisar hoje.'
+}
+
+/** Cada linha é { key, text, spoken }. O que só avisa o que falta é escrito, e não falado. */
+export async function lines({ seen = weather(), problem = '', now = new Date() } = {}) {
+  const place = home()
+  const sky = !place ? 'Escolha a sua cidade para saber o tempo.' : seen ? weatherText(place.name, seen) : problem || 'Vendo a previsão…'
+  return [
+    { key: 'tasks', text: tasksLine(now), spoken: true },
+    { key: 'gym', text: gymLine(now), spoken: true },
+    { key: 'weather', text: sky, spoken: Boolean(place && seen) },
+    { key: 'study', text: await studyLine(now), spoken: true },
+  ].filter((line) => line.text)
+}
+
+export function speech(all, now = new Date()) {
+  const hour = now.getHours()
+  const hello = hour >= 5 && hour < 12 ? 'Bom dia.' : hour >= 12 && hour < 18 ? 'Boa tarde.' : 'Boa noite.'
+  return [hello, `Aqui é a ${persona.name()}.`, ...all.filter((line) => line.spoken).map((line) => line.text)].join(' ')
+}

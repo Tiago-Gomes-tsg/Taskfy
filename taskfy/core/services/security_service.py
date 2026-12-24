@@ -3,18 +3,21 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 
-from taskfy.core.cyber import lessons, protection, reading, targets
+from taskfy.core.cyber import defenses, lessons, protection, reading, rooms, targets
+from taskfy.core.cyber.defenses import Defense
 from taskfy.core.cyber.protection import Check
 from taskfy.core.cyber.targets import Authorization, Target
 from taskfy.core.errors import ValidationError
 from taskfy.core.repositories.security_repository import SecurityRepository
 from taskfy.core.services.flashcard_service import FlashcardService
 from taskfy.core.services.settings_service import SettingsService
+from taskfy.integrations.cyber import defenses as defense_tools
 from taskfy.integrations.cyber import network, programs, windows
-from taskfy.integrations.cyber.practice import PracticeSite
+from taskfy.integrations.cyber.practice import PracticeSite, query_problem
 
 LEARNED_KEY = "security.lessons"
 PRACTICE_KEY = "security.practice"
@@ -44,6 +47,7 @@ class SecurityService:
         self.flashcards = flashcards
         self.scripts_dir = scripts_dir
         self.stop = Event()
+        self.stop_defense = Event()
         self.practice = PracticeSite()
         for kind in ("lesson", "challenge"):
             self._steps(kind)  # So that the other devices see them before this page is opened.
@@ -180,6 +184,27 @@ class SecurityService:
         self.practice.solved |= self.solved()
         return self.practice.start()
 
+    def room_steps(self, room: rooms.Room) -> set[int]:
+        """The goals of a room that were reached. The training site tells about its own flaws."""
+        kept, solved = self.scans.steps("room"), self.solved()
+        return {
+            index for index, task in enumerate(room.tasks)
+            if (task.challenge in solved if task.challenge else room.step(index) in kept)
+        }
+
+    def answer(self, room: rooms.Room, index: int, text: str) -> str:
+        """What is wrong with an answer, or nothing when it is right and was kept."""
+        task = room.tasks[index]
+        if not text.strip():
+            return "Escreva a sua resposta."
+        if task.check == rooms.QUERY:
+            problem = query_problem(text)
+        else:
+            problem = "" if rooms.right(task, text) else "Ainda não é isso. Tente de novo ou peça uma dica."
+        if not problem:
+            self.scans.set_steps("room", {room.step(index)})
+        return problem
+
     def set_learned(self, key: str, done: bool) -> None:
         self._steps("lesson")
         self.scans.set_steps("lesson", {key}, done)
@@ -195,6 +220,45 @@ class SecurityService:
             if source.suffix in SCRIPT_KINDS and not copy.exists():
                 shutil.copyfile(source, copy)
         return sorted(path for path in self.scripts_dir.iterdir() if path.suffix.lower() in SCRIPT_KINDS)
+
+    # Protection tools
+
+    def defense_ready(self, defense: Defense) -> bool:
+        return bool(defense_tools.find(defense))
+
+    def install_defense(self, defense: Defense) -> None:
+        self._need_internet()
+        defense_tools.install(defense)
+
+    def remove_defense(self, defense: Defense) -> None:
+        defense_tools.remove(defense)
+
+    def exercise(self, defense: Defense) -> Path:
+        return defense_tools.prepare(defense, self.scripts_dir.parent / "treino-protecao" / defense.key)
+
+    def exercise_file(self, defense: Defense) -> Path:
+        """The file of the exercise that the person changes."""
+        return self.exercise(defense) / next(iter(defense.files))
+
+    def defend(self, defense: Defense, folder: Path | None = None) -> list[Check]:
+        """Run a tool on a folder, or on its exercise when no folder is given."""
+        path = defense_tools.find(defense)
+        if not path:
+            raise ValidationError(f"{defense.name} não está neste PC.")
+        if defense.internet:
+            self._need_internet()
+        rule = None
+        if defense.key == "yara":
+            rule = self.exercise_file(defense)
+            folder = folder or rule.parent / "arquivos"
+        elif defense.files:
+            folder = folder or self.exercise(defense)
+        if defense.folder and (folder is None or not folder.is_dir()):
+            raise ValidationError("Escolha uma pasta que exista.")
+        self.stop_defense.clear()
+        code, text = defense_tools.run(defense_tools.command(defense, path, folder, rule), self.stop_defense)
+        checks = defenses.READERS[defense.key](code, text)
+        return [replace(check, value=defenses.shown_inside(check.value, folder)) for check in checks] if folder else checks
 
     # OpenHack
 

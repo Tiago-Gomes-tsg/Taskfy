@@ -1,7 +1,9 @@
 import './estilo.css'
 import * as aparencia from './aparencia.js'
+import * as companhia from './companhia.js'
 import * as conexao from './conexao.js'
 import * as dados from './dados.js'
+import * as guardar from './guardar.js'
 import { sendSometimes } from './saude.js'
 import { answerTouches, h, icon, iconButton, keepRows, loading, move } from './tela.js'
 import * as agente from './telas/agente.js'
@@ -30,6 +32,7 @@ import * as papeis from './telas/papeis.js'
 import * as plugins from './telas/plugins.js'
 import * as relatorio from './telas/relatorio.js'
 import * as revisar from './telas/revisar.js'
+import * as rotinas from './telas/rotinas.js'
 import * as seguranca from './telas/seguranca.js'
 import * as spotify from './telas/spotify.js'
 import * as tarefas from './telas/tarefas.js'
@@ -39,7 +42,7 @@ import * as academia from './telas/academia.js'
 // parent (para onde o voltar vai), actions, full (sem a barra de baixo) e still (não se redesenha sozinha).
 const views = {
   academia, hoje, tarefas, estudar, arquivos, mais, mundo, musica, anime, assistir, aparelhos, cadernos, calendario, categorias, ferramentas, foco, leitor, ler, lixeira,
-  relatorio, revisar, agente, conversa, plugins, camera, seguranca, controle, jogos, papeis, spotify,
+  relatorio, revisar, agente, conversa, plugins, camera, seguranca, controle, jogos, papeis, rotinas, spotify,
 }
 const tabs = [['hoje', 'Hoje', 'home'], ['tarefas', 'Tarefas', 'tasks'], ['estudar', 'Estudar', 'copy'], ['arquivos', 'Arquivos', 'folder'], ['mais', 'Mais', 'more']]
 
@@ -83,6 +86,7 @@ async function show({ keep = false } = {}) {
   if (address !== shown) move(body, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], 140)
   if (address !== shown) app.focus({ preventScroll: true })
   shown = address
+  companhia.arrive()
 }
 
 /** O título pode depender do que a tela acabou de buscar. */
@@ -145,6 +149,7 @@ async function start() {
     if (files || status !== before || location.hash === '#/aparelhos') refresh()
   })
   answerTouches()
+  companhia.start()
   window.addEventListener('hashchange', () => {
     document.querySelectorAll('dialog[open]').forEach((dialog) => dialog.close())
     show()
@@ -154,9 +159,9 @@ async function start() {
     refresh()
     conexao.sync()
   })
-  setInterval(() => document.hidden || conexao.sync(), 30_000)
+  setInterval(() => document.hidden || conexao.sync().then(guardar.run), 30_000)
   await show()
-  conexao.sync().then(sendSometimes)
+  conexao.sync().then(sendSometimes).then(guardar.run)
 }
 
 start()

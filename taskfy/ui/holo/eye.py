@@ -64,14 +64,16 @@ class EyeDrawing:
     """One size of the eye. What does not move is worked out only once."""
 
     WIDTH = 1.62  # Half of the eye, when half of the height of the picture is 1.
+    FEW = 18  # With fewer lines, only the lids, the iris and the pupil can be understood.
 
     def __init__(self, columns: int, rows: int, cell: tuple[int, int]):
         self.shape = rows, columns
-        self.thick = 2 / rows  # The height of one character.
-        half = rows * cell[1] / 2
+        self.plain = rows < self.FEW
+        half = rows * cell[1] / 2 * (1.16 if self.plain else 1)  # Without the instruments the eye fills the picture.
+        self.thick = cell[1] / half  # The height of one character.
         self.x, self.y = np.meshgrid(
             ((np.arange(columns) + 0.5) * cell[0] - columns * cell[0] / 2) / half,
-            1 - (np.arange(rows) + 0.5) * cell[1] / half,
+            (rows / 2 - np.arange(rows) - 0.5) * cell[1] / half,
         )
         inside = np.clip(1 - (self.x / self.WIDTH) ** 2, 0, 1)
         self.arch = inside**0.85  # From the corner of the eye to the middle.
@@ -96,12 +98,13 @@ class EyeDrawing:
         y = self.y - gaze[1]
         far, angle = np.hypot(x, y), np.arctan2(y, x)
         iris = 0.60
-        light = np.where(sees & (self.grain > 0.72), 0.10, 0.0) + np.where(sees, 0.03, 0.0)
+        light = np.where(sees & (self.grain > 0.72), 0.0 if self.plain else 0.10, 0.0) + np.where(sees, 0.03, 0.0)
         body = self._iris(variation.iris, far / iris, angle, turned, clock)
         edge = self._edge(variation.iris, x, y, far, angle, turned)
         in_iris = edge < iris
         hot = in_iris * np.clip(1 - far / iris, 0, 1) * 0.25
-        light = np.where(sees & in_iris, 0.12 + body * (0.30 + 0.28 * far / iris) + hot, light)
+        shine = 0.42 + body * 0.16 if self.plain else 0.12 + body * (0.30 + 0.28 * far / iris) + hot
+        light = np.where(sees & in_iris, shine, light)
         light = np.maximum(light, sees * line(edge - iris, thick * 1.0) * 1.0)
         if pose.pulse > 0.02:
             wave = 0.5 + 0.5 * np.cos((far / iris - clock * 1.5) * np.pi * 4)
@@ -109,10 +112,11 @@ class EyeDrawing:
         if pose.scan > 0.02:
             place = np.sin(clock * 2.3) * iris
             light += sees * in_iris * line(y - place, thick * 1.1) * 0.75 * pose.scan
-        size = pose.pupil + 0.07 * level * (pose.gather + pose.pulse)
+        size = pose.pupil * (1.25 if self.plain else 1) + 0.07 * level * (pose.gather + pose.pulse)
         dark = self._pupil(variation.pupil, x, y, far, size)
         light = np.where(sees & (dark < 1), 0.0, light)
-        light = np.maximum(light, sees * line((dark - 1) * size, thick * 0.8) * 0.85)
+        if not self.plain:
+            light = np.maximum(light, sees * line((dark - 1) * size, thick * 0.8) * 0.85)
         # The reflection stays where the light is, so the ball seems to turn below it.
         light = np.maximum(light, sees * line(np.hypot(x + 0.19 - gaze[0] * 0.2, y - 0.22), thick * 1.3) * 1.3)
 
@@ -129,7 +133,8 @@ class EyeDrawing:
             marks = np.where(slope > 0.28, sign("/"), np.where(slope < -0.28, sign("\\"), sign(flat)))
             signs = np.where(near, marks, signs)
         crease = 0.86 * opened * self.arch + 0.17
-        light = np.maximum(light, self.within * (self.arch > 0.3) * line(self.y - crease, thick * 0.55) * 0.42)
+        if not self.plain:
+            light = np.maximum(light, self.within * (self.arch > 0.3) * line(self.y - crease, thick * 0.55) * 0.42)
         if pose.alarm > 0.3:
             light, signs = self._break(light, signs, clock, pose.alarm)
         return light, signs, warm
@@ -168,13 +173,14 @@ class EyeDrawing:
         turn = (self.angle - turned) / (2 * np.pi)
         arc = line(around - 0.93, thick * 0.6) * (np.modf(turn * 3 + 60)[0] < 0.55) * 0.80
         ticks = line(around - 1.10, thick * 0.6) * (np.modf(-turn * 24 + 480)[0] < 0.35) * 0.50
-        light = np.maximum(arc, ticks)
+        light = np.zeros_like(arc) if self.plain else np.maximum(arc, ticks)
         if pose.gather > 0.02:
             bars = np.abs(np.sin(self.angle * 9 + clock * 3)) * np.abs(np.sin(self.angle * 5 - clock * 2))
             reach = np.abs(self.x) - self.WIDTH - 0.08
             wave = np.abs(self.y) < (0.10 + 0.75 * level) * (0.35 + 0.65 * np.abs(np.sin(self.x * 9 - np.sign(self.x) * clock * 6)))
             light = np.maximum(light, (reach > 0) * wave * 0.65 * pose.gather)
-            light = np.maximum(light, line(around - 1.10, thick) * bars * pose.gather * 0.8)
+            if not self.plain:
+                light = np.maximum(light, line(around - 1.10, thick) * bars * pose.gather * 0.8)
         warm = np.clip((around - 0.85) * 4, 0, 1) * 0.55
         return light, warm
 

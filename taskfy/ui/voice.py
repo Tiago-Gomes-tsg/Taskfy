@@ -84,7 +84,7 @@ class Speaker(QObject):
         if self._engine:
             return self._engine
         try:
-            from PySide6.QtTextToSpeech import QTextToSpeech
+            from PySide6.QtTextToSpeech import QTextToSpeech, QVoice
         except ImportError:
             return None
         # The newer voices of Windows, then the old ones.
@@ -95,8 +95,10 @@ class Speaker(QObject):
             voices = [voice for voice in engine.allVoices(None) if voice.locale().language() == QLocale.Language.Portuguese]
             if voices:
                 brazil = [voice for voice in voices if voice.locale().territory() == QLocale.Country.Brazil]
-                engine.setLocale((brazil or voices)[0].locale())
-                engine.setVoice((brazil or voices)[0])
+                # Who answers is a woman. Without a voice like that, any one that speaks Portuguese.
+                chosen = min(brazil or voices, key=lambda voice: voice.gender() != QVoice.Gender.Female)
+                engine.setLocale(chosen.locale())
+                engine.setVoice(chosen)
                 engine.stateChanged.connect(
                     lambda state: self.changed.emit(state in (QTextToSpeech.State.Speaking, QTextToSpeech.State.Synthesizing))
                 )

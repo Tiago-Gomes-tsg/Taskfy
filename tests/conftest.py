@@ -87,6 +87,16 @@ def asked_outside(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def said(monkeypatch):
+    """The computer must not speak because of a test."""
+    from taskfy.ui import voice
+
+    done: list[str] = []
+    monkeypatch.setattr(voice.Speaker, "say", lambda self, text: done.append(text) or True)
+    return done
+
+
+@pytest.fixture(autouse=True)
 def quiet_world(monkeypatch):
     """The globe must not ask the sites for data because of a test."""
     from taskfy.integrations.world import client

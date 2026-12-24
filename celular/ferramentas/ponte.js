@@ -117,6 +117,13 @@ export function ponte({ folder = '.ponte', discoveryPort = 47811 } = {}) {
       const reply = await openSite(options)
       return { url: reply.url, base64: Buffer.from(await reply.arrayBuffer()).toString('base64') }
     },
+    // Sem abrir o site: devolve um código de mentira.
+    async signIn({ port }) {
+      return { code: 'de-mentira', port }
+    },
+    async cancelSignIn() {
+      return {}
+    },
     async webUrl(options) {
       const token = randomBytes(18).toString('hex')
       streams.set(token, options)

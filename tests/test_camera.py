@@ -38,7 +38,10 @@ def window(app, tmp_path, monkeypatch):
     window.show()
     window.show_page("camera")
     yield window
-    window.pages["camera"].shut_down()
+    page = window.pages["camera"]
+    if hasattr(page, "feeder"):
+        page.feeder.stop()  # Left running, it draws through the next tests and can hold them.
+    page.shut_down()
     window.force_quit = True
     window.close()
 

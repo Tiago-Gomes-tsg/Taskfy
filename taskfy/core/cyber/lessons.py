@@ -176,6 +176,7 @@ LESSONS = (
         "defense", "7. Defesa e registros",
         "Quem defende reduz o que está exposto, registra o que acontece e percebe o que foge do normal.",
         ("Resolva um ponto de atenção da aba Proteção e analise de novo.",
+         "Faça os exercícios da aba Defesa: ache um segredo no código, uma biblioteca com falha e uma mensagem falsa.",
          "Rode o script logons_falhos.ps1 como administrador e explique cada tentativa."),
         (("Cartilha do CERT.br", "https://cartilha.cert.br/"), ("Sysinternals", "https://learn.microsoft.com/sysinternals/")),
         ("Menos exposto é mais seguro: desligue o serviço que não usa antes de pensar em protegê-lo.",

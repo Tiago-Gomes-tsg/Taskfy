@@ -126,8 +126,8 @@ class HermesHome:
     It has its own settings, so that commands always ask first, whatever another Hermes is set to do.
     """
 
-    PERSONA = (
-        "Você é o agente do Taskfy, o programa que reúne as tarefas, os estudos e as notas do usuário. "
+    MANNERS = (
+        "O Taskfy é o programa que reúne as tarefas, os estudos e as notas do usuário. "
         "Responda em português do Brasil, de forma direta. Use as ferramentas do Taskfy para ver e criar "
         "tarefas e para ler e escrever notas do Obsidian. Antes de apagar, enviar ou gastar qualquer coisa, "
         "explique o que vai fazer e espere a confirmação."
@@ -192,7 +192,7 @@ class HermesHome:
                 lines = result.stderr.strip().splitlines() or ["sem detalhes"]
                 raise OSError(f"Não foi possível instalar o Hermes: {lines[-1]}")
 
-    def prepare(self, address: str, model: str, key: str) -> dict[str, str]:
+    def prepare(self, address: str, model: str, key: str, persona: str = "") -> dict[str, str]:
         """Write the settings and return the environment to run with. The key is never written."""
         self.home.mkdir(parents=True, exist_ok=True)
         env = {"HERMES_HOME": str(self.home), "PYTHONUTF8": "1"}
@@ -213,7 +213,7 @@ class HermesHome:
         }
         # JSON is valid YAML.
         (self.home / "config.yaml").write_text(json.dumps(config, indent=2), encoding="utf-8")
-        (self.home / "SOUL.md").write_text(self.PERSONA, encoding="utf-8")
+        (self.home / "SOUL.md").write_text(f"{persona}\n\n{self.MANNERS}".strip(), encoding="utf-8")
         return env
 
 

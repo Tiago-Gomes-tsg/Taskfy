@@ -82,7 +82,8 @@ def compose(
         chosen = np.where(signs >= 0, signs, chosen)
     width, height = cell
     strength = np.where(light > 0.02, 0.30 + 0.70 * light, 0).astype(np.float32)
-    marks = _glyphs(width, height)[chosen] * strength[:, :, None, None] + (light * haze).astype(np.float32)[:, :, None, None]
+    ink_gain = 1.7 if height < 8 else 1.0  # The strokes of tiny characters are only half a pixel.
+    marks = _glyphs(width, height)[chosen] * ink_gain * strength[:, :, None, None] + (light * haze).astype(np.float32)[:, :, None, None]
     alpha = np.minimum(marks.transpose(0, 2, 1, 3).reshape(rows * height, columns * width), 1)
     pixels = np.empty((rows * height, columns * width, 4), np.uint8)
     if ink.ndim == 1:

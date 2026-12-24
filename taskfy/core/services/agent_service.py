@@ -19,6 +19,7 @@ from taskfy.core.errors import (
 )
 from taskfy.core.file_validation import clean_limited_text
 from taskfy.core.models.entities import AgentMessage, AgentProject, AgentThread
+from taskfy.core.persona import NAME_SETTING, clean_name, persona
 from taskfy.core.repositories.agent_repository import AgentRepository
 from taskfy.core.services.settings_service import SettingsService
 from taskfy.core.time_utils import local_now, utc_now_iso
@@ -44,7 +45,7 @@ HERMES_KEY = "agent_hermes_key"
 CLAUDE_READY = "agent.claude_ready"
 MODES = {"ask": "Perguntar antes de agir", "edits": "Aceitar edições de arquivos", "plan": "Só planejar"}
 GUIDE = (
-    "Você é o assistente do Taskfy, a central de comando do usuário no computador e no celular. As ferramentas "
+    "O Taskfy é a central de comando do usuário no computador e no celular. As ferramentas "
     "'taskfy' controlam o próprio programa: tarefas, foco, Cadernos, cartões, livros, música, som, programas, janelas, jogos, arquivos "
     "dos aparelhos, saúde do computador, energia e notas do Obsidian. Quando ele pedir algo que uma delas faz, use a "
     "ferramenta em vez de comandos do sistema, e diga em uma frase o que aconteceu. Nunca diga que fez algo sem a "
@@ -78,6 +79,9 @@ class AgentService:
 
     def list_projects(self) -> list[AgentProject]:
         return self.agents.list_projects()
+
+    def name(self) -> str:
+        return clean_name(self.settings.get(NAME_SETTING))
 
     def save_project(self, project_id: int | None, name: str, folder: str, instructions: str) -> AgentProject:
         name = clean_limited_text(name, 80, "um nome para o projeto", required=True)
@@ -158,7 +162,7 @@ class AgentService:
             session_id=thread.session_id,
             model=thread.model,
             mode=thread.mode,
-            instructions="\n\n".join(filter(None, (GUIDE, project.instructions if project else ""))),
+            instructions="\n\n".join(filter(None, (persona(self.name()), GUIDE, project.instructions if project else ""))),
             tools_command=tools_command(),
             tools_env=tools_env(self.data_dir) | self.window_env(),
         )
@@ -272,7 +276,7 @@ class AgentService:
         if not found["model"]:
             raise IntegrationUnavailableError("Escolha o modelo do Hermes em Conexões.")
         return self.hermes.prepare(
-            found["address"], found["model"], self.settings.get_secret(HERMES_KEY) or ""
+            found["address"], found["model"], self.settings.get_secret(HERMES_KEY) or "", persona(self.name())
         )
 
     # Obsidian

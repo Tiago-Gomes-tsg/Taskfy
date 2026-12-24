@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QHBoxLayout,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QSpinBox,
@@ -20,7 +21,9 @@ from taskfy.core.file_validation import (
     MAX_PRIORITY_DESCRIPTION_LENGTH,
     MAX_PRIORITY_NAME_LENGTH,
 )
+from taskfy.core.persona import DEFAULT_NAME, LONGEST_NAME, NAME_SETTING, clean_name
 from taskfy.ui import motion
+from taskfy.ui.components.companion import EVERYWHERE
 from taskfy.ui.components.form_dialog import Field, open_form
 from taskfy.ui.components.widgets import (
     button,
@@ -59,6 +62,7 @@ class SettingsPage(QWidget):
             columns.addLayout(column, 1)
         for column, section in (
             (left, self._appearance()),
+            (left, self._companion()),
             (left, self._privacy()),
             (left, self._background()),
             (left, self._data()),
@@ -90,6 +94,25 @@ class SettingsPage(QWidget):
             row(label("Cor de destaque", "", wrap=False), 1, self.accent_combo),
             animations,
         )[0]
+
+    def _companion(self) -> QWidget:
+        self.agent_name = QLineEdit()
+        self.agent_name.setMaxLength(LONGEST_NAME)
+        self.agent_name.setPlaceholderText(DEFAULT_NAME)
+        self.agent_name.setAccessibleName("Nome da IA")
+        self.agent_name.editingFinished.connect(self._save_name)
+        return card(
+            "Sua IA",
+            row(label("Nome", "", wrap=False), 1, self.agent_name),
+            self._switch("Olho visível em todas as páginas", EVERYWHERE, True),
+            label("Arraste o olho para onde preferir. Ele desvia dos botões. O nome novo vale nas próximas conversas."),
+        )[0]
+
+    def _save_name(self) -> None:
+        name = clean_name(self.agent_name.text())
+        self.agent_name.setText(name)
+        if name != clean_name(self.services.settings_service.get(NAME_SETTING)):
+            self._save(NAME_SETTING, name)
 
     def _privacy(self) -> QWidget:
         self.privacy_mode = QCheckBox("Ocultar nome, foto e email na tela")
@@ -182,6 +205,7 @@ class SettingsPage(QWidget):
         accent = settings.get("ui.accent", "")
         self.accent_combo.setCurrentIndex(max(0, self.accent_combo.findData(accent)))
         self.privacy_mode.setChecked(profile.privacy_mode)
+        self.agent_name.setText(clean_name(settings.get(NAME_SETTING)))
         for box, key, default in self._switches:
             box.setChecked(settings.get_bool(key, default))
         self.lead_minutes.setValue(int(settings.get("notifications.lead_minutes", "15") or 15))

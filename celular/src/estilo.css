@@ -238,6 +238,15 @@ video, .imagem { width: 100%; max-height: 70vh; object-fit: contain; border-radi
 .escolha .form-check-input { flex: none; width: 22px; height: 22px; margin: 0; background-color: var(--input); border-color: var(--muted); }
 .escolha .form-check-input:checked { background-color: var(--primary); border-color: var(--primary); }
 [hidden] { display: none !important; }
+
+/* O olho que acompanha. Ele fica por cima da tela e por baixo dos painéis. */
+#olho { position: fixed; top: 0; left: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0; color: var(--text); background: none; border: 1px solid transparent; border-radius: 14px; touch-action: none; transition: transform .45s ease-in-out, opacity .15s; }
+#olho canvas { display: block; pointer-events: none; }
+#olho span { font: 600 .8125rem/22px monospace; white-space: nowrap; }
+#olho.chamando { background: var(--surface); border-color: var(--primary); }
+#olho.apagado { opacity: .35; pointer-events: none; }
+#olho.levando { transition: none; }
+.olho-grande { display: grid; place-items: center; min-height: 140px; margin: 8px 0; }
 .bate-papo { display: flex; flex-direction: column; min-height: calc(100% - 64px - var(--topo)); }
 .bate-papo .escrever { margin-top: auto; }
 body.compacta .topo h1 { overflow: hidden; font-size: 1.125rem; text-overflow: ellipsis; white-space: nowrap; }
@@ -287,3 +296,44 @@ body.compacta .topo h1 { overflow: hidden; font-size: 1.125rem; text-overflow: e
 :is(.mundo-cartao, .painel) dd { margin: 0; overflow-wrap: anywhere; }
 .linha .form-switch .form-check-input { float: none; width: 48px; height: 28px; }
 .linha .form-switch .form-check-input:checked { background-color: var(--primary); border-color: var(--primary); }
+
+/* Tema Holograma. O texto que se lê e se escreve continua com a letra comum. */
+[data-holo] body { background: var(--bg) var(--caverna, none) top center / 100% auto no-repeat; }
+[data-holo] :is(.topo h1, .secao, .numeros strong, .relogio, .painel-topo h2, .mes span) { font-family: monospace; }
+[data-holo] :is(.topo h1, .numeros strong, .relogio) { color: var(--primary); }
+[data-holo] { --bs-border-radius: 3px; }
+[data-holo] :is(.btn, .form-control, .form-select, .opcao, .selo, .dia, .aviso, .fala.voce, .pergunta, .capa, .figura) { border-radius: 3px; }
+[data-holo] .btn { --bs-btn-border-radius: 3px; }
+[data-holo] .btn-secondary { --bs-btn-border-color: var(--border); }
+[data-holo] #nav { border-color: var(--border); }
+[data-holo] #nav a .icone { border-radius: 3px; }
+[data-holo] :is(.cartao, .lista, .painel, .pedido, .mundo-cartao) {
+  --c: var(--primary);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background:
+    linear-gradient(var(--c) 0 0) left top / 12px 2px, linear-gradient(var(--c) 0 0) left top / 2px 12px,
+    linear-gradient(var(--c) 0 0) right top / 12px 2px, linear-gradient(var(--c) 0 0) right top / 2px 12px,
+    linear-gradient(var(--c) 0 0) left bottom / 12px 2px, linear-gradient(var(--c) 0 0) left bottom / 2px 12px,
+    linear-gradient(var(--c) 0 0) right bottom / 12px 2px, linear-gradient(var(--c) 0 0) right bottom / 2px 12px, var(--surface);
+  background-repeat: no-repeat;
+}
+/* O desenho de uma tela vazia vira uma projeção, com as linhas de um holograma. */
+[data-holo] .vazio > .icone { --lado: 72px !important; color: var(--primary); filter: drop-shadow(0 0 8px var(--primary)); -webkit-mask-image: repeating-linear-gradient(#000 0 2px, transparent 2px 4px); mask-image: repeating-linear-gradient(#000 0 2px, transparent 2px 4px); }
+.varredura { position: fixed; inset: 0 0 auto; z-index: 20; height: 34vh; pointer-events: none; background: linear-gradient(transparent, color-mix(in srgb, var(--primary) 45%, transparent)); border-bottom: 2px solid var(--primary); }
+
+.resumo { padding: 8px 8px 8px 16px; }
+.resumo header { display: flex; align-items: center; gap: 4px; }
+.resumo h2 { flex: 1; margin: 0; }
+.resumo .linha { min-height: 48px; padding: 6px 8px 6px 0; }
+.resumo .linha-texto { font-size: .9375rem; }
+
+.rotina { display: flex; align-items: center; gap: 12px; }
+.rotina > .icone { color: var(--primary); }
+.rotina h2 { margin: 0 0 2px; }
+.rotina > div { min-width: 0; overflow-wrap: anywhere; }
+.rolar { max-height: 40vh; overflow-y: auto; }
+.rolar .linha { min-height: 48px; }
+.rolar .linha[aria-pressed=true] { color: var(--primary); font-weight: 650; }
+.rodape-painel { position: sticky; bottom: -16px; padding: 8px 0 16px; background: var(--surface); }
+.acoes .btn-icone { flex: none; }

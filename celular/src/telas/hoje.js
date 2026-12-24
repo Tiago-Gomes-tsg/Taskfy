@@ -3,11 +3,12 @@ import * as dados from '../dados.js'
 import * as regras from '../regras.js'
 import { button, card, count, empty, h } from '../tela.js'
 import { dayKey, daysBetween } from '../tempo.js'
+import { resumoCard } from './resumo.js'
 import { quickAdd, taskList } from './tarefas.js'
 
 export const title = 'Hoje'
 
-export function render(place) {
+export async function render(place) {
   const now = new Date()
   const open = regras.tasks()
   const near = (from, to) => open.filter((task) => {
@@ -23,9 +24,10 @@ export function render(place) {
   const total = done + late.length + today.length
 
   place.append(quickAdd())
+  const leave = await resumoCard(place, () => window.dispatchEvent(new HashChangeEvent('hashchange')))
   if (!conexao.peers().length) {
-    place.append(card(h('h2', {}, 'Conecte ao computador'),
-      h('p', { class: 'mb-0' }, 'Suas tarefas, cartões e arquivos do PC aparecem aqui depois que os dois aparelhos se conectam.'),
+    place.append(card(h('h2', {}, 'Usa o Taskfy no computador também?'),
+      h('p', { class: 'mb-0' }, 'Tudo aqui funciona sem ele. Se conectar os dois, suas tarefas, cartões e arquivos ficam iguais nos dois.'),
       h('div', { class: 'acoes' }, button('Conectar', () => { location.hash = '#/aparelhos' }, { kind: 'primary', icon: 'devices' }))))
   }
   if (total) {
@@ -44,4 +46,5 @@ export function render(place) {
   if (!late.length && !today.length && !started.length && !soon.length) {
     place.append(empty('check', 'Nada com prazo', dados.list('task').length ? 'Você não tem nada marcado para os próximos sete dias.' : 'Escreva a primeira tarefa no campo de cima.'))
   }
+  return leave
 }

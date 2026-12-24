@@ -1,6 +1,8 @@
-// Controla o Spotify da pessoa por meio do computador. Só botões podem chamar isto: as regras do Spotify não aceitam IA nem voz.
-import { ask, ready } from '../pc.js'
-import { button, card, chips, cover, empty, h, icon, iconButton, input, row, sheet, toast, longList } from '../tela.js'
+// Controla o Spotify da pessoa, direto daqui ou por meio do computador. Só botões podem chamar isto: as regras do Spotify não aceitam IA nem voz.
+import { ask as askPc, ready } from '../pc.js'
+import { ponte } from '../ponte.js'
+import * as direto from '../spotify.js'
+import { button, card, chips, confirm, cover, empty, field, h, icon, iconButton, input, row, sheet, toast, longList } from '../tela.js'
 import { chosen, slider } from './controle.js'
 
 export const [title, tab, parent, still] = ['Spotify', 'mais', 'mais', true]
@@ -9,9 +11,61 @@ const EVERY = 4000
 let shownList = 'playlists'
 
 export const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`
+const ask = (...request) => (direto.connected() ? direto.ask(...request) : askPc(...request))
+const again = () => window.dispatchEvent(new HashChangeEvent('hashchange'))
+export const actions = () => direto.connected() && iconButton('Conta do Spotify', 'more', account)
 const lists = (list, value = '') => ask('POST', 'spotify/lista', { list, value })
 
+function account() {
+  const leave = async () => {
+    panel.close()
+    if (!(await confirm('Desconectar o Spotify?', 'O acesso guardado neste celular é apagado. O do computador não muda.', 'Desconectar'))) return
+    await direto.disconnect()
+    again()
+  }
+  const panel = sheet('Conta do Spotify', h('p', {}, 'A sua conta está conectada direto neste celular, sem passar pelo computador.'),
+    button('Desconectar', leave, { kind: 'danger', class: 'btn btn-danger w-100' }))
+}
+
+/** Entrar com a conta neste celular, para não depender do computador. */
+function signIn() {
+  const client = input({ value: direto.ownClient, maxlength: 32, autocapitalize: 'off', autocomplete: 'off', spellcheck: false })
+  const status = h('p', { class: 'dica', role: 'status' })
+  let left = false
+  const cancel = button('Cancelar', () => ponte.cancelSignIn(), { hidden: true, class: 'btn btn-secondary w-100 mt-2' })
+  const enter = async () => {
+    status.textContent = 'Aceite no site do Spotify, que abriu no navegador, e volte para cá.'
+    cancel.hidden = false
+    try {
+      await direto.connect(client.value)
+      if (!left) again()
+      toast('Spotify conectado neste celular.')
+    } finally {
+      status.textContent = ''
+      cancel.hidden = true
+    }
+  }
+  const root = card(h('h2', {}, 'Conectar neste celular'),
+    h('p', {}, 'Entre com a sua conta uma vez, e o Spotify funciona aqui sem o computador. Precisa de conta Premium, e o som sai pelo aplicativo do Spotify, que tem que estar instalado.'),
+    !direto.ownClient && field('Client ID', client, 'Está na página do seu app em developer.spotify.com.'),
+    button('Entrar com o Spotify', enter, { kind: 'primary', class: 'btn btn-primary w-100' }), cancel, status)
+  return [root, () => { left = true }]
+}
+
 export function render(place) {
+  if (!direto.connected()) {
+    const [panel, leave] = signIn()
+    const stop = chosen() && controls(place)
+    place.append(panel)
+    return () => {
+      leave()
+      stop?.()
+    }
+  }
+  return controls(place)
+}
+
+function controls(place) {
   const root = h('div', {})
   place.append(root)
   let open = true
@@ -36,13 +90,13 @@ export function render(place) {
   ready(root, 'headphones', () => ask('GET', 'spotify'), (state) => {
     if (!open) return
     if (!state.connected) {
-      return void root.replaceChildren(empty('headphones', 'Spotify não conectado', `Abra a página Spotify no Taskfy de ${chosen().name} e conecte a sua conta. É só uma vez, e pede conta Premium.`))
+      return void root.replaceChildren(empty('headphones', 'Spotify não conectado', `Abra a página Spotify no Taskfy de ${chosen().name} e conecte a sua conta, ou conecte direto neste celular, logo abaixo.`))
     }
     player = build(act)
     root.replaceChildren(player.root, library(act), h('p', { class: 'dica text-center' }, 'Músicas, capas e listas fornecidas pelo ', h('a', { href: 'https://open.spotify.com', target: '_blank', rel: 'noopener' }, 'Spotify'), '.'))
     player.show(state)
     timer = setTimeout(poll, EVERY)
-  })
+  }, direto.connected() && 'o Spotify')
   const tick = setInterval(() => document.hidden || player?.advance(), 1000)
   const seen = () => document.hidden || (player && poll())
   document.addEventListener('visibilitychange', seen)
@@ -128,7 +182,7 @@ async function pickDevice(act) {
       panel.close()
       toast(`Tocando em ${item.name}.`)
     } })))
-    : h('p', {}, 'Nenhum Spotify aberto. Abra o Spotify no aparelho em que quer ouvir. Ao tocar uma música, o do computador abre sozinho.'))
+    : h('p', {}, `Nenhum Spotify aberto. Abra o Spotify no aparelho em que quer ouvir. ${direto.connected() ? '' : 'Ao tocar uma música, o do computador abre sozinho.'}`))
 }
 
 /** As regras do Spotify não deixam cortar a capa. */

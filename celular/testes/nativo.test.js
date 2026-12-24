@@ -1,10 +1,11 @@
 // A conexão do aplicativo Android, em Java, contra um Taskfy de PC de verdade.
 import assert from 'node:assert/strict'
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import 'fake-indexeddb/auto'
 import fs from 'node:fs'
 import http from 'node:http'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
@@ -26,7 +27,7 @@ let peer
 let song
 before(async () => {
   const source = path.join(root, 'android/app/src/main/java/app/taskfy/celular')
-  const files = ['Conexao', 'Fluxo', 'Baixar', 'Internet', 'Enviar'].map((name) => path.join(source, `${name}.java`))
+  const files = ['Conexao', 'Fluxo', 'Baixar', 'Internet', 'Enviar', 'Volta'].map((name) => path.join(source, `${name}.java`))
   execFileSync(java('javac'), ['-encoding', 'UTF-8', '-nowarn', '-d', folder, ...files, path.join(root, 'testes/nativo/Prova.java')], { stdio: ['ignore', 'inherit', 'pipe'] })
   ;[pc, bridge] = await Promise.all([startPc('--com-dados'), startBridge(), dados.open('nativo')])
   const { port, code } = conexao.readInvitation((await pc.run('code')).text)
@@ -135,4 +136,22 @@ test('tira o PDF de dentro do ZIP e deixa os outros arquivos como estão', async
   assert.equal(await run('zip', file), '%PDF-ok')
   fs.rmSync(file)
   assert.deepEqual(fs.readdirSync(folder), ['app'])
+})
+
+test('a volta do Spotify só aceita o estado certo e não para em um pedido quebrado', async () => {
+  const child = spawn(java('java'), ['-cp', folder, 'app.taskfy.celular.Prova', 'volta', '0', 'segredo'])
+  let output = ''
+  const port = await new Promise((resolve) => child.stdout.on('data', (data) => { output += data; if (output.includes('\n')) resolve(output.split(/\r?\n/)[0]) }))
+  const ended = new Promise((resolve) => child.on('exit', resolve))
+  const open = (where) => fetch(`http://127.0.0.1:${port}${where}`)
+  const broken = net.connect(port, '127.0.0.1')
+  await new Promise((resolve) => broken.end('lixo\r\n\r\n', resolve))
+  assert.equal((await open('/')).status, 404)
+  assert.equal((await open('/callback?code=falso&state=errado')).status, 404)
+  assert.equal((await open('/callback?code=%zz&state=segredo').catch(() => ({ status: 0 }))).status, 0)
+  const good = await open('/callback?code=a%2Fb&state=segredo')
+  assert.equal(good.status, 200)
+  assert.match(await good.text(), /Pode voltar ao Taskfy/)
+  await ended
+  assert.match(output, /codigo a\/b$/)
 })

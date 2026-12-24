@@ -1,6 +1,10 @@
 import * as conexao from '../conexao.js'
 import { falar } from '../fala.js'
 import { marcacao } from '../marcacao.js'
+import * as estado from '../olho/estado.js'
+import { bigEye } from '../olho/olho.js'
+import { follow } from '../olho/seguir.js'
+import * as persona from '../persona.js'
 import { button, confirm, field, h, icon, iconButton, input, select, sheet, textarea, toast, warn } from '../tela.js'
 import { load, overview } from './agente.js'
 
@@ -10,6 +14,7 @@ export const title = (device, id) => (id === 'nova' ? 'Nova conversa' : thread(d
 export const actions = (device, id) => id !== 'nova' && iconButton('Opções da conversa', 'more', () => menu(device, id))
 // A conversa em que a última pergunta foi falada. A resposta dela também é.
 let aloud = ''
+const HERE = 'aqui'
 const goBack = () => { location.hash = '#/agente' }
 
 export async function render(place, device, id, project) {
@@ -31,6 +36,7 @@ export async function render(place, device, id, project) {
   let hearing = ''
   let working = ''
   let last = null
+  let known = false
   // Quem está lendo mais acima não é puxado de volta.
   const app = document.getElementById('app')
   const atEnd = () => app.scrollHeight - app.scrollTop - app.clientHeight < 80
@@ -48,8 +54,10 @@ export async function render(place, device, id, project) {
   const mode = select(about.modes, 'ask')
   if (fresh) {
     const name = about.projects.find((item) => String(item.id) === project)?.name
-    messages.append(h('p', { class: 'text-secondary' }, `${name ? `Projeto ${name}. ` : ''}O agente trabalha no computador e pede a sua confirmação antes de apagar algo ou enviar para a internet.`),
-      field('IA', engine), field('Modelo', model), field('Permissões', mode))
+    messages.append(bigEye(), h('h2', { class: 'text-center' }, `Sou a ${persona.name()}. O que vamos fazer?`), h('p', { class: 'text-secondary' }, device === HERE
+      ? 'Eu trabalho neste celular, com a sua chave, e peço a sua confirmação antes de apagar algo.'
+      : `${name ? `Projeto ${name}. ` : ''}Eu trabalho no computador e peço a sua confirmação antes de apagar algo ou enviar para a internet.`),
+      ...(device === HERE ? [] : [field('IA', engine)]), field('Modelo', model), field('Permissões', mode))
   }
 
   const sendButton = button('Enviar', () => send(), { kind: 'primary', class: 'btn btn-primary' })
@@ -57,8 +65,11 @@ export async function render(place, device, id, project) {
     await conexao.ask(device, 'POST', '/agente/parar', { thread: Number(id) })
     await update()
   }, { icon: 'stop', hidden: true })
-  const skills = iconButton('Skills e comandos', 'list', () => chooseSkill(device, thread(device, id)?.engine ?? engine.value, text))
+  const skills = iconButton('Skills e comandos', 'list', () => chooseSkill(device, thread(device, id)?.engine ?? engine.value, text), { hidden: device === HERE })
+  const engineNow = () => thread(device, id)?.engine ?? engine.value
+  const here = `#/conversa/${device}/${id}`
   const talk = falar({
+    agent: engineNow,
     before: () => text.value.trim(),
     show: (content) => {
       text.value = content
@@ -84,7 +95,7 @@ export async function render(place, device, id, project) {
     if (!content) return text.focus()
     let over = false
     if (about.limit && (overview(device) ?? about).tokens >= about.limit) {
-      over = await confirm('Limite do mês atingido', 'Você já usou os tokens que definiu para este mês. Enviar mesmo assim?', 'Enviar')
+      over = await confirm('Limite do mês atingido', device === HERE ? 'O gasto deste mês chegou ao valor que você definiu. Enviar mesmo assim?' : 'Você já usou os tokens que definiu para este mês. Enviar mesmo assim?', 'Enviar')
       if (!over) return
     }
     const message = fresh
@@ -134,7 +145,11 @@ export async function render(place, device, id, project) {
       asking.replaceChildren(...(request ? [permission(request, reply)] : []))
       if (request && aloud === id) talk.say(`Preciso da sua confirmação na tela: ${request.title}`)
     }
-    working = !busy ? '' : request ? 'Esperando a sua resposta.' : answer.opening ? 'Abrindo o agente…' : 'Trabalhando…'
+    // O erro de uma conversa antiga não é novidade.
+    const failed = known && answer.messages.some((item) => item.role === 'error')
+    known = true
+    estado.show(failed ? 'error' : !busy ? 'idle' : request ? 'waiting' : answer.writing ? 'speaking' : 'thinking', { agent: engineNow(), source: 'agent', where: here })
+    working = !busy ? '' : request ? 'Esperando a sua resposta.' : answer.opening ? 'Abrindo…' : 'Trabalhando…'
     showStatus()
     stopButton.hidden = !busy
     sendButton.hidden = busy || Boolean(hearing)
@@ -174,7 +189,7 @@ export async function render(place, device, id, project) {
       if (!open) return
       problem.textContent = error.message
     }
-    if (!document.hidden) waiting = setTimeout(update, busy ? 1000 : 6000)
+    if (!document.hidden) waiting = setTimeout(update, busy ? (device === HERE ? 300 : 1000) : 6000)
   }
 
   const seen = () => document.hidden || update()
@@ -189,6 +204,7 @@ export async function render(place, device, id, project) {
   return () => {
     open = false
     talk.close()
+    if (busy) follow(device, id, here)
     clearTimeout(waiting)
     document.removeEventListener('visibilitychange', seen)
   }
@@ -204,7 +220,7 @@ function messageView({ role, text, detail }) {
 }
 
 function permission(request, reply) {
-  const box = h('section', { class: 'pedido', 'aria-label': 'O agente espera a sua resposta' }, h('h2', {}, request.title),
+  const box = h('section', { class: 'pedido', 'aria-label': `${persona.name()} espera a sua resposta` }, h('h2', {}, request.title),
     request.detail && h('pre', { tabindex: 0 }, request.detail))
   if (!request.questions.length) {
     const main = request.options.find((option) => option.allow)

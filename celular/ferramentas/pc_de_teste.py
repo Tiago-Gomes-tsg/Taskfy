@@ -22,8 +22,10 @@ from taskfy.app.config import AppConfig  # noqa: E402
 from taskfy.core.errors import NotFoundError, TaskfyError  # noqa: E402
 from taskfy.core.notebook_text import split  # noqa: E402
 from taskfy.core.quick_add import parse_quick_task  # noqa: E402
+from taskfy.core.services.briefing_service import weather_text  # noqa: E402
 from taskfy.core.time_utils import local_now  # noqa: E402
 from taskfy.integrations.agents import events  # noqa: E402
+from taskfy.integrations.forecast import read  # noqa: E402
 from taskfy.link import discovery  # noqa: E402
 
 CELL = """A célula é a menor unidade da vida. As mitocôndrias produzem a energia que ela usa.
@@ -220,10 +222,12 @@ def start_leisure(services, app, root: Path) -> None:
     """Steam, Wallpaper Engine e Spotify de mentira."""
     from PySide6.QtGui import QColor, QGuiApplication, QImage
 
+    from taskfy.core.services import routine_service
     from taskfy.core.services.spotify_service import Item, Playing
     from taskfy.integrations.steam.library import Game
     from taskfy.integrations.wallpaper_engine import Wallpaper
     from taskfy.ui import leisure_remote
+    from taskfy.ui.routine_remote import RoutineDoor
 
     def paint(name: str, width: int, height: int, hue: int) -> Path:
         image = QImage(width, height, QImage.Format.Format_RGB32)
@@ -283,6 +287,8 @@ def start_leisure(services, app, root: Path) -> None:
     spotify.recent = lambda: songs[:20]
     spotify.top = lambda _kind, _period: songs[20:40]
     app.leisure = leisure_remote.LeisureDoor(services)
+    routine_service.WALLPAPER_REST = 0
+    app.routines = RoutineDoor(services)
     start_world(services)
 
 
@@ -436,6 +442,12 @@ def main() -> None:
                     [book.title, services.reading_service.pages(book).page_index, book.progress_percent]
                     for book in services.book_service.list_books() if book.kind == "online"
                 ]
+            if command == "briefing":
+                # As mesmas contas do celular, na mesma hora.
+                now = datetime.fromisoformat(value).astimezone()
+                return [[line.key, line.text] for line in services.briefing_service.lines(now=now)]
+            if command == "weather_text":
+                return [weather_text("Recife, Pernambuco", read(json.dumps(item).encode())) for item in value]
             if command == "health":
                 return list(services.tools_service.device_facts(link.devices()[0]))
             if command == "quick":

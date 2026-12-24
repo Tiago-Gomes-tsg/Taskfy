@@ -53,12 +53,13 @@ def main() -> int:
             services.link.start()
         except OSError:
             logging.getLogger(__name__).exception("A conexão com os outros aparelhos não pôde ser ligada")
-    instance.activated.connect(window.open_from_tray)
+    instance.activated.connect(window.open_by_person)
     if window.should_start_minimized():
         window.start_minimized_to_tray()
     else:
         window.show()
     QTimer.singleShot(1500, window.prepare_agent)
+    QTimer.singleShot(1800, window.day_teller.open_day)
     QTimer.singleShot(2500, window.prepare_pages)
     QTimer.singleShot(3000, window.make_daily_copy)
     QTimer.singleShot(4000, window.scan_local_notifications)

@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from taskfy.core.errors import NotFoundError, ValidationError
+from taskfy.core.errors import NotFoundError, TaskfyError, ValidationError
 from taskfy.core.services.gym_service import set_text, time_text, weight_text
 from taskfy.core.services.workshop_service import TOOLS as WORKSHOP
 from taskfy.core.text import fold
@@ -29,6 +29,7 @@ DELETABLE = ("tarefa", "categoria", "caderno", "baralho", "livro", "anime", "tre
 SHOWN = 60
 
 TOOLS = [
+    tool("resumo_do_dia", "Conta o dia da pessoa: tarefas, treino, tempo na cidade dela e o que estudar.", True),
     tool("ver_tarefa", "Mostra tudo de uma tarefa: descrição, notas, etapas, prazo e tempo.", True, ("id",),
          id=number("Id mostrado por listar_tarefas")),
     tool("editar_tarefa", "Muda uma tarefa. Só o que for informado muda. Para o prazo, use reagendar_tarefa.", False, ("id",),
@@ -96,6 +97,7 @@ TOOLS = [
          id=number("Id, quando houver mais de um com o mesmo nome")),
 ]  # fmt: skip
 TITLES = {
+    "resumo_do_dia": "Ver o resumo do dia",
     "ver_tarefa": "Ver uma tarefa", "editar_tarefa": "Mudar uma tarefa", "marcar_etapa": "Marcar etapa da tarefa",
     "listar_lixeira": "Ver a Lixeira", "restaurar_tarefa": "Restaurar uma tarefa",
     "listar_categorias": "Ver as categorias", "criar_categoria": "Criar categoria", "ver_relatorio": "Ver o relatório",
@@ -129,6 +131,14 @@ def _named(item) -> str:
 
 class MoreTools:
     """Part of the ToolBox. The names of the methods are the names of the tools."""
+
+    def resumo_do_dia(self) -> str:
+        briefing, weather, problem = self.services.briefing_service, None, ""
+        try:
+            weather = briefing.weather()
+        except TaskfyError as exc:
+            problem = str(exc)
+        return "\n".join(line.text for line in briefing.lines(weather, problem))
 
     # Tasks
 

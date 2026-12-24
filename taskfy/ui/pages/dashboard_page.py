@@ -6,6 +6,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from taskfy.core.time_utils import MONTHS, WEEKDAYS, format_duration, local_day, local_now, to_local
+from taskfy.ui.components.briefing_card import BriefingCard
 from taskfy.ui.components.empty_state import EmptyState
 from taskfy.ui.components.mini_globe import MiniGlobe
 from taskfy.ui.components.quick_add import QuickAdd
@@ -22,7 +23,7 @@ class DashboardPage(QWidget):
     review_requested = Signal()
     navigate_requested = Signal(str)
 
-    def __init__(self, services, actions, parent=None):
+    def __init__(self, services, actions, teller, parent=None):
         super().__init__(parent)
         self.services = services
         root = QVBoxLayout(self)
@@ -34,9 +35,15 @@ class DashboardPage(QWidget):
         texts.setSpacing(0)
         texts.addWidget(self.greeting)
         texts.addWidget(self.date)
-        root.addLayout(row(texts, 1, button("Nova tarefa", actions.create, "edit")))
+        self.teller = teller
+        self.briefing = BriefingCard(services, teller)
+        self.briefing.page_requested.connect(self.navigate_requested)
+        self.briefing.put_away.connect(self._show_briefing)
+        self.briefing_button = button("Resumo do dia", self.briefing.bring_back, "list")
+        root.addLayout(row(texts, 1, self.briefing_button, button("Nova tarefa", actions.create, "edit")))
         self.quick_add = QuickAdd(services, actions)
         root.addWidget(self.quick_add)
+        root.addWidget(self.briefing)
 
         self.list = TaskList(actions)
         side = QVBoxLayout()
@@ -65,10 +72,28 @@ class DashboardPage(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        # In a low window the cards would be cut. The sidebar also shows the days in a row.
-        self.cards["streak"].setVisible(self.height() >= ROOM_FOR_ALL)
+        self._fit_cards()
+
+    def _fit_cards(self) -> None:
+        """In a low window the cards would be cut. The sidebar also shows the days in a row."""
+        left, _top, right, _bottom = PAGE_MARGINS
+        width = self.width() - left - right
+        taken = 0 if self.briefing.isHidden() else self.briefing.layout().totalHeightForWidth(width) + self.layout().spacing()
+        room = self.height() - taken
+        self.cards["streak"].setVisible(room >= ROOM_FOR_ALL)
+        self.cards["focus"].setVisible(room >= ROOM_FOR_ALL - 100)
+
+    def _show_briefing(self) -> None:
+        hidden = self.briefing.hidden_today()
+        self.briefing.setVisible(not hidden)
+        self.briefing_button.setVisible(hidden)
+        if not hidden:
+            self.teller.look()
+            self.briefing.refresh()
+        self._fit_cards()
 
     def refresh(self) -> None:
+        self._show_briefing()
         now = local_now()
         today = now.date()
         profile = self.services.profile_service.get_profile()
