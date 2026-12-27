@@ -69,6 +69,15 @@ class ClaudeSessions:
         path = self._path(session_id)
         return _about(path, path.stat().st_mtime) if path else None
 
+    def dates(self, session_ids: set[str]) -> dict[str, str]:
+        """When each of these conversations was last used, without reading them."""
+        found = {}
+        for path in self.folder.glob("*/*.jsonl") if session_ids else ():
+            if path.stem in session_ids:
+                with suppress(OSError):
+                    found[path.stem] = _when(path.stat().st_mtime)
+        return found
+
     def messages(self, session_id: str, tool_title: Callable[[str, dict], str]) -> list[tuple[str, str]]:
         """Role and text of each message, oldest first."""
         path = self._path(session_id)
@@ -194,5 +203,8 @@ def _about(path: Path, moment: float) -> Session | None:
     title = title or note
     if not title:
         return None
-    when = datetime.fromtimestamp(moment, UTC).isoformat(timespec="seconds")
-    return Session(path.stem, title, folder, when)
+    return Session(path.stem, title, folder, _when(moment))
+
+
+def _when(moment: float) -> str:
+    return datetime.fromtimestamp(moment, UTC).isoformat(timespec="seconds")

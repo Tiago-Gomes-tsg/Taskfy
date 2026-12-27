@@ -201,6 +201,7 @@ video, .imagem { width: 100%; max-height: 70vh; object-fit: contain; border-radi
 
 .grupo { display: flex; align-items: center; }
 .grupo .secao { flex: 1; margin: 12px 0; overflow-wrap: anywhere; }
+.dobra { flex: 1; min-width: 0; margin: 4px 0; font-size: 1rem; }
 .selo { flex: none; padding: 3px 10px; font-size: .8125rem; font-weight: 600; white-space: nowrap; background: var(--surface-3); border-radius: 12px; }
 .selo.waiting { color: var(--on-primary); background: var(--primary); }
 .duas { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }

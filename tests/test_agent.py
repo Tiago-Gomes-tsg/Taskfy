@@ -1524,3 +1524,63 @@ def test_a_downloaded_folder_does_not_run_what_it_brings(service, claude_home, t
 def test_an_address_that_only_looks_local_gets_no_key(service, address):
     with pytest.raises(ValidationError):
         service.save_hermes(address, "modelo", "chave")
+
+
+def test_a_brought_conversation_keeps_its_date(service, claude_home, tmp_path):
+    folder = tmp_path / "site"
+    folder.mkdir()
+    write_session(claude_home, folder)
+    path = next((claude_home / "projects").glob(f"*/{SESSION}.jsonl"))
+    os.utime(path, (1_700_000_000, 1_700_000_000))
+    was = "2023-11-14T22:13:20+00:00"
+    thread = service.bring_session(SESSION)
+    assert thread.updated_at == was
+    # The ones brought by an older Taskfy got the date they were brought, and are put right once.
+    other = service.create_thread(None, "claude", "De agora", "", "ask")
+    service.update_thread(thread.id, updated_at=thread.created_at)
+    service._dated = False
+    assert [item.id for item in service.list_threads()] == [other.id, thread.id]
+    assert service.get_thread(thread.id).updated_at == was
+    # Going on with it makes it recent again.
+    now = "2099-01-01T00:00:00+00:00"
+    service.update_thread(thread.id, updated_at=now)
+    service._dated = False
+    service.list_threads()
+    assert service.get_thread(thread.id).updated_at == now
+
+
+def test_projects_fold_and_the_latest_conversation_comes_first(services, service, claude_home):
+    app = QApplication.instance() or QApplication([])
+    from PySide6.QtWidgets import QPushButton
+
+    from taskfy.ui.pages.agent_page import LISTED, AgentPage
+
+    def lines(page):
+        page._refresh_threads()
+        shown = filter(None, (page.threads.itemAt(index).widget() for index in range(page.threads.count())))
+        # The button of a project is the first of its line.
+        return [(item if isinstance(item, QPushButton) else item.layout().itemAt(0).widget()).accessibleName() for item in shown]
+
+    old, new = (service.save_project(None, name, "", "").id for name in ("Antigo", "Novo"))
+    for index in range(LISTED + 3):
+        service.update_thread(service.create_thread(old, "claude", f"a{index}", "", "ask").id, updated_at=f"2024-01-{index + 1:02}T10:00:00+00:00")
+    latest = service.create_thread(new, "claude", "b", "", "ask").id
+    page = AgentPage(services)
+    first, second, third = lines(page)
+    assert first.startswith("Novo, 1 conversa, aberto") and second.startswith("b, Mais recente · hoje")
+    assert third.startswith("Antigo, 9 conversas · ") and third.endswith("recolhido")
+    page._turn(f"/{old}", True)
+    shown = lines(page)
+    assert [name.split(",")[0] for name in shown[3:]] == ["a8", "a7", "a6", "a5", "a4", "a3", "Mostrar mais 3 conversas de Antigo"]
+    page._show_whole(f"/{old}")
+    assert len(lines(page)) == 3 + LISTED + 3
+    page._fold_all()
+    assert len(lines(page)) == 2
+    again = AgentPage(services)
+    assert len(lines(again)) == 2  # The choice is kept.
+    again.thread_search.setText("a1")
+    assert [name.split(",")[0] for name in lines(again)] == ["Antigo", "a1"]
+    again.thread_search.clear()
+    again.open_thread(latest)
+    assert len(lines(again)) == 3
+    app.processEvents()

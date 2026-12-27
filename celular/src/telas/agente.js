@@ -3,7 +3,7 @@ import * as dados from '../dados.js'
 import * as ia from '../ia.js'
 import { bigEye } from '../olho/olho.js'
 import * as persona from '../persona.js'
-import { button, card, chips, confirm, count, empty, field, h, iconButton, input, row, select, sheet, textarea, toast, warn } from '../tela.js'
+import { button, card, chips, confirm, count, empty, field, h, icon, iconButton, input, row, select, sheet, textarea, toast, warn } from '../tela.js'
 import { fold } from '../adicionar.js'
 import { formatMoment } from '../tempo.js'
 
@@ -93,7 +93,9 @@ function list(peer, answer) {
   const threads = h('div', {})
   const fill = () => {
     searched = search.value
-    threads.replaceChildren(...conversations(peer, answer, start))
+    const focused = document.activeElement?.dataset?.grupo
+    threads.replaceChildren(...conversations(peer, answer, start, fill))
+    if (focused) [...threads.querySelectorAll('[data-grupo]')].find((item) => item.dataset.grupo === focused)?.focus()
   }
   search.addEventListener('input', fill)
   fill()
@@ -115,23 +117,56 @@ function list(peer, answer) {
 
 // Fica fora da tela porque a lista é refeita quando chega uma resposta do computador.
 let searched = ''
+// Quantas conversas de um projeto aparecem de início, e os projetos que mostram todas. No PC é LISTED.
+const LISTED = 6
+const whole = new Set()
 
-function conversations(peer, answer, start) {
+function conversations(peer, answer, start, redraw) {
   const words = fold(searched).split(/\s+/).filter(Boolean)
   const matches = (thread, project) => words.every((word) => fold(`${thread.title} ${project?.name ?? ''}`).includes(word))
   const groups = [...answer.projects.map((project) => [project, answer.threads.filter((thread) => thread.project_id === project.id && matches(thread, project))]),
     [null, answer.threads.filter((thread) => !thread.project_id && matches(thread))]]
     .filter(([project, threads]) => threads.length || (!words.length && (project || peer === PHONE)))
   if (!groups.length && words.length) return [h('p', { class: 'vazio' }, 'Nenhuma conversa encontrada.')]
-  return groups.map(([project, threads]) => h('section', {},
-      h('div', { class: 'grupo' }, h('h2', { class: 'secao' }, project?.name ?? (peer === PHONE ? 'Conversas neste celular' : 'Sem projeto')),
-        project && iconButton(`Nova conversa em ${project.name}`, 'plus', start(project.id)),
-        project && iconButton(`Opções de ${project.name}`, 'more', () => projectMenu(peer.id, project))),
-      threads.length ? h('div', { class: 'lista' }, threads.map((thread) => row({
-        name: 'agent', title: thread.title, detail: formatMoment(thread.updated_at),
-        end: thread.state && h('span', { class: `selo ${thread.state}` }, STATES[thread.state]),
-        onclick: () => { location.hash = `#/conversa/${peer.id}/${thread.id}` },
-      }))) : h('p', { class: 'text-secondary' }, 'Nenhuma conversa ainda.')))
+  groups.sort(([first, one], [second, other]) => (other[0]?.updated_at ?? second.created_at ?? '').localeCompare(one[0]?.updated_at ?? first.created_at ?? ''))
+  const latest = answer.threads[0]?.id
+  const keyOf = (project) => `${peer.id}/${project?.id ?? 0}`
+  // Até a pessoa escolher, só o projeto usado por último fica aberto. No PC é _is_open, em agent_page.py.
+  const isOpen = (project) => words.length > 0 || groups.length === 1 || (dados.get('agentGroups')?.[keyOf(project)] ?? project === groups[0][0])
+  const keep = (projects, open) => dados.set('agentGroups', { ...dados.get('agentGroups'), ...Object.fromEntries(projects.map((project) => [keyOf(project), open])) })
+  const turn = async (projects, open) => {
+    await keep(projects, open)
+    redraw()
+  }
+  const line = (thread, project) => row({
+    name: 'agent', title: thread.title, detail: `${thread.id === latest ? 'Mais recente · ' : ''}${formatMoment(thread.updated_at)}`,
+    end: thread.state && h('span', { class: `selo ${thread.state}` }, STATES[thread.state]),
+    onclick: () => {
+      keep([project], true)
+      location.hash = `#/conversa/${peer.id}/${thread.id}`
+    },
+  })
+  const all = groups.map(([project]) => project)
+  const some = all.some(isOpen)
+  return [groups.length > 1 && !words.length && h('div', { class: 'acoes mt-3' }, button(some ? 'Recolher tudo' : 'Abrir tudo', () => turn(all, !some), { icon: some ? 'up' : 'down' })),
+    ...groups.map(([project, threads]) => {
+      const name = project?.name ?? (peer === PHONE ? 'Conversas neste celular' : 'Sem projeto')
+      const open = isOpen(project)
+      const shown = words.length || whole.has(keyOf(project)) || threads.length <= LISTED + 1 ? threads : threads.slice(0, LISTED)
+      const state = !open && ['waiting', 'busy'].find((key) => threads.some((thread) => thread.state === key))
+      const about = threads.length ? count(threads.length, 'conversa', 'conversas') : 'Nenhuma conversa ainda'
+      const texts = h('span', { class: 'linha-texto' }, h('span', { class: 'linha-titulo' }, name),
+        h('span', { class: 'linha-detalhe' }, open || !threads.length ? about : `${about} · ${formatMoment(threads[0].updated_at)}`))
+      const fixed = words.length > 0 || groups.length === 1
+      return h('section', {},
+        h('div', { class: 'grupo' },
+          h('h2', { class: 'dobra' }, fixed ? h('span', { class: 'linha' }, texts) : h('button', { type: 'button', class: 'linha', 'aria-expanded': String(open), 'data-grupo': keyOf(project), onclick: () => turn([project], !open) },
+            icon(open ? 'down' : 'right'), texts, state && h('span', { class: `selo ${state}` }, STATES[state]))),
+          project && iconButton(`Nova conversa em ${name}`, 'plus', start(project.id)),
+          project && iconButton(`Opções de ${name}`, 'more', () => projectMenu(peer.id, project))),
+        open && threads.length > 0 && h('div', { class: 'lista' }, shown.map((thread) => line(thread, project))),
+        open && shown.length < threads.length && button(`Mostrar mais ${threads.length - shown.length}`, () => { whole.add(keyOf(project)); redraw() }, { icon: 'down', class: 'btn btn-secondary w-100 mt-2' }))
+    })].filter(Boolean)
 }
 
 async function bring(peer) {

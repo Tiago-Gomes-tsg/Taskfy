@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, QTimer, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QFrame,
+    QHBoxLayout,
+    QLabel,
     QLineEdit,
     QPlainTextEdit,
     QProgressBar,
@@ -57,6 +60,7 @@ from taskfy.ui.components.widgets import (
     tab_bar,
     toast,
 )
+from taskfy.ui.icons.icon_loader import icon
 from taskfy.ui.motion import Dots
 from taskfy.ui.pages.agent_panels import ConnectionsPanel, SpendingPanel
 from taskfy.ui.pages.agent_plugins import PluginsPanel
@@ -70,6 +74,8 @@ from taskfy.ui.utils.worker import run_in_background
 
 READ_MS = 700  # Before an action can be allowed, so that its card is seen first.
 SHOWN = 30  # Messages drawn at first. Long conversations show the rest on request.
+LISTED = 6  # Conversations of a project at first, for the same reason.
+GROUPS_SETTING = "agent.groups"  # Which projects the person opened and closed in the list.
 
 
 class Composer(QPlainTextEdit):
@@ -368,6 +374,9 @@ class AgentPage(QWidget):
         self.voice = VoiceButton(services.voice_service)
         self._voice_shown = IDLE  # What the eye was told.
         self._shown_threads: tuple = ()
+        self._groups = self._read_groups()
+        self._turned = ""  # The list is drawn again, and the keyboard stays on the project that was opened or closed.
+        self._whole: set[str] = set()  # Projects that show all their conversations.
         self._listen(True)
         self.local_runner.removed.connect(self._changed_elsewhere)
         # The agent may have created or completed tasks.
@@ -417,7 +426,7 @@ class AgentPage(QWidget):
     def _build_chat(self) -> QWidget:
         page = QWidget()
         side, side_layout = card()
-        side.setFixedWidth(250)
+        side.setFixedWidth(265)
         side_layout.setContentsMargins(12, 12, 8, 12)
         self.computer_combo = self._combo("Computador", self._computer_chosen)
         self.computer_combo.setMaximumWidth(250)
@@ -429,6 +438,9 @@ class AgentPage(QWidget):
         self.thread_search.setClearButtonEnabled(True)
         self.thread_search.textChanged.connect(lambda: self._refresh_threads())
         side_layout.addWidget(self.thread_search)
+        self.fold_all = button("Recolher tudo", self._fold_all, "up")
+        self.fold_all.setProperty("buttonRole", "nav")
+        side_layout.addWidget(self.fold_all)
         scroll, self.threads = scroll_column()
         self.threads.setSpacing(2)
         side_layout.addWidget(scroll, 1)
@@ -657,17 +669,30 @@ class AgentPage(QWidget):
                 by_project.setdefault(thread.project_id, []).append(thread)
         if words:
             projects = [project for project in projects if project.id in by_project]
+        # The one used last comes first, in the list and in each project.
+        groups = [(project, by_project.get(project.id, [])) for project in projects]
+        if None in by_project:
+            groups.append((None, by_project[None]))
+        groups.sort(key=lambda group: group[1][0].updated_at if group[1] else group[0].created_at, reverse=True)
+        self._keys = [self._group_key(project.id if project else None) for project, _items in groups]
+        opened = [bool(words) or self._is_open(key) for key in self._keys]
+        self.fold_all.setVisible(len(groups) > 1 and not words)
+        self.fold_all.setText("Recolher tudo" if any(opened) else "Abrir tudo")
+        self.fold_all.setIcon(icon("up" if any(opened) else "down"))
+        latest = everything[0].id if everything else None
         self.thread_search.setVisible(bool(words) or len(everything) > 5)
         # Working agents report many times a second, and most reports do not change this list.
         shown = (
             self.runner,
             theme.color("text"),
             self.thread_id,
-            projects,
+            [project for project, _items in groups],
             words,
+            opened,
+            set(self._whole),
             [
-                (item.id, item.title, item.project_id, self._thread_state(item.id))
-                for items in by_project.values()
+                (item.id, item.title, item.project_id, format_moment(item.updated_at), self._thread_state(item.id))
+                for _project, items in groups
                 for item in items
             ],
         )
@@ -676,16 +701,65 @@ class AgentPage(QWidget):
         self._shown_threads = shown
         with filling(self.threads):
             clear_layout(self.threads)
-            for project in projects:
-                self._add_group(project.name, project, by_project.get(project.id, []))
-            if None in by_project:
-                self._add_group("Sem projeto", None, by_project[None])
+            for (project, items), is_open in zip(groups, opened, strict=True):
+                self._add_group(project, items, is_open, bool(words), latest)
             if words and not by_project:
                 self.threads.addWidget(label("Nenhuma conversa encontrada."))
             self.threads.addStretch(1)
 
-    def _add_group(self, name: str, project: AgentProject | None, threads: list[AgentThread]) -> None:
-        header = row(ElidedLabel(name, "GroupTitle"), spacing=2)
+    def _read_groups(self) -> dict[str, bool]:
+        try:
+            saved = json.loads(self.local_service.settings.get(GROUPS_SETTING) or "{}")
+        except ValueError:
+            saved = {}
+        return {key: value for key, value in saved.items() if isinstance(value, bool)} if isinstance(saved, dict) else {}
+
+    def _group_key(self, project_id: int | None) -> str:
+        """Each computer has its own projects."""
+        return f"{self.remote.device_id if self.remote else ''}/{project_id or 0}"
+
+    def _is_open(self, key: str) -> bool:
+        """Until the person chooses, only the project used last is open."""
+        return self._groups.get(key, key == self._keys[0])
+
+    def _fold(self, keys: list[str], is_open: bool) -> None:
+        self._groups |= dict.fromkeys(keys, is_open)
+        self.local_service.settings.set(GROUPS_SETTING, json.dumps(self._groups))
+        self._refresh_threads()
+
+    def _turn(self, key: str, is_open: bool) -> None:
+        self._turned = key
+        self._fold([key], is_open)
+        self._turned = ""
+
+    def _fold_all(self) -> None:
+        self._fold(self._keys, not any(map(self._is_open, self._keys)))
+
+    def _show_group(self, project_id: int | None) -> None:
+        """A conversation that opens is seen in the list."""
+        key = self._group_key(project_id)
+        if not self._groups.get(key):
+            self._fold([key], True)
+
+    def _show_whole(self, key: str) -> None:
+        self._whole.add(key)
+        self._refresh_threads()
+
+    def _add_group(
+        self, project: AgentProject | None, threads: list[AgentThread], is_open: bool, searching: bool, latest: int | None
+    ) -> None:
+        name, key = project.name if project else "Sem projeto", self._group_key(project.id if project else None)
+        about = f"{len(threads)} conversa{'' if len(threads) == 1 else 's'}" if threads else "Nenhuma conversa"
+        if threads and not is_open:
+            about += f" · {format_moment(threads[0].updated_at)}"
+        states = {self._thread_state(item.id) for item in threads}
+        state = next((item for item in ("Sua vez", "Escrevendo") if item in states), "") if not is_open else ""
+        title = self._line_button(
+            ElidedLabel(name, "TaskTitle"), about, state, lambda: self._turn(key, not is_open), "down" if is_open else "right"
+        )
+        title.setAccessibleName(f"{name}, {about}, {'aberto' if is_open else 'recolhido'}{f', {state}' if state else ''}")
+        title.setEnabled(not searching)  # A search opens every project that has something.
+        header = row(title, spacing=2)
         header.setStretch(0, 1)
         if project:
             new = button(
@@ -695,38 +769,69 @@ class AgentPage(QWidget):
             header.addWidget(new)
             header.addWidget(more)
         holder = QWidget()
-        header.setContentsMargins(6, 4, 0, 0)
+        header.setContentsMargins(0, 4, 0, 0)
         holder.setLayout(header)
         self.threads.addWidget(holder)
-        for thread in threads:
-            self.threads.addWidget(self._thread_button(thread))
+        if key == self._turned:
+            title.setFocus()
+        if not is_open:
+            return
+        whole = searching or key in self._whole or len(threads) <= LISTED + 1
+        shown = [item for index, item in enumerate(threads) if whole or index < LISTED or item.id == self.thread_id]
+        for thread in shown:
+            self.threads.addWidget(self._thread_button(thread, thread.id == latest))
+        if left := len(threads) - len(shown):
+            more_of_it = button(f"Mostrar mais {left}", lambda: self._show_whole(key), "down")
+            more_of_it.setProperty("buttonRole", "nav")
+            more_of_it.setAccessibleName(f"Mostrar mais {left} conversas de {name}")
+            self.threads.addWidget(more_of_it)
 
     def _thread_state(self, thread_id: int) -> str:
         return "Sua vez" if self.runner.waiting(thread_id) else "Escrevendo" if self.runner.busy(thread_id) else ""
 
-    def _thread_button(self, thread: AgentThread) -> QWidget:
-        # The label lets the mouse through, so the whole line works as one button.
+    def _thread_button(self, thread: AgentThread, latest: bool) -> QWidget:
+        state, title = self._thread_state(thread.id), ElidedLabel(thread.title)
+        when = f"{'Mais recente · ' if latest else ''}{format_moment(thread.updated_at)}"
+        chosen = thread.id == self.thread_id
+        item = self._line_button(title, when, state, lambda: self.open_thread(thread.id), chosen=chosen)
+        item.setAccessibleName(", ".join(filter(None, (thread.title, when, state))))
+        return item
+
+    @staticmethod
+    def _line_button(title: ElidedLabel, detail: str, state: str, callback, icon_name: str = "", *, chosen: bool = False) -> QPushButton:
+        """Two lines of text that work as one button, because what is inside lets the mouse through."""
         item = QPushButton()
         item.setProperty("buttonRole", "nav")
-        item.setCheckable(True)
-        item.setChecked(thread.id == self.thread_id)
-        item.setMinimumHeight(32)
-        item.setAccessibleName(thread.title)
-        item.clicked.connect(lambda: self.open_thread(thread.id))
-        title = ElidedLabel(thread.title)
-        if item.isChecked():
-            title.setStyleSheet(f"color: {theme.color('on_primary')};")
-        layout = row(title)
-        layout.setStretch(0, 1)
-        layout.setContentsMargins(10, 0, 8, 0)
-        if state := self._thread_state(thread.id):
+        item.setCheckable(chosen)
+        item.setChecked(chosen)
+        item.setStyleSheet("QPushButton { min-height: 34px; }")  # The theme sets the height of a line with one text.
+        item.clicked.connect(lambda: (item.setChecked(chosen), callback()))
+        below = ElidedLabel(detail, "Muted")
+        if chosen:
+            for part in (title, below):
+                part.setStyleSheet(f"color: {theme.color('on_primary')};")
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        texts.addWidget(title)
+        texts.addWidget(below)
+        inside: list[QWidget] = [title, below]
+        layout = QHBoxLayout(item)
+        layout.setSpacing(6)
+        # What belongs to a project starts further in than its name.
+        layout.setContentsMargins(4 if icon_name else 26, 0, 8, 0)
+        if icon_name:
+            arrow = QLabel()
+            arrow.setPixmap(icon(icon_name, "muted").pixmap(QSize(16, 16)))
+            layout.addWidget(arrow, 0, Qt.AlignmentFlag.AlignVCenter)
+            inside.append(arrow)
+        layout.addLayout(texts, 1)
+        if state:
             badge = label(state, "Badge", wrap=False)
             badge.setProperty("state", "warn" if state == "Sua vez" else "")
             layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
-            item.setAccessibleName(f"{thread.title}, {state}")
-            badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        item.setLayout(layout)
+            inside.append(badge)
+        for part in inside:
+            part.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         return item
 
     def _show_project_menu(self, project: AgentProject, anchor: QWidget) -> None:
@@ -881,6 +986,7 @@ class AgentPage(QWidget):
             self._text_changed(thread_id, live.text)
         if self.remote:
             self.remote.watch(thread_id)
+        self._show_group(thread.project_id)
         self._refresh_threads()
         self._refresh_controls()
         self.composer.setFocus()
@@ -1204,6 +1310,7 @@ class AgentPage(QWidget):
                 self._clear_messages()
                 self.messages.addStretch(1)
                 self.thread_id = thread.id
+                self._show_group(thread.project_id)
             self._following = True
             self.runner.send(thread, text)
         except TaskfyError as exc:

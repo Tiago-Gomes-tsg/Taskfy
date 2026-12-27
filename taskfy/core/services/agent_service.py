@@ -168,6 +168,7 @@ class AgentService:
         self._roomy: Path | None = None  # Where the model would go, looked up once.
         self.profiles = ClaudeProfiles(CLAUDE_HOME / "agents", folder / "agentes-removidos")
         self.sessions = ClaudeSessions(CLAUDE_HOME / "projects")
+        self._dated = False
         self.memory = AgentMemory(self.vault, lambda: self.settings.get_bool(MEMORY_SETTING, True))
         self.plugins = ClaudePlugins(lambda: self._program("claude"), folder)
         self.servers = ClaudeServers(lambda: self._program("claude"), folder / "servidores")
@@ -221,7 +222,22 @@ class AgentService:
         self.agents.delete_project(project_id)
 
     def list_threads(self) -> list[AgentThread]:
+        if not self._dated:
+            self._dated = True
+            self._date_brought()
         return self.agents.list_threads()
+
+    def _date_brought(self) -> None:
+        """Before 2.37, a conversation brought from Claude Code got the date it was brought, so all looked equally new."""
+        untouched = {
+            thread.id: thread.session_id.removeprefix(FORK)
+            for thread in self.agents.list_threads()
+            if thread.session_id.startswith(FORK) and thread.updated_at == thread.created_at
+        }
+        dates = self.sessions.dates(set(untouched.values()))
+        for thread_id, session_id in untouched.items():
+            if (when := dates.get(session_id, "")) and when < self.agents.get_thread(thread_id).updated_at:
+                self.agents.update_thread(thread_id, updated_at=when)
 
     def get_thread(self, thread_id: int) -> AgentThread:
         thread = self.agents.get_thread(thread_id)
@@ -294,7 +310,7 @@ class AgentService:
         thread = self.create_thread(self._project_of(found.folder), "claude", found.title, "", self.start_mode(), light=False)
         self.agents.add_messages(thread.id, [(role, text, "") for role, text in messages[-BROUGHT:]])
         spent = [[t.model, t.input, t.output, t.cached, t.cost_usd] for t in read_usage(self.sessions.spent(session_id))]
-        self.agents.update_thread(thread.id, session_id=FORK + session_id, usage_total=json.dumps(spent))
+        self.agents.update_thread(thread.id, session_id=FORK + session_id, usage_total=json.dumps(spent), updated_at=found.updated_at)
         return self.get_thread(thread.id)
 
     def bring_sessions(self, session_ids: list[str]) -> list[AgentThread]:
