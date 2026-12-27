@@ -945,12 +945,17 @@ class ScheduleService:
             if _open(item) and before < begins <= now:
                 found.append((self.title_of(item), f"Agora, por {duration(item.minutes)}."))
         warn = datetime.combine(now.date(), time(REMIND_AT)).astimezone()
-        if before < warn <= now:
-            waiting = [item for item in self.streaks(now.date()) if item.today == "due" and item.count > 1]
-            if waiting:
-                best = max(waiting, key=lambda item: item.count)
-                found.append((f"{best.title}: {best.count} dias seguidos", "Falta o de hoje para o foguinho não apagar."))
+        if before < warn <= now and (fire := self.fire_reminder(now.date())):
+            found.append(fire)
         return found
+
+    def fire_reminder(self, day: date) -> tuple[str, str] | None:
+        """What to say at night of the longest streak that still waits for this day."""
+        waiting = [item for item in self.streaks(day) if item.today == "due" and item.count > 1]
+        if not waiting:
+            return None
+        best = max(waiting, key=lambda item: item.count)
+        return f"{best.title}: {best.count} dias seguidos", "Falta o de hoje para o foguinho não apagar."
 
     # Holidays and illness
 

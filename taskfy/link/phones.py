@@ -7,6 +7,7 @@ version of the phone app sends about them is ignored.
 
 from __future__ import annotations
 
+import math
 import secrets
 import threading
 import time
@@ -43,12 +44,17 @@ class Phones:
         self.id = secrets.token_hex(8)  # A phone that knows another id is talking to a program that closed.
         self._lines: dict[str, _Line] = {}
         self._images: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+        self._tasks: dict = {}  # The deadlines here, from `Reminders`.
+        self._asked_tasks = -math.inf
         self._change = threading.Condition()
 
     # The phone asks
 
     def answer(self, phone: str, data: dict, hold: float = HOLD_SECONDS) -> dict:
         wants = self.wants()
+        mark = data.get("tasks")  # The last list this phone got. Without it, its warnings are off or it is an older app.
+        if isinstance(mark, str):
+            self._asked_tasks = time.monotonic()
         with self._change:
             line = self._lines.setdefault(phone, _Line())
             line.turn += 1
@@ -81,13 +87,26 @@ class Phones:
             while line.turn == turn and self._running():
                 self._expire(line)
                 left = until - time.monotonic()
-                if line.events or self.wants() != asked or left <= 0:
+                if line.events or self.wants() != asked or self._news_of_tasks(mark) or left <= 0:
                     break
                 self._change.wait(min(left, 5))
             if line.turn == turn:
                 line.waiting = False
             events = [{name: value for name, value in event.items() if name != "until"} for event in line.events]
-            return {"line": self.id, "wants": self.wants(), "events": events if line.turn == turn else []}
+            tasks = {"tasks": self._tasks} if line.turn == turn and self._news_of_tasks(mark) else {}
+            return {"line": self.id, "wants": self.wants(), "events": events if line.turn == turn else []} | tasks
+
+    def _news_of_tasks(self, mark: object) -> bool:
+        return isinstance(mark, str) and bool(self._tasks) and self._tasks["mark"] != mark
+
+    def wants_tasks(self) -> bool:
+        """Some phone near warns of deadlines, so it is worth reading them."""
+        return time.monotonic() - self._asked_tasks < 3 * HOLD_SECONDS
+
+    def set_tasks(self, tasks: dict) -> None:
+        with self._change:
+            self._tasks = tasks
+            self._change.notify_all()
 
     @staticmethod
     def _expire(line: _Line) -> None:

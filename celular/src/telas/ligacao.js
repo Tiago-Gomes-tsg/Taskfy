@@ -1,30 +1,16 @@
 import * as conexao from '../conexao.js'
 import * as ligacao from '../ligacao.js'
 import { ponte } from '../ponte.js'
-import { button, empty, h, row, sheet, warn } from '../tela.js'
+import { button, empty, h, row, sheet, toggle, warn } from '../tela.js'
 
 export const [title, tab, parent] = ['Celular e computador', 'mais', 'mais']
 
 const again = () => window.dispatchEvent(new HashChangeEvent('hashchange'))
 
-function toggle(label, checked, change, disabled) {
-  const box = h('input', { type: 'checkbox', role: 'switch', class: 'form-check-input', checked, disabled, 'aria-label': label })
-  box.addEventListener('change', async () => {
-    box.disabled = true
-    try {
-      await change(box.checked)
-    } catch (error) {
-      warn(error.message)
-    }
-    again()
-  })
-  return h('span', { class: 'form-switch' }, box)
-}
-
 /** Uma parte. Copiar e achar dependem de continuar ligado. */
 function part(name, icon, text, detail) {
   const { [name]: chosen, keep } = ligacao.choices()
-  return row({ name: icon, title: text, detail, end: toggle(text, chosen && keep, (on) => ligacao.choose({ [name]: on }), name !== 'keep' && !keep) })
+  return row({ name: icon, title: text, detail, end: toggle(text, chosen && keep, (on) => ligacao.choose({ [name]: on }).catch((error) => warn(error.message)).then(again), name !== 'keep' && !keep) })
 }
 
 export async function render(place) {

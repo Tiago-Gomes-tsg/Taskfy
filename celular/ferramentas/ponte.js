@@ -54,6 +54,7 @@ async function openSite({ url, login, authorization, body }, range) {
 
 export function ponte({ folder = '.ponte', discoveryPort = 47811 } = {}) {
   let linked = {}
+  let reminders = { on: false, items: [], fires: [] }
   const safe = (sha256) => {
     if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('Arquivo inválido.')
     return path.join(folder, sha256)
@@ -194,6 +195,17 @@ export function ponte({ folder = '.ponte', discoveryPort = 47811 } = {}) {
       linked = choices
       return {}
     },
+    async remindersSet({ list }) {
+      reminders = list
+      return {}
+    },
+    async remindersState() {
+      const next = Math.min(...reminders.items.map((item) => item.at).filter((at) => at > Date.now()))
+      return { shows: true, channel: true, exact: true, restricted: false, quiet: false, free: false, next: Number.isFinite(next) ? next : 0 }
+    },
+    async remindersTest() {
+      return {}
+    },
     async linkState() {
       return { shows: true, free: false, computers: (linked.peers ?? []).map(({ id }) => ({ id, on: true, problem: '' })) }
     },
@@ -264,5 +276,5 @@ export function ponte({ folder = '.ponte', discoveryPort = 47811 } = {}) {
     }
   }
 
-  return { name: 'ponte', methods, linked: () => linked, answer, configureServer: (server) => { server.middlewares.use(answer) } }
+  return { name: 'ponte', methods, linked: () => linked, reminders: () => reminders, answer, configureServer: (server) => { server.middlewares.use(answer) } }
 }

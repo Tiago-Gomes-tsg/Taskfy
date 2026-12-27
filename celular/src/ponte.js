@@ -51,6 +51,11 @@ export const ponte = {
   // A ligação com o aplicativo fechado. `ask`: pede antes para mostrar o aviso fixo. Veja src/ligacao.js.
   linkSet: (choices, ask) => call('linkSet', { choices, ask }),
   linkState: () => call('linkState'),
+  // Os avisos de prazo. `ask`: pede antes para mostrar notificações. Veja src/avisos.js.
+  remindersSet: (list, ask) => call('remindersSet', { list, ask }),
+  remindersState: () => call('remindersState'),
+  remindersTest: () => call('remindersTest'),
+  onOpen: (listener) => native?.addListener('open', listener),
   // A música continua com a tela apagada, com os botões do sistema. No navegador não há o que fazer.
   playing: (state) => native?.playing(state).catch(() => {}),
   stopped: () => native?.stopped(),

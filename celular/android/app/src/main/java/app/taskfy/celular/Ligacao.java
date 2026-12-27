@@ -325,6 +325,22 @@ final class Ligacao implements Linha.Casa {
             .put("ring", escolheu("ring"));
     }
 
+    @Override
+    public String prazos(Linha linha) {
+        return Avisos.marca(context, linha.id);
+    }
+
+    @Override
+    public void prazos(Linha linha, JSONObject lista) {
+        acordado(() -> {
+            try {
+                Avisos.doComputador(context, linha.id, lista);
+            } catch (JSONException ignored) {
+                // Uma lista que não dá para ler não troca a que está valendo.
+            }
+        });
+    }
+
     /** Um computador removido em outro deixa de ser atendido já, sem esperar a página abrir. */
     @Override
     public synchronized void sairam(Linha linha, JSONObject removidos) {

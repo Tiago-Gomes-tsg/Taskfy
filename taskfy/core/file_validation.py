@@ -23,7 +23,7 @@ MAX_PRIORITY_DESCRIPTION_LENGTH = 160
 MAX_FILE_PATH_LENGTH = 1024
 
 MIN_PROFILE_PHOTO_SIDE = 256
-MAX_PROFILE_PHOTO_SIDE = 4096
+MAX_PROFILE_PHOTO_POINTS = 80_000_000  # The same as MOST_POINTS in image_utils.py.
 
 
 def is_far(path: str | Path) -> bool:
@@ -50,8 +50,8 @@ def validate_profile_photo(path: Path) -> Path:
         raise ValidationError("Foto de perfil: não foi possível ler a imagem.")
     if width < MIN_PROFILE_PHOTO_SIDE or height < MIN_PROFILE_PHOTO_SIDE:
         raise ValidationError("Foto de perfil: use uma imagem de pelo menos 256 x 256 px.")
-    if width > MAX_PROFILE_PHOTO_SIDE or height > MAX_PROFILE_PHOTO_SIDE:
-        raise ValidationError("Foto de perfil: use uma imagem de até 4096 x 4096 px.")
+    if width * height > MAX_PROFILE_PHOTO_POINTS:
+        raise ValidationError("Foto de perfil: use uma imagem de até 80 megapixels.")
     return path
 
 

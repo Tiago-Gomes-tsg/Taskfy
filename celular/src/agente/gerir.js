@@ -258,6 +258,8 @@ export function addTools(tool, text, number, { named, short }) {
       if (!place) throw new Error('Nenhuma cidade com esse nome.')
       await resumo.setHome({ name: place.name, lon: place.lon, lat: place.lat })
     }],
+    avisar_sobre_prazos: [['ligado', 'desligado'], async (value) => (await import('../avisos.js')).choose({ on: value === 'ligado' })],
+    antecedencia_dos_avisos: [null, async (value) => (await import('../avisos.js')).choose({ lead: Number(value) }), 'minutos, de 5 a 1440'],
     nome_da_ia: [null, (value) => persona.rename(value)],
     olho: [['ligado', 'desligado'], async (value) => (await import('../companhia.js')).settings.show(value === 'ligado')],
     modo_ameaca_sem_avisar: [['ligado', 'desligado'], (value) => dados.set('threat', value === 'ligado')],
@@ -266,7 +268,7 @@ export function addTools(tool, text, number, { named, short }) {
   }
 
   tool('mudar_ajuste', 'change', 'Muda um ajuste deste celular. Os outros ajustes só a pessoa muda.',
-    { ajuste: text('Ajuste', ...Object.keys(SETTINGS)), valor: text(Object.entries(SETTINGS).map(([name, [values]]) => `${name}: ${values?.join(', ') ?? 'texto'}`).join('; ')) }, ['ajuste', 'valor'],
+    { ajuste: text('Ajuste', ...Object.keys(SETTINGS)), valor: text(Object.entries(SETTINGS).map(([name, [values, , about]]) => `${name}: ${values?.join(', ') ?? about ?? 'texto'}`).join('; ')) }, ['ajuste', 'valor'],
     async ({ ajuste, valor }) => {
       const [values, change] = SETTINGS[ajuste]
       const value = values ? fold(valor.trim()) : valor.trim()

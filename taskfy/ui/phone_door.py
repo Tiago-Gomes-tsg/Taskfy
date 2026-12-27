@@ -16,6 +16,7 @@ from taskfy.core.private_text import is_private
 from taskfy.link.errors import LinkError
 from taskfy.link.http import StreamReply
 from taskfy.link.phones import Phones
+from taskfy.link.reminders import Reminders
 from taskfy.ui.door import Door
 from taskfy.ui.image_utils import read_image
 from taskfy.ui.utils.worker import run_in_background
@@ -71,6 +72,10 @@ class PhoneDoor(Door):
         self.link = services.link
         self.phones = Phones(self.wants, self._told.emit, self.link.running)
         self._told.connect(self._hear)
+        self._reminders = Reminders(self.link.sync, services.schedule_service, lambda: self.link.tell("data"))
+        self._reading = False
+        self._tasks_told = False
+        self._tasks_soon = self._timer(1500, self.tell_tasks)
         self._last: object = None
         self._look = self._timer(300, self._copied)
         routes = self.link.routes
@@ -120,6 +125,28 @@ class PhoneDoor(Door):
                 self.said.emit(text, "")
         else:
             self.changed.emit()
+            if not self._tasks_told and self.phones.wants_tasks():
+                self.tell_tasks()
+
+    # The deadlines, so that the phone warns right with its app closed
+
+    def tasks_changed(self) -> None:
+        self._tasks_soon.start()
+
+    def tell_tasks(self) -> None:
+        """Also once a minute: the agent and the other computers change tasks too."""
+        if self._reading or not self.phones.wants_tasks():
+            return
+        self._reading = True
+
+        def told(tasks: dict) -> None:
+            self._reading, self._tasks_told = False, True
+            self.phones.set_tasks(tasks)
+
+        def failed(_message: str) -> None:
+            self._reading = False
+
+        run_in_background(self, self._reminders.read, told, failed)
 
     def ring(self, phone: str, on: bool = True) -> None:
         self._need_online(phone)

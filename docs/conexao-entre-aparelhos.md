@@ -190,6 +190,12 @@ A ligação leva `line` (a conversa conhecida), `done` (o último pedido feito),
 o celular confirmar o número dele, e o celular faz cada número uma vez só. `results` vai com
 `wait` 0, porque só vale como entregue depois da resposta.
 
+Com os avisos de prazo ligados, o celular leva também `tasks`, a marca da última lista de prazos que recebeu. Se a do
+computador é outra, a resposta traz `tasks` com `mark`, `items`, `fires` e `day`. Cada item tem o `id` e a `version` da
+sincronização, então vale a versão mais nova, e `at` 0 é uma tarefa que não avisa mais. Assim o que é concluído ou adiado
+no computador para de avisar no celular com o aplicativo fechado. O computador lê isso no máximo uma vez por minuto ou
+quando uma tarefa muda, e só se um celular pediu (`taskfy/link/reminders.py`, `celular/src/avisos.js`, `Lembretes.java`).
+
 Copiar e colar precisa estar ligado nos dois aparelhos. O que parece ser uma senha não é copiado sozinho: as regras estão em `taskfy/core/private_text.py` e `Segredos.java`, conferidas com os mesmos exemplos.
 
 As notificações do celular não são lidas nem mandadas, por escolha. Um aplicativo antigo que ainda as mande é ignorado, e

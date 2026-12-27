@@ -8,10 +8,11 @@ from base64 import b64encode
 from pathlib import Path
 
 import pytest
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtGui import QColor, QImage, QPainter
 
 from taskfy.link.accounts import LOOK_EVERY
 from taskfy.link.errors import LinkError
+from taskfy.link.reminders import Reminders
 from tests.test_link import group, pair, sync  # noqa: F401  # pytest finds the fixture by its name.
 
 TOKEN = "github_pat_" + "a1" * 20
@@ -218,6 +219,69 @@ def test_name_and_photo_go_to_the_other_devices(two, tmp_path):
     sync(giver, taker)
     shown = Path(taker.profile_service.profiles.get().photo_path)
     assert taker.profile_service.get_profile().photo_path is None and not shown.exists()
+
+
+def camera_photo(path: Path) -> Path:
+    """What a phone makes: 50 megapixels lying down, and a mark that says to turn it a quarter. Red is the top."""
+    image = QImage(8160, 6120, QImage.Format.Format_RGB32)
+    image.fill(QColor("#0000ff"))
+    painter = QPainter(image)
+    painter.fillRect(0, 0, 2000, 6120, QColor("#ff0000"))
+    painter.end()
+    assert image.save(str(path), "JPG", 90)
+    exif = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0"  # Orientation 6.
+    data = path.read_bytes()
+    path.write_bytes(data[:2] + b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif + data[2:])
+    return path
+
+
+def test_a_big_photo_of_a_phone_arrives_small_and_upright(two, tmp_path):
+    giver, taker = two
+    giver.profile_service.update_profile(photo_source=camera_photo(tmp_path / "IMG_1.jpg"))
+    sync(giver, taker)
+    profile = taker.profile_service.get_profile()
+    image = QImage(profile.photo_path)
+    assert (image.width(), image.height()) == (288, 384) and b"Exif" not in Path(profile.photo_path).read_bytes()
+    # Red on the short side that the mark puts on top.
+    assert image.pixelColor(144, 5).red() > 200 and image.pixelColor(144, 370).blue() > 200
+
+
+def forget_the_column(services):
+    """As the version that had no column for the photo left it."""
+    with services.link.store.scope() as db:
+        for row in db.execute("SELECT local_id, data FROM local_rows WHERE kind = 'profile'").fetchall():
+            data = json.loads(row["data"])
+            del data["photo"]
+            db.execute("UPDATE local_rows SET data = ? WHERE kind = 'profile' AND local_id = ?", (json.dumps(data), row["local_id"]))
+
+
+@pytest.mark.parametrize("had_one", [False, True])
+def test_a_photo_that_arrived_before_the_update_appears_after_it(two, tmp_path, had_one):
+    """The version 2.37 got the photo of the phone and had no column for it."""
+    giver, taker = two
+    giver.profile_service.update_profile(photo_source=picture(tmp_path / "nova.png", "#0000ff"))
+    sync(giver, taker)
+    old = picture(taker.config.profile_images_dir / "profile-antiga.png", "#ff0000") if had_one else None
+    taker.profile_service.profiles.update(photo=None, photo_path=str(old) if old else None)
+    forget_the_column(taker)
+    taker.profile_service.get_profile()  # The screen reads it before the devices talk.
+    sync(taker, giver)
+    for services in (taker, giver):
+        assert QImage(services.profile_service.get_profile().photo_path).pixelColor(5, 5).blue() > 240
+
+
+def test_the_window_hears_when_the_warnings_of_the_phone_find_the_photo_first(two, tmp_path):
+    """With one computer and one phone, the phone may ask for the deadlines before it syncs."""
+    giver, taker = two
+    giver.profile_service.update_profile(photo_source=picture(tmp_path / "nova.png", "#0000ff"))
+    sync(giver, taker)
+    taker.profile_service.profiles.update(photo=None, photo_path=None)
+    forget_the_column(taker)
+    heard = []
+    reminders = Reminders(taker.link.sync, taker.schedule_service, lambda: heard.append("data"))
+    reminders.read()
+    reminders.read()
+    assert heard == ["data"] and QImage(taker.profile_service.get_profile().photo_path).pixelColor(5, 5).blue() > 240
 
 
 def test_a_photo_of_before_and_one_that_is_not_a_photo(two, tmp_path):

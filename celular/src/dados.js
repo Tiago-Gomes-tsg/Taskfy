@@ -141,6 +141,9 @@ export function find(uid) {
   return record && !record.deleted ? { uid, ...record.data } : null
 }
 
+/** A versão de um registro, ou vazio se ele não existe aqui. */
+export const versionOf = (uid) => records.get(uid)?.version ?? ''
+
 export const has = (uid) => records.get(uid)?.deleted === false
 
 /** Os registros de um tipo. A lista é de quem pediu, mas os itens são de todos: não mude nenhum. */

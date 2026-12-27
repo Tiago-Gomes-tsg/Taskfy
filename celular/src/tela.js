@@ -114,6 +114,16 @@ export const card = (...children) => h('section', { class: 'cartao' }, ...childr
 export const empty = (name, title, text, action) =>
   h('div', { class: 'vazio' }, icon(name, 40), h('h2', {}, title), h('p', {}, text), action)
 
+/** Uma chave de ligar e desligar, para o fim de uma linha. */
+export function toggle(label, checked, change, disabled) {
+  const box = h('input', { type: 'checkbox', role: 'switch', class: 'form-check-input', checked, disabled, 'aria-label': label })
+  box.addEventListener('change', () => {
+    box.disabled = true
+    change(box.checked)
+  })
+  return h('span', { class: 'form-switch' }, box)
+}
+
 export const field = (label, control, hint) => {
   const id = `campo-${Math.random().toString(36).slice(2)}`
   control.id = id

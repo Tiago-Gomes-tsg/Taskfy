@@ -329,6 +329,7 @@ class MainWindow(QMainWindow):
     def _tasks_changed(self) -> None:
         self.refresh_all()
         self.services.link.refresh_soon()
+        self.phone_door.tasks_changed()
 
     def _link_changed(self, subject: str) -> None:
         """Another device brought news. An open form keeps what is being typed."""
@@ -337,6 +338,7 @@ class MainWindow(QMainWindow):
         elif subject.startswith(AGAIN):
             self.screen_door.allow(subject.removeprefix(AGAIN), "")
         elif subject == "data":
+            self.phone_door.tasks_changed()
             if not self._modal_open():
                 self.refresh_all()
         elif subject == "accounts":
@@ -625,6 +627,7 @@ class MainWindow(QMainWindow):
         self.scan_local_notifications()
         self.schedule_watch.every_minute()
         self.evolution_watch.every_minute()
+        self.phone_door.tell_tasks()
         self._watch_space()
         if self._today != local_today():
             self._today = local_today()

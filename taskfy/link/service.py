@@ -748,7 +748,8 @@ class LinkService:
             self._syncing.release()
 
     def _sync_with(self, device_id: str) -> None:
-        self.sync.collect()
+        if self.sync.apply([]):  # After an update, what an older version could not show appears here.
+            self._tell("data")
         until = time.monotonic() + SYNC_AT_MOST
         while True:
             if time.monotonic() > until:

@@ -114,6 +114,7 @@ public class TaskfyLink extends Plugin {
             if (left != null) for (File file : left) file.delete();
         });
         EscutaService.conferir(getContext());
+        trabalho.execute(() -> Avisos.conferir(getContext()));
         handleOnNewIntent(getActivity().getIntent());
         MusicaService.aviso = (action, seconds) -> {
             JSObject data = new JSObject();
@@ -829,6 +830,12 @@ public class TaskfyLink extends Plugin {
 
     @Override
     protected void handleOnNewIntent(android.content.Intent intent) {
+        if (intent != null && Avisos.ABRIR.equals(intent.getAction())) {
+            intent.setAction(android.content.Intent.ACTION_MAIN);
+            // A página só abre as telas que ela conhece.
+            notifyListeners("open", new JSObject().put("page", intent.getStringExtra("pagina")), true);
+            return;
+        }
         if (intent == null || !EscutaService.CHAMADA.equals(intent.getAction())) return;
         intent.setAction(android.content.Intent.ACTION_MAIN); // Uma chamada vale uma vez.
         // Guardado até a página abrir e perguntar.
@@ -939,6 +946,39 @@ public class TaskfyLink extends Plugin {
                 .put("shows", NotificationManagerCompat.from(context).areNotificationsEnabled())
                 .put("free", context.getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(context.getPackageName()))
                 .put("computers", Ligacao.de(context).estado());
+        });
+    }
+
+    // Os avisos de prazo. Veja Avisos.java.
+
+    /** Recebe a lista do que tem hora. Com `ask`, pede antes para mostrar notificações. */
+    @PluginMethod
+    public void remindersSet(PluginCall call) {
+        boolean ask = Boolean.TRUE.equals(call.getBoolean("ask", false));
+        if (ask && Build.VERSION.SDK_INT >= 33 && getPermissionState("avisos") != PermissionState.GRANTED) {
+            requestPermissionForAlias("avisos", call, "depoisDosAvisos");
+        } else depoisDosAvisos(call);
+    }
+
+    @PermissionCallback
+    private void depoisDosAvisos(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            JSObject list = call.getObject("list");
+            Avisos.escolher(getContext(), list == null ? new JSObject() : list);
+            return new JSObject();
+        });
+    }
+
+    @PluginMethod
+    public void remindersState(PluginCall call) {
+        emSegundoPlano(call, () -> Avisos.estado(getContext()));
+    }
+
+    @PluginMethod
+    public void remindersTest(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            Avisos.testar(getContext());
+            return new JSObject();
         });
     }
 

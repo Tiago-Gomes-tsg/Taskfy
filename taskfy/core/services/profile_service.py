@@ -19,6 +19,7 @@ from taskfy.core.repositories.profile_repository import ProfileRepository
 
 UNNAMED = "Usuário Taskfy"
 PHOTO_SIDE = 384
+BIG_FILE = 1_000_000
 MAX_PHOTO = 200_000  # characters. The same limit is in celular/src/perfil.js.
 
 
@@ -48,11 +49,10 @@ class ProfileService:
             return self.profiles.update(photo_path=None)
         if path and path.name.startswith(_mark(profile.photo)) and path.is_file():
             return profile
-        if not (content := _read_photo(profile.photo)):
+        if not _read_photo(profile.photo):
             return profile
-        stored = self.profile_images_dir / f"{_mark(profile.photo)}{uuid4().hex[:12]}.jpg"
         try:
-            stored.write_bytes(content)
+            stored = self._store_small(profile.photo)
         except OSError:
             return profile
         if path:
@@ -89,7 +89,11 @@ class ProfileService:
             source = validate_profile_photo(photo_source)
             if not (small := _small_photo(source)):
                 raise ValidationError("Foto de perfil: não foi possível ler a imagem.")
-            changes |= {"photo": small, "photo_path": str(self._store_profile_photo(source, small))}
+            if source.stat().st_size > BIG_FILE:  # The photo of a phone would be read whole at every drawing.
+                stored = self._store_small(small)
+            else:
+                stored = self._store_profile_photo(source, small)
+            changes |= {"photo": small, "photo_path": str(stored)}
         return self.profiles.update(**changes)
 
     def remove_profile_photo(self) -> LocalProfile:
@@ -97,6 +101,11 @@ class ProfileService:
         if profile.photo_path:
             self._remove_internal_photo(Path(profile.photo_path))
         return self.profiles.update(photo="", photo_path=None)
+
+    def _store_small(self, small: str) -> Path:
+        stored = self.profile_images_dir / f"{_mark(small)}{uuid4().hex[:12]}.jpg"
+        stored.write_bytes(b64decode(small))
+        return stored
 
     def _store_profile_photo(self, source: Path, small: str) -> Path:
         suffix = source.suffix.lower() or ".png"

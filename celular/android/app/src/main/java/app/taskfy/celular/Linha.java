@@ -29,6 +29,14 @@ final class Linha {
 
         /** Aparelhos que saíram do grupo, com o momento de cada um. */
         default void sairam(Linha linha, JSONObject removidos) {}
+
+        /** A última lista de prazos que este computador contou, ou nulo se o celular não quer saber. */
+        default String prazos(Linha linha) {
+            return null;
+        }
+
+        /** Os prazos de lá mudaram com o aplicativo fechado. */
+        default void prazos(Linha linha, JSONObject lista) throws JSONException {}
     }
 
     /** O computador respondeu, e a resposta foi não. */
@@ -136,6 +144,8 @@ final class Linha {
         synchronized (this) {
             question.put("line", conversa).put("done", feito).put("wants", quer);
         }
+        String known = casa.prazos(this);
+        if (known != null) question.put("tasks", known);
         byte[] data = pedir("POST", "/celular/ligacao", bytes(question), segundos * 1000 + FOLGA_MS);
         JSONObject answer = new JSONObject(new String(data, StandardCharsets.UTF_8));
         synchronized (this) {
@@ -149,6 +159,8 @@ final class Linha {
         }
         JSONObject removed = answer.optJSONObject("removed");
         if (removed != null && removed.length() > 0) casa.sairam(this, removed);
+        JSONObject tasks = answer.optJSONObject("tasks");
+        if (tasks != null && known != null) casa.prazos(this, tasks);
         return answer.getJSONArray("events");
     }
 

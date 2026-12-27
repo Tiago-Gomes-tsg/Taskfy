@@ -56,6 +56,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- O despertador dos avisos de prazo. Nada fica rodando entre um aviso e outro. -->
+        <receiver
+            android:name=".AvisosReceiver"
+            android:exported="false" />
+
         <!-- Lê o que está copiado. Só o próprio Taskfy abre. -->
         <activity
             android:name=".CopiarActivity"
@@ -122,6 +127,9 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Avisos de prazo na hora certa. O Android 12 pede uma permissão, e os mais novos, a dos aplicativos de agenda. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <!-- Só para perguntar se a pessoa quer tirar o limite de bateria do Taskfy. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Tela deste celular no computador -->

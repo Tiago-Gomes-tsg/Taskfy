@@ -32,6 +32,7 @@ final class Protecao {
         "wifi", Settings.ACTION_WIFI_SETTINGS,
         "sources", Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
         "apps", Settings.ACTION_APPLICATION_SETTINGS,
+        "quiet", "android.settings.ZEN_MODE_SETTINGS",
         "battery", Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
     );
 
@@ -72,6 +73,19 @@ final class Protecao {
         if (page.equals("taskfy")) {
             context.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, own).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return;
+        }
+        if (page.equals("notices")) {
+            Intent notices = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName());
+            context.startActivity(notices.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return;
+        }
+        if (page.equals("exact") && Build.VERSION.SDK_INT >= 31) {
+            try {
+                context.startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, own).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                // Segue para as configurações.
+            }
         }
         if (page.equals("overlay")) {
             context.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, own).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

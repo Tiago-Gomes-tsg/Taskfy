@@ -546,6 +546,8 @@ class _Session:
         # A column that this version of the app has just created is empty, and that is not an edit. When another
         # device already filled it, the record is written here again.
         empty = {key for key, value in data.items() if key not in before and not value}
+        if kind.name == "profile" and "photo" not in before and merged.get("photo"):
+            empty.add("photo")  # The file that was here became text now. The one that arrived was chosen after it.
         waits = any(merged.get(key) for key in empty)
         # Only what changed, so that details unknown to this version of the app survive.
         changes = {

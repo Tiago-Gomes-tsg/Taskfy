@@ -40,7 +40,8 @@ const FORA = {
   // setForAi e setSourceForAi são a marca Só para mim.
   estudos: 'MINUTES courseOf nextOf byKey keepPlace setForAi setSourceForAi momentText momentOf usualTime',
   financas: 'CATEGORIES APART GOALS goalText',
-  foco: '',
+  // Ela começa e encerra. Pausar é um toque na tela do foco, e onChange só avisa as outras partes.
+  foco: 'pause',
   // Conectar a conta.
   github: 'connected login connect connectAlerts disconnect',
   // Conectar a conta.

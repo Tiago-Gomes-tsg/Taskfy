@@ -50,6 +50,7 @@ Sai em `dist-publico/Taskfy-celular.apk`, sem o que está em `.env.local`. `ferr
 - `src/dados.js`: registros, versões e gravação no aparelho.
 - `src/conexao.js`: entrada no grupo, sincronização e arquivos.
 - `src/ligacao.js`: as escolhas de continuar ligado, copiar e colar e achar o celular. O trabalho com o aplicativo fechado é de `Ligacao.java`.
+- `src/avisos.js`: os avisos de prazo. Ele faz a lista, `Lembretes.java` decide a hora com as regras de `notification_service.py` e `ScheduleService.reminders`, e `Avisos.java` marca só o próximo no despertador do Android. Nada fica rodando.
 - `src/regras.js`, `src/tempo.js`, `src/adicionar.js`: as regras de tarefas, revisões e datas do PC. Uma mudança em `taskfy/core` precisa ser repetida aqui.
 - `src/blocos.js` e `src/marcacao.js`: o Markdown das respostas do agente.
 - `src/notas.js` e `src/versoes.js`: as notas em Markdown e a memória da IA. Repetem as regras de `vault_text.py`, `vault.py`, `memory.py` e `shared_notes.py`, de `taskfy/core`, e um teste compara os dois lados.

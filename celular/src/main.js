@@ -1,6 +1,7 @@
 import './estilo.css'
 import * as ameaca from './ameaca/modo.js'
 import * as aparencia from './aparencia.js'
+import * as avisos from './avisos.js'
 import * as chamada from './chamada.js'
 import * as companhia from './companhia.js'
 import * as conexao from './conexao.js'
@@ -24,6 +25,7 @@ import * as assistir from './telas/assistir.js'
 import * as aparelhos from './telas/aparelhos.js'
 import * as arquivos from './telas/arquivos.js'
 import * as aula from './telas/aula.js'
+import * as avisosTela from './telas/avisos.js'
 import * as cadernos from './telas/cadernos.js'
 import * as deveres from './telas/deveres.js'
 import * as materiais from './telas/materiais.js'
@@ -65,7 +67,7 @@ import * as github from './telas/github.js'
 // parent (para onde o voltar vai), actions, full (sem a barra de baixo) e still (não se redesenha sozinha).
 const views = {
   academia, agenda, financas, github, hoje, tarefas, estudar, arquivos, mais, mundo, musica, notas, anime, assistir, aparelhos, aula, cadernos, deveres, materiais, premios, calendario, categorias, ferramentas, foco, leitor, ler, lixeira,
-  conta, cronograma: cronogramaTela, ligacao: ligacaoTela, relatorio, revisar, agente, agentes, conversa, plugins, servidores, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify, aovivo,
+  avisos: avisosTela, conta, cronograma: cronogramaTela, ligacao: ligacaoTela, relatorio, revisar, agente, agentes, conversa, plugins, servidores, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify, aovivo,
 }
 const tabs = [['hoje', 'Hoje', 'home'], ['tarefas', 'Tarefas', 'tasks'], ['estudar', 'Estudar', 'copy'], ['arquivos', 'Arquivos', 'folder'], ['mais', 'Mais', 'more']]
 
@@ -183,7 +185,8 @@ async function start() {
     // Sincronizar sem novidade não redesenha a tela. Só Aparelhos mostra que está sincronizando.
     if (files || status !== before || location.hash === '#/aparelhos') refresh()
   })
-  ligacao.tell().catch(() => {})
+  // Um depois do outro: os dois podem precisar perguntar se o Taskfy mostra notificações.
+  ligacao.tell().catch(() => {}).then(avisos.start)
   answerTouches()
   chamada.start()
   companhia.start()

@@ -8,7 +8,7 @@ Esta é a lista completa. O resumo e a instalação estão no [README](../README
 - Criação em uma linha: `Pagar luz amanhã 18h #casa !alta todo mês` já preenche prazo, categoria, prioridade e repetição.
 - Lista, Kanban com arrastar e soltar, Tabela e Calendário mensal.
 - Subtarefas, notas, imagens, modelos, repetição e lixeira. Concluir, arquivar e mover para a lixeira podem ser desfeitos.
-- Avisos de prazo.
+- Avisos de prazo, no computador e no celular. No celular eles chegam com o aplicativo fechado, sem internet e com o computador desligado, e avisam também o começo de cada estudo, o foguinho que falta e o fim do foco. A antecedência é sua em cada aparelho, e um botão testa se o Android está deixando avisar.
 
 **Foco e estudo**
 - Cronômetro de foco que sobrevive ao fechamento do app.

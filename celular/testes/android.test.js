@@ -30,6 +30,19 @@ test('o microfone da chamada é um serviço à parte, fechado para outros aplica
   for (const nome of ['EscutaService', 'Ouvido']) assert.doesNotMatch(ler(`app/src/main/java/app/taskfy/celular/${nome}.java`), /java\.net|HttpsURLConnection|Conexao/)
 })
 
+test('os avisos de prazo usam o despertador do Android, voltam depois de reiniciar e não deixam nada rodando', () => {
+  const pedidos = ler('app/src/main/AndroidManifest.xml')
+  assert.match(pedidos, /"\.AvisosReceiver"\s+android:exported="false"/)
+  assert.match(pedidos, /USE_EXACT_ALARM/)
+  const fonte = (nome) => ler(`app/src/main/java/app/taskfy/celular/${nome}.java`)
+  assert.match(fonte('LigarReceiver'), /Avisos\.conferir/)
+  assert.doesNotMatch(fonte('Avisos'), /startForegroundService|Timer|java\.net/)
+  // As telas que um aviso abre são as que a página aceita.
+  const pagina = readFileSync(new URL('../src/avisos.js', import.meta.url), 'utf8')
+  const telas = new Set([...fonte('Lembretes').matchAll(/"(tarefas|cronograma|foco)", (?:false|quiet|diaInteiro)/g)].map((um) => um[1]))
+  assert.deepEqual([...telas].sort(), [...pagina.split('PAGES = ')[1].split('\n')[0].matchAll(/'(\w+)'/g)].map((um) => um[1]).sort())
+})
+
 test('a tela do celular só é mostrada por um serviço do tipo certo, fechado para outros aplicativos', () => {
   const comum = ler('app/src/main/AndroidManifest.xml')
   assert.match(comum, /FOREGROUND_SERVICE_MEDIA_PROJECTION/)

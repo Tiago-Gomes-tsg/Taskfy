@@ -40,10 +40,7 @@ export function render(place, chosen) {
     update()
     if (!session.paused_at) ticking = setInterval(update, 1000)
     const pause = async () => {
-      const now = dados.utcNow()
-      await dados.set('focus', session.paused_at
-        ? { ...session, paused_at: null, pause_seconds: session.pause_seconds + Math.round((parse(now) - parse(session.paused_at)) / 1000) }
-        : { ...session, paused_at: now })
+      await foco.pause()
       draw()
     }
     const task = dados.find(session.task_id)

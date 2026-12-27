@@ -1,6 +1,7 @@
 import * as ameaca from '../ameaca/modo.js'
 import { volume } from '../ameaca/som.js'
 import * as aparencia from '../aparencia.js'
+import * as avisos from '../avisos.js'
 import * as chamada from '../chamada.js'
 import * as companhia from '../companhia.js'
 import * as conexao from '../conexao.js'
@@ -71,6 +72,7 @@ export function render(place) {
       row({ name: 'delete', title: 'Lixeira', onclick: go('lixeira') })),
     h('h2', { class: 'secao' }, 'Este celular'),
     h('div', { class: 'lista' },
+      row({ name: 'notification', title: 'Avisos de prazo', detail: avisos.choices().on ? `${avisos.choices().lead} minutos antes, mesmo com o Taskfy fechado` : 'Desligados', onclick: go('avisos') }),
       row({ name: 'tools', title: 'Ferramentas', detail: 'Saúde dos aparelhos e testes', onclick: go('ferramentas') }),
       row({ name: 'shield', title: 'Segurança', detail: 'Proteção, senhas e trilha de estudo', onclick: go('seguranca') }),
       row({ name: 'devices', title: 'Aparelhos', detail: linked ? count(linked, 'aparelho conectado', 'aparelhos conectados') : 'Nenhum conectado', onclick: go('aparelhos') }),

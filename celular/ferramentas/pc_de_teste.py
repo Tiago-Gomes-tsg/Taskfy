@@ -376,6 +376,11 @@ def start_phone(services, app) -> None:
     from taskfy.ui.phone_door import PhoneDoor
 
     app.phone, app.said = PhoneDoor(services), []
+
+    def finish(title: str) -> None:
+        services.task_service.complete_task(next(task.id for task in services.task_service.list_tasks() if task.title == title))
+
+    app.finish = finish
     app.phone.said.connect(lambda text, address: app.said.append([text, address]))
 
 
@@ -536,6 +541,9 @@ def phone_command(app, value) -> object:
     phone = next((peer.device_id for peer in door.devices()), "")
     if name == "turn":
         return door.turn(*values)
+    if name == "finish":
+        app.finish(*values)
+        return door._in_interface(lambda: door.tasks_changed() or {})
     if name == "see":
         said, app.said = app.said, []
         return {"said": said, "allows": [part for part in ("clip", "ring") if door.phones.allows(phone, part)]}

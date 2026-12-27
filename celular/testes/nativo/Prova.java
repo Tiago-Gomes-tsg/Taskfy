@@ -64,14 +64,59 @@ class Prova {
         return heard;
     }
 
+    /** Os avisos de prazo, comandados por passos: [o que fazer, com o quê, a hora]. */
+    private static String lembretes() throws Exception {
+        JSONArray answers = new JSONArray();
+        Lembretes all = new Lembretes("");
+        for (Object one : new JSONArray(new String(System.in.readAllBytes(), StandardCharsets.UTF_8))) {
+            JSONArray step = (JSONArray) one;
+            long now = step.optLong(2);
+            Object answer = JSONObject.NULL;
+            switch (step.getString(0)) {
+                case "escolher" -> all.escolher(step.getJSONObject(1), now);
+                case "computador" -> all.doComputador("pc", step.getJSONObject(1));
+                case "reabrir" -> all = new Lembretes(all.texto());
+                case "proximo" -> answer = all.proximo(now);
+                case "marca" -> answer = all.marca("pc") == null ? JSONObject.NULL : all.marca("pc");
+                case "guardado" -> answer = all.texto().contains("Pagar");
+                case "valem" -> {
+                    int count = 0;
+                    for (String mark : shown) if (all.vale(mark)) count++;
+                    answer = count;
+                }
+                case "vencidos" -> {
+                    JSONArray list = new JSONArray();
+                    for (Lembretes.Aviso item : all.vencidos(now)) {
+                        shown.add(item.marca);
+                        list.put(new JSONArray().put(item.titulo).put(item.texto).put(item.pagina).put(item.semSom));
+                    }
+                    answer = list;
+                }
+            }
+            answers.put(answer);
+        }
+        return answers.toString();
+    }
+
+    private static final java.util.List<String> shown = new java.util.ArrayList<>();
+
     /** Uma conversa inteira com o computador, comandada por linhas JSON. */
     private static String linha(String peer, String device) throws Exception {
         JSONObject allows = new JSONObject().put("clip", true).put("ring", true);
         boolean[] refuse = { false };
+        String[] mark = { null };
         java.util.List<String> done = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         Linha line = new Linha(new JSONObject(peer), device, new Linha.Casa() {
             public JSONObject permite() {
                 return allows;
+            }
+
+            public String prazos(Linha linha) {
+                return mark[0];
+            }
+
+            public void prazos(Linha linha, JSONObject list) {
+                done.add(list.toString());
             }
 
             public String fazer(Linha linha, JSONObject order) throws Exception {
@@ -95,6 +140,7 @@ class Prova {
                         }
                     }).start();
                     case "recusar" -> refuse[0] = true;
+                    case "marca" -> mark[0] = order.getString(1);
                     case "texto" -> line.mandarTexto(order.getString(1));
                     case "imagem" -> line.mandarImagem(java.util.Base64.getDecoder().decode(order.getString(1)));
                     default -> answer = "?";
@@ -124,6 +170,7 @@ class Prova {
             Modelo.abrir(new File(args[1]), new File(args[2]));
             return Modelo.pronto(new File(args[2])) ? "pronto" : "falta";
         }
+        if (args[0].equals("lembretes")) return lembretes();
         if (args[0].equals("linha")) return linha(args[1], args[2]);
         if (args[0].equals("segredos")) {
             JSONArray texts = new JSONArray(new String(System.in.readAllBytes(), StandardCharsets.UTF_8));

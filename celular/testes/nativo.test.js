@@ -32,7 +32,7 @@ let peer
 let song
 before(async () => {
   const source = path.join(root, 'android/app/src/main/java/app/taskfy/celular')
-  const files = ['Conexao', 'Direto', 'Fluxo', 'Baixar', 'Internet', 'Enviar', 'Volta', 'Linha', 'Segredos', 'Chamado', 'Modelo'].map((name) => path.join(source, `${name}.java`))
+  const files = ['Conexao', 'Direto', 'Fluxo', 'Baixar', 'Internet', 'Enviar', 'Volta', 'Linha', 'Segredos', 'Chamado', 'Modelo', 'Lembretes'].map((name) => path.join(source, `${name}.java`))
   execFileSync(java('javac'), ['-encoding', 'UTF-8', '-nowarn', '-cp', json, '-d', folder, ...files, path.join(root, 'testes/nativo/Prova.java')], { stdio: ['ignore', 'inherit', 'pipe'] })
   ;[pc, bridge] = await Promise.all([startPc('--com-dados', '--com-celular'), startBridge(), dados.open('nativo')])
   const { port, code } = conexao.readInvitation((await pc.run('code')).text)
@@ -198,6 +198,109 @@ test('um pedido do PC solta a pergunta que espera, é feito uma vez só, e o que
     await app.say('falar', 5)
     await app.say('falar', 0)
     await until(async () => (await see()).said.some(([text]) => text === 'O celular não deixou.'))
+  } finally {
+    app.stop()
+  }
+})
+
+const MINUTE = 60_000
+/** Lembretes.java, comandado por passos: [o que fazer, com o quê, a hora]. */
+const reminders = async (...steps) => {
+  const child = spawn(java('java'), ['-cp', classes, 'app.taskfy.celular.Prova', 'lembretes'])
+  child.stdin.end(JSON.stringify(steps))
+  let output = ''
+  for await (const data of child.stdout) output += data
+  return JSON.parse(output)
+}
+const NOW = new Date(2026, 11, 27, 12, 0).getTime()
+const version = (moment, device = 'a') => `${String(moment).padStart(13, '0')}-0000-${device.repeat(32)}`
+const bill = (at, changes = {}) => ({ id: 'luz', version: version(NOW - 1000), kind: 'task', at, title: 'Pagar luz', ...changes })
+const choose = (items, changes = {}) => ['escolher', { on: true, lead: 15, clock: version(NOW).slice(0, 18), items, fires: [], ...changes }]
+
+test('avisa antes do prazo e quando ele passa, uma vez cada, mesmo que o celular reinicie no meio', async () => {
+  const at = NOW + 60 * MINUTE
+  assert.deepEqual(await reminders(
+    [...choose([bill(at)]), NOW], ['proximo', null, NOW], ['vencidos', null, NOW], ['reabrir'],
+    ['vencidos', null, at - 15 * MINUTE], ['reabrir'], ['vencidos', null, at - 14 * MINUTE], ['proximo', null, at - 14 * MINUTE],
+    ['vencidos', null, at + MINUTE], ['vencidos', null, at + 9 * MINUTE], ['proximo', null, at + 9 * MINUTE],
+  ), [null, at - 15 * MINUTE, [], null, [['Prazo próximo', 'Pagar luz (27/12/2026 13:00)', 'tarefas', false]], null, [], at + MINUTE,
+    [['Tarefa atrasada', 'Pagar luz (27/12/2026 13:00)', 'tarefas', false]], [], 0])
+})
+
+test('o que já estava atrasado ao ligar não vira aviso, mas uma tarefa nova em cima da hora vira', async () => {
+  const old = bill(NOW - 60 * MINUTE)
+  const fresh = bill(NOW + 5 * MINUTE, { id: 'nova', title: 'Ligar' })
+  assert.deepEqual(await reminders([...choose([old]), NOW], ['vencidos', null, NOW], [...choose([old, fresh]), NOW], ['vencidos', null, NOW]),
+    [null, [], null, [['Prazo próximo', 'Ligar (27/12/2026 12:05)', 'tarefas', false]]])
+})
+
+test('um prazo de dia inteiro mostra só a data, e o atraso dele, à meia-noite, chega sem som', async () => {
+  const night = new Date(2026, 11, 27, 23, 59).getTime()
+  assert.deepEqual(await reminders([...choose([bill(night)]), NOW], ['vencidos', null, night - 15 * MINUTE], ['vencidos', null, night + MINUTE]),
+    [null, [['Prazo próximo', 'Pagar luz (27/12/2026)', 'tarefas', false]], [['Tarefa atrasada', 'Pagar luz (27/12/2026)', 'tarefas', true]]])
+})
+
+test('muitos de uma vez viram um aviso só', async () => {
+  const many = [1, 2, 3, 4, 5].map((n) => bill(NOW + (n < 3 ? 20 : 60) * MINUTE, { id: `t${n}` }))
+  assert.deepEqual(await reminders([...choose(many), NOW], ['vencidos', null, NOW + 50 * MINUTE]),
+    [null, [['Tarefas', '2 atrasada(s) e 3 com prazo próximo.', 'tarefas', false]]])
+})
+
+test('o estudo avisa a hora de começar, e um que ficou para trás não aparece', async () => {
+  const study = { id: 'e', version: '', kind: 'study', at: NOW + 60 * MINUTE, minutes: 50, title: 'Estudar Física' }
+  const start = [...choose([study]), NOW]
+  assert.deepEqual(await reminders(start, ['proximo', null, NOW], ['vencidos', null, study.at + 1000], ['vencidos', null, study.at + MINUTE]),
+    [null, study.at, [['Estudar Física', 'Agora, por 50min.', 'cronograma', false]], []])
+  assert.deepEqual((await reminders(start, ['vencidos', null, study.at + 20 * MINUTE]))[1], [['Estudar Física', 'Começou às 13:00, por 50min.', 'cronograma', false]])
+  assert.deepEqual((await reminders(start, ['vencidos', null, study.at + 40 * MINUTE], ['proximo', null, study.at + 40 * MINUTE])).slice(1), [[], 0])
+  const fire = { at: NOW + 8 * 60 * MINUTE, title: 'Estudo: 5 dias seguidos', text: 'Falta o de hoje para o foguinho não apagar.' }
+  assert.deepEqual((await reminders([...choose([], { fires: [fire] }), NOW], ['proximo', null, NOW], ['vencidos', null, fire.at], ['vencidos', null, fire.at])).slice(1),
+    [fire.at, [[fire.title, fire.text, 'cronograma', false]], []])
+})
+
+test('o que muda no computador vale aqui com o aplicativo fechado, e a versão mais nova vence dos dois lados', async () => {
+  const at = NOW + 60 * MINUTE
+  const start = [...choose([bill(at)]), NOW]
+  const from = (items, mark = 'm1') => ['computador', { mark, items, fires: [] }, NOW]
+  const done = bill(0, { version: version(NOW + 1000, 'b'), title: '' })
+  // Concluída lá: não avisa, e o aviso que já apareceu sai.
+  assert.deepEqual(await reminders(start, ['vencidos', null, at - 15 * MINUTE], ['valem', null], from([done]), ['valem', null], ['marca'], ['vencidos', null, at + MINUTE], ['proximo', null, at]),
+    [null, [['Prazo próximo', 'Pagar luz (27/12/2026 13:00)', 'tarefas', false]], 1, null, 0, 'm1', [], 0])
+  // Adiada lá: avisa de novo, no prazo novo.
+  const later = bill(at + 60 * MINUTE, { version: version(NOW + 1000, 'b') })
+  assert.deepEqual((await reminders(start, from([later]), ['proximo', null, NOW])).at(-1), at + 45 * MINUTE)
+  // O computador ainda não sabe do que mudou aqui.
+  assert.deepEqual((await reminders(start, from([bill(0, { version: version(NOW - 5000, 'b') })]), ['proximo', null, NOW])).at(-1), at - 15 * MINUTE)
+  // Criada lá.
+  assert.deepEqual((await reminders([...choose([]), NOW], from([later]), ['proximo', null, NOW])).at(-1), at + 45 * MINUTE)
+  // A página abre sem ter sincronizado: o que ela não conhece fica, e o computador conta tudo de novo.
+  assert.deepEqual((await reminders(start, from([done]), start, ['proximo', null, NOW], ['marca'])).slice(-2), [0, ''])
+  // Depois de sincronizar, vale a lista dela.
+  const synced = [...choose([], { clock: version(NOW + 2000).slice(0, 18) }), NOW]
+  assert.deepEqual((await reminders(start, from([later]), synced, ['proximo', null, NOW])).at(-1), 0)
+})
+
+test('desligado não guarda nenhuma tarefa e não pergunta por elas ao computador', async () => {
+  const off = ['escolher', { on: false, items: [], fires: [] }, NOW]
+  assert.deepEqual(await reminders([...choose([bill(NOW + 60 * MINUTE)]), NOW], off, ['marca'], ['computador', { mark: 'm', items: [bill(NOW + 60 * MINUTE)], fires: [] }, NOW], ['proximo', null, NOW], ['guardado']),
+    [null, null, null, null, 0, false])
+})
+
+test('o computador conta as tarefas ao celular com o aplicativo fechado', async () => {
+  const app = phone()
+  try {
+    await app.say('falar', 0)
+    await app.say('marca', '')
+    const told = async () => JSON.parse((await until(async () => { const found = await app.say('falar', 1); return found.done.length && found })).done[0])
+    const first = await told()
+    const open = first.items.find((item) => item.at > 0 && item.kind === 'task')
+    assert.equal(open.title, dados.find(open.id).title)
+    assert.equal(open.version, dados.versionOf(open.id))
+    await app.say('marca', first.mark)
+    assert.deepEqual((await app.say('falar', 0)).done, [])
+    await pc.run('phone', ['finish', open.title])
+    const second = await told()
+    assert.equal(second.items.find((item) => item.id === open.id).at, 0)
   } finally {
     app.stop()
   }

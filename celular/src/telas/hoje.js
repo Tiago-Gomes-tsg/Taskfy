@@ -1,7 +1,9 @@
+import * as avisos from '../avisos.js'
 import * as conexao from '../conexao.js'
 import * as cronograma from '../cronograma.js'
 import * as dados from '../dados.js'
 import * as regras from '../regras.js'
+import { ponte } from '../ponte.js'
 import { button, card, count, empty, h } from '../tela.js'
 import { dayKey, daysBetween } from '../tempo.js'
 import { flame } from './cronograma.js'
@@ -31,6 +33,14 @@ export async function render(place) {
     place.append(card(h('h2', {}, 'Usa o Taskfy no computador também?'),
       h('p', { class: 'mb-0' }, 'Tudo aqui funciona sem ele. Se conectar os dois, suas tarefas, cartões e arquivos ficam iguais nos dois.'),
       h('div', { class: 'acoes' }, button('Conectar', () => { location.hash = '#/aparelhos' }, { kind: 'primary', icon: 'devices' }))))
+  }
+  // Só quando existe algo para avisar e o Android não deixa.
+  if (avisos.choices().on && open.some((task) => regras.dueOf(task) > now)) {
+    const state = await ponte.remindersState().catch(() => null)
+    if (state && avisos.problems(state).some((one) => one.blocks)) {
+      place.append(card(h('h2', {}, 'Os avisos de prazo estão bloqueados'), h('p', { class: 'mb-0' }, 'O Android não está deixando o Taskfy avisar das suas tarefas.'),
+        h('div', { class: 'acoes' }, button('Resolver', () => { location.hash = '#/avisos' }, { kind: 'primary' }))))
+    }
   }
   if (total) {
     place.append(card(h('h2', {}, `${done} de ${count(total, 'tarefa feita', 'tarefas feitas')} hoje`),

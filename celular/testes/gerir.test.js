@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { before, test } from 'node:test'
 import * as cadernos from '../src/cadernos.js'
 import * as dados from '../src/dados.js'
+import { ponte } from '../src/ponte.js'
 import * as financas from '../src/financas.js'
 import * as patrimonio from '../src/patrimonio.js'
 import * as regras from '../src/regras.js'
@@ -113,6 +114,11 @@ test('série, conquista, ajustes, e o que pede confirmação', async () => {
   await run('mudar_ajuste', { ajuste: 'nome_da_ia', valor: 'Olho' })
   await run('mudar_ajuste', { ajuste: 'frequencia_do_modo_ameaca', valor: 'Às vezes' })
   assert.deepEqual([dados.get('agentName'), dados.get('threatPace')], ['Olho', 'normal'])
+  ponte.remindersSet = async () => ({})
+  await run('mudar_ajuste', { ajuste: 'antecedencia_dos_avisos', valor: '30' })
+  await run('mudar_ajuste', { ajuste: 'avisar_sobre_prazos', valor: 'desligado' })
+  assert.deepEqual(dados.get('reminders'), { on: false, lead: 30 })
+  await assert.rejects(run('mudar_ajuste', { ajuste: 'antecedencia_dos_avisos', valor: 'muito' }), /5 a 1440/)
   await assert.rejects(run('mudar_ajuste', { ajuste: 'jogo_do_modo_ameaca', valor: 'xadrez' }), /nave/)
   assert.deepEqual(['apagar', 'editar_financas', 'importar_extrato', 'editar_item', 'mover_arquivo'].map((name) => levelOf(name, {})), ['delete', 'money', 'money', 'change', 'change'])
   assert.equal(levelOf('anime', { acao: 'ver' }), 'read')
