@@ -1,11 +1,12 @@
 {
   "name": "taskfy-celular",
-  "version": "0.22.1",
+  "version": "0.23.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "publico": "node ferramentas/publico.js",
     "test": "node --test \"testes/*.test.js\""
   },
   "dependencies": {

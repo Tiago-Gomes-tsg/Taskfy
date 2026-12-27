@@ -83,6 +83,18 @@ class NotebookRepository(BaseRepository):
             ).fetchall()
         return [NotebookSource.from_row(row) for row in rows]
 
+    def replace_passages(self, source_id: int, passages: list[Passage]) -> None:
+        """Keep the source with a newer text, when it is not the one already here."""
+        fresh = [(item.text, item.place) for item in passages]
+        with self.scope() as connection:
+            rows = connection.execute("SELECT text, place FROM notebook_passages WHERE source_id = ? ORDER BY rowid", (source_id,))
+            if [(row["text"], row["place"]) for row in rows] == fresh:
+                return
+            connection.execute("DELETE FROM notebook_passages WHERE source_id = ?", (source_id,))
+            connection.executemany(
+                "INSERT INTO notebook_passages (text, place, source_id) VALUES (?, ?, ?)", [(*item, source_id) for item in fresh]
+            )
+
     def delete_source(self, source_id: int) -> None:
         with self.scope() as connection:
             connection.execute("DELETE FROM notebook_passages WHERE source_id = ?", (source_id,))

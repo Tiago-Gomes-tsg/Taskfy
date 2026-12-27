@@ -37,6 +37,14 @@ O arquivo sai em `android/app/build/outputs/apk/release`.
 
 `TASKFY_ASSINATURA` aponta para um arquivo `.properties` com `arquivo`, `senha` e `nome` da chave que assina o aplicativo. A chave fica fora do repositório. O Android só atualiza um aplicativo assinado com a mesma chave, então guarde uma cópia dela.
 
+### O aplicativo da página do projeto
+
+```powershell
+npm run publico
+```
+
+Sai em `dist-publico/Taskfy-celular.apk`, sem o que está em `.env.local`. `ferramentas/publico.js` procura dentro dele os valores desta máquina (Client ID, e-mail, usuário, pastas, senha da assinatura) e não entrega o arquivo se achar algum. Vai para cada Release com esse nome exato, porque o computador e o celular apontam para ele (`taskfy/core/about.py` e `src/versao.js`). Tem a mesma assinatura do aplicativo comum, então um instala por cima do outro e mantém os dados.
+
 ## Onde fica cada coisa
 
 - `src/dados.js`: registros, versões e gravação no aparelho.
@@ -69,6 +77,7 @@ O arquivo sai em `android/app/build/outputs/apk/release`.
 ## O que falta
 
 - Testar em um celular de verdade: a parte Android ainda não rodou em nenhum.
+- Conectar o Google direto no aplicativo da página do projeto: o Google só aceita cada assinatura em um cadastro.
 - Aumentar `versionCode` em `android/app/build.gradle` a cada instalador novo.
 - Só no PC: Oficina, os testes de rede e o laboratório da Segurança, e máscaras, avatares e fundos da Câmera.
 

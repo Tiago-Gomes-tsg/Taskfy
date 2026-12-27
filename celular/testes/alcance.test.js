@@ -28,8 +28,8 @@ const FORA = {
   academia: 'MUSCLES PLANS MAX_TEXT KINDS missing misplaced setMuscle photoOf setPhoto removeItem moveItem workoutFor changeSet removeSet today history lastTime week setLoad guess suggestion bests toNumber numberText weightText bestText setsText',
   // O vídeo na tela, e a senha do Jellyfin.
   anime: 'outside savePosition signIn streamOf',
-  // Ela responde na própria conversa, e lê com entriesForAi.
-  cadernos: 'askAi ask around entries',
+  // Ela responde na própria conversa, e lê com entriesForAi. noteOf só diz na tela se a nota ainda existe.
+  cadernos: 'askAi ask around entries noteOf',
   // Ler um catálogo é na tela. Pela conversa do computador, ela procura e põe na Estante.
   catalogo: 'openFeed search pageUrl',
   // Quais aparelhos entram e saem é a pessoa quem decide.

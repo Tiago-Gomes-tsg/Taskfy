@@ -47,13 +47,24 @@ jobs:
           if ($program.HasExited -or -not (Test-Path $base)) { throw "O programa não abriu." }
           taskkill /PID $program.Id /T /F
           $global:LASTEXITCODE = 0
+      # O aplicativo é assinado fora daqui, com uma chave que não vem para o GitHub. Ele chega em refs/apk/vX.Y.Z,
+      # e só é aceito se for o arquivo escrito em celular/publicado.sha256.
+      - name: Buscar o aplicativo do celular
+        run: |
+          git fetch --depth 1 origin "refs/apk/$env:GITHUB_REF_NAME"
+          if ($LASTEXITCODE) { throw "Falta o aplicativo em refs/apk/$env:GITHUB_REF_NAME." }
+          git --work-tree=dist checkout FETCH_HEAD -- Taskfy-celular.apk
+          if ($LASTEXITCODE) { throw "O aplicativo não foi encontrado." }
+          $expected = (Get-Content celular/publicado.sha256 -Raw).Split()[0]
+          if ((Get-FileHash dist/Taskfy-celular.apk -Algorithm SHA256).Hash -ne $expected) { throw "O aplicativo não é o esperado." }
       - name: Lançar
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $file = "dist/Taskfy-$env:VERSION.exe"
           $sum = (Get-FileHash $file -Algorithm SHA256).Hash
-          $notes = (Get-Content "docs/versoes/$env:VERSION.md" -Raw -Encoding utf8) + "`n**SHA-256** de ``Taskfy-$env:VERSION.exe``:`n`n``````text`n$sum`n```````n"
+          $phone = (Get-FileHash dist/Taskfy-celular.apk -Algorithm SHA256).Hash
+          $notes = (Get-Content "docs/versoes/$env:VERSION.md" -Raw -Encoding utf8) + "`n**SHA-256** de ``Taskfy-$env:VERSION.exe``:`n`n``````text`n$sum`n```````n`n**SHA-256** de ``Taskfy-celular.apk``:`n`n``````text`n$phone`n```````n"
           Set-Content notas.md $notes -Encoding utf8
-          gh release create $env:GITHUB_REF_NAME $file dist/LICENCAS.txt --repo $env:GITHUB_REPOSITORY --title "Taskfy $env:VERSION" --notes-file notas.md --latest --verify-tag
+          gh release create $env:GITHUB_REF_NAME $file dist/Taskfy-celular.apk dist/LICENCAS.txt --repo $env:GITHUB_REPOSITORY --title "Taskfy $env:VERSION" --notes-file notas.md --latest --verify-tag
           if ($LASTEXITCODE) { throw "A versão não foi lançada." }

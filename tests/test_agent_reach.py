@@ -118,6 +118,7 @@ LEFT_OUT = {
         "é o vídeo aberto na tela": "address by_key can_read cancel close jobs keep_place move needs_voice next_of path",
     },
     "notebook_service": {
+        "só diz na tela se a nota ainda está na pasta": "note_stamp",
         "é a marca Só para mim": "set_for_ai",
         "ela faz na conversa, com buscar_no_caderno e criar_cartoes": "ask context read suggest_cards summarize",
         "é a lista de livros da tela": "available_books",

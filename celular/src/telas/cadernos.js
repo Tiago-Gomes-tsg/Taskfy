@@ -6,7 +6,8 @@ import * as dados from '../dados.js'
 import * as estudos from '../estudos.js'
 import * as ia from '../ia.js'
 import { readTexts } from '../livro.js'
-import { button, card, confirm, count, empty, field, h, icon, iconButton, input, row, sheet, textarea, toast, warn } from '../tela.js'
+import * as notas from '../notas.js'
+import { button, card, confirm, count, empty, field, h, icon, iconButton, input, longList, row, sheet, textarea, toast, warn } from '../tela.js'
 import { formatMoment } from '../tempo.js'
 import * as persona from '../persona.js'
 import { computer, setup } from './agente.js'
@@ -24,7 +25,7 @@ export const actions = (uid) => {
 const KINDS = { answer: 'Resposta da IA', search: 'Trechos encontrados', summary: 'Resumo da IA', note: 'Anotação' }
 const GUIDE = [
   ['1. Crie um caderno', 'Um caderno guarda um assunto, como uma matéria ou uma prova. Toque no + e dê um nome.'],
-  ['2. Adicione as fontes', 'Fontes são o que você quer estudar: PDF, EPUB, Word ou um texto colado. Páginas escaneadas são só imagens e não funcionam.'],
+  ['2. Adicione as fontes', 'Fontes são o que você quer estudar: PDF, EPUB, Word, uma nota ou um texto colado. Páginas escaneadas são só imagens e não funcionam.'],
   ['3. Pergunte', 'A lupa mostra os trechos que combinam. Perguntar à IA escreve uma resposta, usando só as suas fontes.'],
   ['4. Confira', 'Os números como [1] mostram de onde veio cada parte. Toque no trecho, abaixo da resposta, para ler o original.'],
   ['5. Guarde o que importa', 'Resumir mostra os pontos principais. Anotar guarda as suas ideias.'],
@@ -124,14 +125,14 @@ function renderNotebook(place, notebook) {
     question.blur()
     return think(question.value)
   }
-  place.append(
+  place.append(...[
     row({ name: 'folder', title: sources.length ? count(sources.length, 'fonte', 'fontes') : 'Nenhuma fonte ainda',
-      detail: sources.length ? sources.map((item) => item.title).join(', ').slice(0, 90) : 'Adicione um PDF, um livro ou um texto', onclick: () => showSources(notebook), end: icon('right', 20) }),
+      detail: sources.length ? sources.map((item) => item.title).join(', ').slice(0, 90) : 'Adicione um PDF, um livro, uma nota ou um texto', onclick: () => showSources(notebook), end: icon('right', 20) }),
     sources.length > 0 && h('form', { class: 'rapida', onsubmit: ask }, question, h('button', { class: 'btn btn-primary btn-icone', 'aria-label': 'Buscar' }, icon('search'))),
     sources.length > 0 && h('div', { class: 'acoes mt-0' }, button('Perguntar à IA', askAi, { icon: 'agent' }), button('Resumir', () => think(''), { icon: 'list' })), status,
     sources.length > 0 && button('Estudar com a IA', () => study(notebook), { icon: 'agent', class: 'btn btn-secondary w-100' }),
     h('div', { class: 'acoes my-2' }, button('Anotar', () => editNote(notebook), { icon: 'edit' }), button('Dever de casa', () => askHomework({ notebook: notebook.uid }), { icon: 'calendar' })),
-    ...cadernos.entries(notebook.uid).slice(0, 100).map((entry) => entryCard(notebook, entry)))
+    ...cadernos.entries(notebook.uid).slice(0, 100).map((entry) => entryCard(notebook, entry))].filter(Boolean))
 }
 
 function entryCard(notebook, entry) {
@@ -170,14 +171,32 @@ function editNote(notebook, entry) {
   const panel = sheet(entry ? 'Editar anotação' : 'Nova anotação', h('form', { onsubmit: save }, field('Título', name), field('Anotação', body), h('button', { class: 'btn btn-primary w-100' }, 'Salvar')))
 }
 
+function pickNotes(notebook, draw) {
+  const used = new Set(cadernos.sources(notebook.uid).filter((item) => item.kind === 'note').map((item) => item.title.toLowerCase()))
+  const all = notas.all().filter((note) => !note.path.startsWith(`${notas.FOLDER}/`) && !used.has(note.path.slice(0, -3).toLowerCase()))
+  if (!all.length) return toast('Não há outra nota para adicionar.')
+  const search = input({ type: 'search', placeholder: 'Buscar pelo nome', 'aria-label': 'Buscar pelo nome' })
+  const list = h('div', {})
+  const show = () => list.replaceChildren(longList(all.filter((note) => fold(note.path).includes(fold(search.value.trim()))), (note) => row({
+    name: 'note', title: notas.nameOf(note.path), detail: notas.folderOf(note.path), onclick: async () => {
+      await cadernos.addNote(notebook.uid, note)
+      panel.close()
+      draw()
+    } })))
+  search.addEventListener('input', show)
+  show()
+  const panel = sheet('Notas', h('p', { class: 'dica' }, 'Quando a nota mudar, o caderno usa o texto novo.'), h('div', { class: 'mb-3' }, search), list)
+}
+
 function showSources(notebook) {
   const list = h('div', {})
   const status = h('p', { class: 'dica', role: 'status' })
   const draw = () => {
     const sources = cadernos.sources(notebook.uid)
     list.replaceChildren(sources.length ? h('div', { class: 'lista' }, sources.map((source) => h('div', { class: 'd-flex align-items-center' },
-      row({ title: source.title, detail: [source.kind === 'text' ? 'Texto' : source.kind.toUpperCase(), !cadernos.forAi(source) && 'Só para mim'].filter(Boolean).join(' · ') }),
-      iconButton(cadernos.forAi(source) ? `Deixar ${source.title} só para mim` : `Liberar ${source.title} para a IA`, 'lock', async () => {
+      row({ title: source.title, detail: [source.kind === 'note' ? (cadernos.noteOf(source) ? 'Nota' : 'Nota que não existe mais: vale o último texto') : source.kind === 'text' ? 'Texto' : source.kind.toUpperCase(), !cadernos.forAi(source) && 'Só para mim'].filter(Boolean).join(' · ') }),
+      // A IA já lê as notas, então um cadeado aqui prometeria demais.
+      source.kind !== 'note' && iconButton(cadernos.forAi(source) ? `Deixar ${source.title} só para mim` : `Liberar ${source.title} para a IA`, 'lock', async () => {
         const allowed = !cadernos.forAi(source)
         await estudos.setSourceForAi(source, allowed)
         toast(allowed ? 'A IA já pode usar esta fonte.' : 'Agora só você usa esta fonte.')
@@ -219,7 +238,7 @@ function showSources(notebook) {
   draw()
   sheet('Fontes', list, status, picker,
     h('div', { class: 'd-grid gap-2' }, button('Arquivos dos aparelhos', fromLibrary, { icon: 'devices' }), button('Arquivos do celular', () => picker.click(), { icon: 'upload' }),
-      button('Colar um texto', () => pasteText(notebook, draw), { icon: 'copy' })))
+      button('Notas', () => pickNotes(notebook, draw), { icon: 'note' }), button('Colar um texto', () => pasteText(notebook, draw), { icon: 'copy' })))
 }
 
 function pasteText(notebook, done) {

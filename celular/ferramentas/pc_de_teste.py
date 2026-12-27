@@ -23,7 +23,7 @@ import cronograma_de_teste  # noqa: E402
 from taskfy.app.bootstrap import build_services  # noqa: E402
 from taskfy.app.config import AppConfig  # noqa: E402
 from taskfy.core.errors import NotFoundError, TaskfyError  # noqa: E402
-from taskfy.core.notebook_text import split  # noqa: E402
+from taskfy.core.notebook_text import split, split_note  # noqa: E402
 from taskfy.core.quick_add import parse_quick_task  # noqa: E402
 from taskfy.core.services import gym_service  # noqa: E402
 from taskfy.core.services.briefing_service import agenda_text, mail_text, weather_text  # noqa: E402
@@ -645,6 +645,9 @@ def notes_command(services, root: Path, action: str, *values) -> object:
         return [found.properties, [[item.level, item.text, item.line] for item in found.headings], found.links, found.tags]
     if action == "toggle":
         return toggle_task(*values)
+    if action == "note_source":
+        name, path = values
+        return services.notebook_service.add_note(services.notebook_service.create(name).id, path).title
     if action == "brief":
         return agent.memory.brief()
     if action == "remember":
@@ -721,6 +724,8 @@ def main() -> None:
                     "for_ai": [item.text for n in services.notebook_service.list_notebooks() for item in services.notebook_service.passages(n.id, for_ai=True)],
                     "homework": [[item.title, item.status] for item in services.homework_service.items()],
                 }
+            if command == "split_note":
+                return [[item.text, item.place] for item in split_note(value)]
             if command == "split":
                 return [[item.text, item.place] for item in split(value, "p. 1")]
             if command == "phone":

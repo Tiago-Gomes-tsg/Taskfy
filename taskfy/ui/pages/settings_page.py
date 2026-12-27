@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from taskfy import __version__
 from taskfy.app.config import project_root
+from taskfy.core.about import RELEASES
 from taskfy.core.errors import TaskfyError
 from taskfy.core.file_validation import (
     MAX_CATEGORY_NAME_LENGTH,
@@ -284,6 +285,7 @@ class SettingsPage(QWidget):
             row(
                 button("Abrir pasta", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(folder))),
                 button("Licenças", lambda: QDesktopServices.openUrl(address)),
+                button("Procurar versão nova", lambda: QDesktopServices.openUrl(QUrl(RELEASES))),
                 1,
                 label(f"Taskfy {__version__}", wrap=False),
             ),

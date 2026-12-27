@@ -2,6 +2,7 @@
 import { fold } from './adicionar.js'
 import * as dados from './dados.js'
 import { answer } from './ia.js'
+import * as notas from './notas.js'
 import { dayKey, parse } from './tempo.js'
 
 const PASSAGE = 900
@@ -40,6 +41,19 @@ export function split(text, place = '') {
     } else current = `${current} ${piece}`.trim()
   }
   if (current) found.push([current, place])
+  return found
+}
+
+/** Os trechos de uma nota em Markdown, cada um com o título acima dele. O mesmo que split_note, em notebook_text.py. */
+export function splitNote(text) {
+  const [, body] = notas.splitFront(text)
+  const { headings } = notas.parse(body)
+  const lines = body.split('\n')
+  const found = split(lines.slice(0, headings[0]?.line).join('\n'))
+  headings.forEach((item, index) => {
+    const inside = lines.slice(item.line + 1, headings[index + 1]?.line).join('\n')
+    if (inside.trim()) found.push(...split(`${item.text}\n\n${inside}`, item.text))
+  })
   return found
 }
 
@@ -83,13 +97,28 @@ export async function addSource(notebook, title, kind, passages, minimum = 40) {
   await dados.saveAll([touch(notebook), [null, 'source', { notebook_id: notebook, title, kind, passages }]])
 }
 
+/** A nota de uma fonte que é uma nota. O título da fonte é o caminho dela. */
+export const noteOf = (source) => (source.kind === 'note' ? notas.byPath(`${source.title}.md`) : null)
+export async function addNote(notebook, note) {
+  const title = note.path.slice(0, -3)
+  if (sources(notebook).some((item) => item.kind === 'note' && item.title.toLowerCase() === title.toLowerCase())) throw new Error(`A nota “${title}” já é uma fonte deste caderno.`)
+  const passages = splitNote(note.text)
+  if (!passages.length) throw new Error(`A nota “${title}” está vazia.`)
+  await addSource(notebook, title, 'note', passages, 1)
+}
+/** O texto de uma fonte. O de uma nota é o de agora. Se ela não existe mais, vale o último. */
+async function textOf(source) {
+  const now = splitNote(noteOf(source)?.text ?? '')
+  return now.length ? now : dados.textOf(source.uid)
+}
+
 /** O computador guarda 0 ou 1. Com 0, a fonte é só da pessoa, e nenhuma IA a recebe. */
 export const forAi = (source) => source.for_ai === undefined || Boolean(source.for_ai)
 
 export async function passagesOf(notebook, onlyForAi = false) {
   const passages = []
   for (const source of sources(notebook).filter((item) => !onlyForAi || forAi(item))) {
-    for (const [text, place] of await dados.textOf(source.uid)) passages.push({ text, place, title: source.title })
+    for (const [text, place] of await textOf(source)) passages.push({ text, place, title: source.title })
   }
   return passages
 }
@@ -147,7 +176,7 @@ export async function outline(notebook, limit) {
 /** O último resumo, enquanto ele ainda conta todas as fontes que a IA pode ler. */
 export function summary(notebook) {
   const found = entriesForAi(notebook).find((entry) => entry.kind === 'summary')
-  const newest = sources(notebook).filter(forAi).reduce((last, item) => (item.created_at > last ? item.created_at : last), '')
+  const newest = sources(notebook).filter(forAi).flatMap((item) => [item.created_at, noteOf(item)?.updated_at ?? '']).reduce((last, moment) => (moment > last ? moment : last), '')
   return found && found.created_at >= newest ? found : null
 }
 
@@ -173,7 +202,7 @@ export function saveNote(notebook, uid, title, body) {
 /** O trecho com o de antes e o de depois. Continua abrindo quando a fonte saiu do caderno. */
 export async function around(notebook, citation) {
   for (const source of sources(notebook).filter((item) => item.title === citation.title)) {
-    const passages = await dados.textOf(source.uid)
+    const passages = await textOf(source)
     const index = passages.findIndex(([text, place]) => text === citation.text && place === citation.place)
     if (index >= 0) return passages.slice(Math.max(0, index - 1), index + 2).map(([text]) => text)
   }

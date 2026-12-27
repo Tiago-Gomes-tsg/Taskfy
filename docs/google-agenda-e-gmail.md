@@ -24,6 +24,8 @@ Depois de conectar, apague o JSON da pasta de downloads. O Taskfy guarda uma có
 
 ## 3. No celular
 
+O Google libera cada aplicativo (nome e assinatura) para um cadastro só. Por isso, o aplicativo pronto da página do projeto, que é o mesmo para todo mundo, não conecta direto: use a agenda e os e-mails no computador. Os passos abaixo valem para o aplicativo [gerado com a sua assinatura](../celular/README.md#gerar-o-aplicativo-android).
+
 1. No aplicativo, abra **Mais**, **Agenda e e-mails**. A tela mostra o nome do pacote e o SHA-1, com um botão de copiar em cada um.
 2. Em [Clients](https://console.cloud.google.com/auth/clients), no mesmo projeto, **Create client**, tipo **Android**, e cole os dois. Não há arquivo para baixar.
 3. Espere uns minutos, volte ao aplicativo e toque em **Conectar com o Google**.

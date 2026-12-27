@@ -8,10 +8,12 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QCheckBox, QLabel
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton
 
+from taskfy import __version__
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
+from taskfy.core.about import PHONE_APP
 from taskfy.link import discovery
 from taskfy.ui.dialogs.confirm_dialog import ConfirmDialog
 from taskfy.ui.dialogs.knock_dialog import KnockDialog, show_number
@@ -164,3 +166,14 @@ def test_a_removal_of_another_computer_is_undone_and_the_brought_ones_leave_toge
     mark.setChecked(True)
     dialog.confirmed.emit()
     assert pc.link.devices() == []
+
+
+def test_the_phone_app_and_the_version_are_at_hand(pair_of, monkeypatch):
+    window, _pc, _notebook = pair_of
+    opened = []
+    monkeypatch.setattr("taskfy.ui.pages.devices_page.QDesktopServices.openUrl", lambda url: opened.append(url.toString()))
+    window.show_page("devices")
+    page = window.pages["devices"]
+    next(item for item in page.findChildren(QPushButton) if item.text() == "Baixar neste computador").click()
+    assert opened == [PHONE_APP]
+    assert window.sidebar.version.text() == __version__ and window.sidebar.version.isVisible()

@@ -5,9 +5,10 @@ from pathlib import Path
 
 import segno
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QImage, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QImage, QPixmap
 from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit, QVBoxLayout, QWidget
 
+from taskfy.core.about import PHONE_APP
 from taskfy.core.errors import TaskfyError
 from taskfy.core.time_utils import format_moment
 from taskfy.link import discovery
@@ -169,6 +170,8 @@ class DevicesPage(QWidget):
             card("Meus aparelhos", self.list, row(self.connect_button, self.join_button, 1))[0]
         )
 
+        content.addWidget(self._phone_app())
+
         self.control = QCheckBox("Controlar este computador pelo celular e pelos outros computadores")
         self.control.clicked.connect(self.allow_control)
         self.screen = QCheckBox("Mostrar a tela deste computador a quem pode controlar")
@@ -218,6 +221,35 @@ class DevicesPage(QWidget):
             )[0]
         )
         content.addStretch(1)
+
+    def _phone_app(self) -> QWidget:
+        picture = QLabel()
+        picture.setPixmap(qr_pixmap(PHONE_APP, 150))
+        picture.setAccessibleName("QR code para baixar o aplicativo do celular")
+        texts = QVBoxLayout()
+        texts.setSpacing(10)
+        texts.addWidget(
+            label(
+                "Aponte a câmera do celular Android para o QR code e abra o arquivo que ele baixar. O Android pede para "
+                "permitir a instalação pelo navegador, porque o aplicativo não vem da Play Store. Depois, clique em "
+                "Conectar um aparelho. Para atualizar, faça o mesmo: os dados do celular continuam nele."
+            )
+        )
+        texts.addLayout(
+            row(
+                button("Baixar neste computador", lambda: QDesktopServices.openUrl(QUrl(PHONE_APP)), "download"),
+                button("Copiar o endereço", self.copy_phone_app, "copy"),
+                1,
+            )
+        )
+        texts.addStretch(1)
+        line = row(picture, texts)
+        line.setStretch(1, 1)
+        return card("Taskfy no celular", line)[0]
+
+    def copy_phone_app(self) -> None:
+        QGuiApplication.clipboard().setText(PHONE_APP)
+        toast(self, "Endereço copiado.")
 
     def refresh(self) -> None:
         on = self.link.running()

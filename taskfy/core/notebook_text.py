@@ -6,12 +6,14 @@ import re
 import zipfile
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from xml.etree import ElementTree
 from xml.parsers import expat
 
 from taskfy.core.errors import ValidationError
 from taskfy.core.text import fold
+from taskfy.core.vault_text import parse, split_front
 
 PASSAGE = 900
 MAX_FILE = 200 * 1024 * 1024
@@ -30,6 +32,17 @@ COMMON = frozenset(
 class Passage:
     text: str
     place: str = ""  # "p. 12" or "parte 3"
+
+
+def split_note(text: str) -> list[Passage]:
+    """The passages of a Markdown note, each with the heading it is under. celular/src/cadernos.js does the same."""
+    _front, body = split_front(text)
+    headings, lines = parse(body).headings, body.split("\n")
+    found = split("\n".join(lines[: headings[0].line if headings else None]))
+    for item, following in pairwise([*headings, None]):
+        inside = "\n".join(lines[item.line + 1 : following.line if following else None])
+        found += split(f"{item.text}\n\n{inside}", item.text) if inside.strip() else []
+    return found
 
 
 def split(text: str, place: str = "") -> list[Passage]:

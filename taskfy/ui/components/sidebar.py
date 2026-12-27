@@ -6,6 +6,7 @@ from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget
 
+from taskfy import __version__
 from taskfy.ui import motion
 from taskfy.ui.components.ambient_player import AmbientPlayer
 from taskfy.ui.components.side_blocks import BESIDE, BLOCKS, USUAL, SideBlock, make_block
@@ -13,6 +14,7 @@ from taskfy.ui.components.widgets import (
     ElidedLabel,
     button,
     clear_layout,
+    label,
     open_modal,
     scroll_column,
 )
@@ -180,6 +182,11 @@ class Sidebar(QFrame):
         self.narrow_button = button("", self._change_width, "sidebar")
         self.footer = QHBoxLayout()
         self.footer.addWidget(self.customize_button)
+        self.footer.addStretch(1)
+        self.version = label(__version__, "Muted", wrap=False)
+        self.version.setToolTip(f"Versão do Taskfy: {__version__}")
+        self.version.setAccessibleName(f"Versão do Taskfy: {__version__}")
+        self.footer.addWidget(self.version, 0, Qt.AlignmentFlag.AlignCenter)
         self.footer.addStretch(1)
         self.footer.addWidget(self.narrow_button)
         root.addLayout(self.footer)

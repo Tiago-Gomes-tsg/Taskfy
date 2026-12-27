@@ -233,6 +233,20 @@ def test_a_light_conversation_leaves_the_rest_out_but_keeps_what_the_person_forb
     assert "--tools" not in found and "--strict-mcp-config" not in found
 
 
+def test_a_light_conversation_sends_short_instructions(tmp_path, monkeypatch):
+    """What every message of a light conversation carries. Measure again before letting it grow."""
+    assert len(claude_code.LIGHT_RULES) < 1500
+    launch = Launch(str(tmp_path), light=True, instructions="Seu nome é Irmã Olho.")
+    found, _rules = arguments(tmp_path, monkeypatch, launch)
+    said = (tmp_path / "instrucoes.md").read_text(encoding="utf-8")
+    assert "--system-prompt-file" in found and said == f"{claude_code.LIGHT_RULES}\n\nSeu nome é Irmã Olho."
+    # An agent of the person, and a complete conversation, keep the text of Claude Code.
+    for complete in (replace(launch, agent="professor"), replace(launch, light=False)):
+        found, _rules = arguments(tmp_path, monkeypatch, complete)
+        assert "--append-system-prompt-file" in found and "--system-prompt-file" not in found
+        assert (tmp_path / "instrucoes.md").read_text(encoding="utf-8") == "Seu nome é Irmã Olho."
+
+
 def test_which_conversations_start_light(service, tmp_path):  # noqa: F811
     project = service.save_project(None, "Site", str(tmp_path), "")
     assert service.starts_light()

@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
+import * as cadernos from '../src/cadernos.js'
 import * as conexao from '../src/conexao.js'
 import * as dados from '../src/dados.js'
 import * as notas from '../src/notas.js'
@@ -130,4 +131,41 @@ test('a memória da IA é uma só', async () => {
   assert.equal(notas.brief(), '')
   await assert.rejects(notas.remember('a', 'b', 'c'), /desligada/)
   await dados.set('memory', true)
+})
+
+test('uma nota vira fonte de um caderno, e o caderno acompanha a nota', async () => {
+  const text = '---\ntags: [rede]\n---\nComeço.\n\n# Firewall #\nFiltra pacotes da rede.\n\n## Vazio\n\n## Portas\n```\n# não é título\n```\n### Fim\n' + 'Uma frase comprida para cortar. '.repeat(70)
+  for (const item of [text, '# Só o título', '', 'Sem título', '# A\n# B\ntexto']) assert.deepEqual(cadernos.splitNote(item), await pc.run('split_note', item))
+
+  const uid = await notas.create('Aulas/Firewall.md', text)
+  const notebook = await dados.save(null, 'notebook', { name: 'Prova de redes' })
+  await cadernos.addNote(notebook, notas.one(uid))
+  await assert.rejects(cadernos.addNote(notebook, notas.one(uid)), /já é uma fonte/)
+  await notas.create('Vazia.md')
+  await assert.rejects(cadernos.addNote(notebook, notas.byPath('Vazia.md')), /está vazia/)
+  const texts = async () => (await cadernos.passagesOf(notebook, true)).map((item) => item.text)
+  assert.ok((await texts()).includes('Firewall Filtra pacotes da rede.'))
+  await notas.save(uid, 'A nota mudou.', text)
+  assert.deepEqual(await texts(), ['A nota mudou.'])
+  await notas.remove(notas.one(uid))
+  assert.ok((await texts()).includes('Começo.'))
+  assert.equal(cadernos.noteOf(cadernos.sources(notebook)[0]), null)
+
+  const { run } = await import('../src/agente/ferramentas.js')
+  await notas.create('Resumo de VPN.md', 'VPN é um túnel.')
+  await run('adicionar_ao_caderno', { caderno: 'Prova de redes', nota: 'Resumo de VPN' })
+  assert.ok((await texts()).includes('VPN é um túnel.'))
+  await assert.rejects(run('adicionar_ao_caderno', { caderno: 'Prova de redes', nota: 'Resumo de VPN', texto: 'a' }), /só um deles/)
+})
+
+test('a fonte feita de uma nota no computador chega ao celular com o texto de agora', async () => {
+  await notas.create('Do celular.md', 'Texto antigo da nota.')
+  await same()
+  assert.equal(await pc.run('notes', ['note_source', 'Caderno do PC', 'Do celular.md']), 'Do celular')
+  const note = notas.byPath('Do celular.md')
+  await notas.save(note.uid, 'Texto novo da nota.', note.text)
+  await same()
+  const notebook = dados.list('notebook').find((item) => item.name === 'Caderno do PC')
+  assert.equal(cadernos.sources(notebook.uid)[0].kind, 'note')
+  assert.deepEqual((await cadernos.passagesOf(notebook.uid, true)).map((item) => item.text), ['Texto novo da nota.'])
 })

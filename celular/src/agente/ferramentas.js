@@ -285,13 +285,15 @@ tool('anotar_no_caderno', 'add', 'Salva uma nota em um caderno, que é criado se
     return `Nota salva no caderno ${name}.`
   })
 
-tool('adicionar_ao_caderno', 'add', 'Adiciona um texto como fonte de um caderno, que é criado se não existir. PDFs e livros a pessoa adiciona na tela Cadernos.',
-  { caderno: text('Nome do caderno'), titulo: text('Título do texto'), texto: text('Texto da fonte') }, ['caderno', 'titulo', 'texto'],
-  async ({ caderno, titulo, texto }) => {
+tool('adicionar_ao_caderno', 'add', 'Adiciona uma nota ou um texto como fonte de um caderno, que é criado se não existir. PDFs e livros a pessoa adiciona na tela Cadernos.',
+  { caderno: text('Nome do caderno'), nota: text('Caminho ou nome da nota'), titulo: text('Título do texto'), texto: text('Texto da fonte') }, ['caderno'],
+  async ({ caderno, nota = '', titulo = '', texto = '' }) => {
     const name = caderno.trim().split(/\s+/).join(' ').slice(0, 80)
-    if (!name || !texto.trim()) throw new Error('A fonte precisa do nome do caderno e de um texto.')
+    if (!name || Boolean(nota.trim()) === Boolean(texto.trim())) throw new Error('A fonte precisa do nome do caderno e de uma nota ou um texto, só um deles.')
+    const note = nota.trim() && notas.find(nota)
     const uid = byName('notebook', name)?.uid ?? await dados.save(await dados.uidOf('notebook', '', fold(name)), 'notebook', { name })
-    await cadernos.addSource(uid, titulo.trim().slice(0, 120) || texto.trim().slice(0, 60), 'text', cadernos.split(texto), 1)
+    if (note) await cadernos.addNote(uid, note)
+    else await cadernos.addSource(uid, titulo.trim().slice(0, 120) || texto.trim().slice(0, 60), 'text', cadernos.split(texto), 1)
     return `Fonte adicionada ao caderno ${name}.`
   })
 

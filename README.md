@@ -69,7 +69,13 @@ Jogos da Steam e papéis de parede do Wallpaper Engine aparecem sozinhos, se os 
 
 ![O aplicativo do celular: Hoje, Academia, Cronograma e Mundo](docs/screenshots/celular.png)
 
-O aplicativo para Android funciona sozinho e se iguala com o computador quando os dois se encontram. Ainda não há um instalador pronto para baixar: por enquanto, ele é [gerado pelo código](celular/README.md#gerar-o-aplicativo-android).
+O aplicativo para Android funciona sozinho e se iguala com o computador quando os dois se encontram. Precisa do Android 8 ou mais novo.
+
+1. No Taskfy do computador, abra **Aparelhos** e aponte a câmera do celular para o QR code de **Taskfy no celular**. Ou baixe direto: [Taskfy-celular.apk](https://github.com/Tiago-Gomes-tsg/Taskfy/releases/latest/download/Taskfy-celular.apk).
+2. Abra o arquivo. O Android pede para permitir a instalação pelo navegador, porque o aplicativo não vem da Play Store.
+3. No computador, clique em **Conectar um aparelho** e siga a tela.
+
+Para atualizar, faça o mesmo: o arquivo novo instala por cima e mantém os seus dados. Ele também pode ser [gerado pelo código](celular/README.md#gerar-o-aplicativo-android).
 
 ## Privacidade
 
@@ -112,7 +118,7 @@ pip install -e ".[build]"
 pyinstaller packaging\pyinstaller_taskfy.spec --clean --noconfirm
 ```
 
-Para lançar uma versão, escreva as novidades em `docs/versoes/X.Y.Z.md` e envie a etiqueta `vX.Y.Z`. O GitHub monta o executável, abre uma vez com um perfil vazio e publica.
+Para lançar uma versão, escreva as novidades em `docs/versoes/X.Y.Z.md` e envie a etiqueta `vX.Y.Z`. O GitHub monta o executável, abre uma vez com um perfil vazio e publica. O aplicativo do celular vai antes, em `refs/apk/vX.Y.Z`, com a soma em `celular/publicado.sha256`.
 
 ## Licença
 

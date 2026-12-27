@@ -27,10 +27,10 @@ TOOLS = [
          "Use para explicar uma matéria ou conferir uma resposta, em vez de ler o Caderno inteiro.", True, ("id", "pergunta"),
          id=number("Id mostrado por listar_cadernos"), pergunta=text("Pergunta ou palavras")),
     tool("adicionar_ao_caderno", "Adiciona uma fonte a um Caderno, criado se não existir: um livro da Estante, um arquivo das pastas "
-         "compartilhadas deste computador (PDF, EPUB, Word ou texto), ou um texto. Informe só um dos três.", False, ("caderno",),
+         "compartilhadas deste computador (PDF, EPUB, Word ou texto), uma nota ou um texto. Informe só um deles.", False, ("caderno",),
          caderno=text("Nome do Caderno"), livro=number("Id mostrado por listar_livros"),
          arquivo=text("Nome completo do arquivo, como em buscar_arquivos"),
-         texto=text("Texto da fonte"), titulo=text("Título do texto")),
+         nota=text("Caminho ou nome da nota"), texto=text("Texto da fonte"), titulo=text("Título do texto")),
     tool("responder_cartao", "Registra como a pessoa se saiu em um cartão de estudo, e marca a próxima revisão. "
          "Use só depois que ela responder à pergunta do cartão.", False, ("id", "resultado"),
          id=number("Id mostrado por listar_cartoes"), resultado=text("Como ela se saiu", *RATINGS)),
@@ -82,9 +82,9 @@ class StudyTools:
         parts = [f"[{', '.join(filter(None, (item.title, item.place)))}] {item.text}" for item in found]
         return "\n\n".join(parts) or "Nenhum trecho das fontes tem estas palavras. Tente outras, ou use ler_caderno."
 
-    def adicionar_ao_caderno(self, caderno: str, livro: int | None = None, arquivo: str = "", texto: str = "", titulo: str = "") -> str:
-        if sum(bool(item) for item in (livro, arquivo.strip(), texto.strip())) != 1:
-            raise ValidationError("Informe um livro, um arquivo ou um texto, e só um deles.")
+    def adicionar_ao_caderno(self, caderno: str, livro: int | None = None, arquivo: str = "", texto: str = "", titulo: str = "", nota: str = "") -> str:
+        if sum(bool(item) for item in (livro, arquivo.strip(), texto.strip(), nota.strip())) != 1:
+            raise ValidationError("Informe um livro, um arquivo, uma nota ou um texto, e só um deles.")
         # Found before the notebook is made, so a wrong name does not leave an empty one behind.
         book = self.services.book_service.get(int(livro)) if livro else None
         path = self._shared_file(arquivo) if arquivo.strip() else None
@@ -97,6 +97,8 @@ class StudyTools:
                 source = service.add_book(notebook.id, book)
             elif path:
                 source = service.add_file(notebook.id, path)
+            elif nota.strip():
+                source = service.add_note(notebook.id, nota)
             else:
                 source = service.add_text(notebook.id, titulo, texto)
         except Exception:

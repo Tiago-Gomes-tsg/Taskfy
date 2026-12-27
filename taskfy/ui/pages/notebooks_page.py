@@ -12,12 +12,15 @@ from PySide6.QtWidgets import (
     QFrame,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from taskfy.core.errors import TaskfyError
+from taskfy.core.memory import FOLDER
 from taskfy.core.models.entities import (
     Book,
     Citation,
@@ -27,6 +30,8 @@ from taskfy.core.models.entities import (
     NotebookSource,
 )
 from taskfy.core.services.material_service import moment_of
+from taskfy.core.services.notebook_service import NOTE
+from taskfy.core.text import fold
 from taskfy.core.time_utils import format_day, local_day
 from taskfy.ui.components.achievements import AchievementList
 from taskfy.ui.components.empty_state import EmptyState
@@ -63,7 +68,7 @@ KINDS = {"answer": "Resposta da IA", "search": "Trechos encontrados", "summary":
 QUOTE = 280
 GUIDE = (
     ("1. Crie um caderno", "Um caderno guarda um assunto, como uma matéria ou uma prova. Clique em Novo caderno e dê um nome."),
-    ("2. Adicione as fontes", "Fontes são o que você quer estudar: PDF, EPUB, Word, texto colado ou livros da Estante."
+    ("2. Adicione as fontes", "Fontes são o que você quer estudar: PDF, EPUB, Word, texto colado, livros da Estante ou suas notas."
      " Clique em Adicionar, no quadro Fontes. Páginas escaneadas são só imagens e não funcionam."),
     ("3. Pergunte", "Escreva como falaria com um professor: “qual é a diferença entre TCP e UDP?”. A resposta usa só as suas fontes."),
     ("4. Confira", "Os números como [1] mostram de onde veio cada parte. Clique neles para ler o trecho original."),
@@ -477,13 +482,16 @@ class NotebooksPage(QWidget):
         texts = QVBoxLayout()
         texts.setSpacing(0)
         texts.addWidget(ElidedLabel(source.title, "TaskTitle"))
-        kind = "Texto" if source.kind == "text" else source.kind.upper()
+        kind = {"text": "Texto", NOTE: "Nota"}.get(source.kind) or source.kind.upper()
+        if source.kind == NOTE and not self.service.note_stamp(source):
+            kind = "Nota que não está na pasta: vale o último texto"
         texts.addWidget(label(kind if source.for_ai else f"{kind}  ·  Só para mim", wrap=False))
         lock = button(
             "", lambda: self._switch_ai(source), "lock", tooltip="Só para mim: a IA não usa esta fonte" if source.for_ai else "Liberar para a IA"
         )
         if not source.for_ai:
             lock.setIcon(icon("lock", "primary"))
+        lock.setVisible(source.kind != NOTE)  # The AI reads the notes anyway, so a lock here would promise too much.
         remove = button("", lambda: self.confirm_remove(source), "delete", tooltip=f"Remover {source.title}")
         layout = row(texts, lock, remove, spacing=4)
         layout.setStretch(0, 1)
@@ -519,6 +527,7 @@ class NotebooksPage(QWidget):
             [
                 ("Arquivos do computador", "upload", self.pick_files),
                 ("Livros da Estante", "book", self.pick_books),
+                ("Notas", "note", self.pick_notes),
                 ("Colar um texto", "copy", self.paste_text),
                 ("Aulas e materiais", "folder", self._open_materials),
             ],
@@ -552,6 +561,43 @@ class NotebooksPage(QWidget):
             chosen = [book for check, book in checks if check.isChecked()]
             overlay.close()
             self._add([(book.title, lambda i, book=book: self.service.add_book(i, book)) for book in chosen])
+
+        dialog.footer.addWidget(button("Adicionar", add, "plus", primary=True))
+
+    def pick_notes(self) -> None:
+        vault = self.service.vault()
+        used = {source.title.lower() for source in self.service.sources(self.notebook.id) if source.kind == NOTE}
+        paths = sorted(
+            (path for path in (vault.files() if vault else ()) if not path.startswith(f"{FOLDER}/") and path[:-3].lower() not in used), key=fold
+        )
+        if not paths:
+            toast(self, "Não há outra nota para adicionar." if vault else "Escolha primeiro a pasta das notas, na página Notas.")
+            return
+        dialog = ListDialog("Notas", "Quando uma nota mudar, o caderno usa o texto novo.")
+        search, notes = QLineEdit(), QListWidget()
+        search.setPlaceholderText("Buscar pelo nome")
+        search.setClearButtonEnabled(True)
+        notes.setAccessibleName("Notas")
+        for path in paths:
+            item = QListWidgetItem(path[:-3])
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            notes.addItem(item)
+        items = [notes.item(index) for index in range(notes.count())]
+
+        def narrow(text: str) -> None:
+            for item in items:
+                item.setHidden(fold(text.strip()) not in fold(item.text()))
+
+        search.textChanged.connect(narrow)
+        dialog.items.addWidget(search)
+        dialog.items.addWidget(notes, 1)
+        overlay = dialog.show_over(self)
+
+        def add() -> None:
+            chosen = [item.text() for item in items if item.checkState() == Qt.CheckState.Checked]
+            overlay.close()
+            self._add([(name, lambda i, name=name: self.service.add_note(i, name)) for name in chosen])
 
         dialog.footer.addWidget(button("Adicionar", add, "plus", primary=True))
 

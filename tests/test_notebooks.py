@@ -11,8 +11,9 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QLineEdit, QListWidget, QPushButton
 
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
@@ -427,3 +428,92 @@ def test_materials_homework_and_the_lock(tmp_path):
     window.force_quit = True
     window.close()
     app.processEvents()
+
+
+# Notes of the vault as sources
+
+
+@pytest.fixture()
+def vault(services, tmp_path):
+    folder = tmp_path / "cofre"
+    services.settings_service.set("agent.vault", str(folder))
+    folder.mkdir()
+    return services.agent_service.vault()
+
+
+def test_split_note_keeps_the_heading_and_skips_the_properties():
+    text = "---\ntags: [rede]\n---\nComeço.\n\n# Firewall\nFiltra pacotes.\n\n## Vazio\n\n## Portas\n```\n# não é título\n```"
+    assert [(item.text, item.place) for item in notebook_service.split_note(text)] == [
+        ("Começo.", ""), ("Firewall Filtra pacotes.", "Firewall"), ("Portas ``` # não é título ```", "Portas"),
+    ]  # fmt: skip
+    assert notebook_service.split_note("---\na: 1\n---\n# Só o título") == []
+
+
+def test_a_note_is_a_source_that_follows_its_file(services, service, vault):
+    vault.write("Aulas/Redes.md", f"# Firewall\n{FIREWALL}")
+    notebook = service.create("Redes")
+    source = service.add_note(notebook.id, "Aulas/Redes.md")
+    assert (source.title, source.kind) == ("Aulas/Redes", "note")
+    assert service.find(notebook.id, "quem bloqueia conexões", 5)[0].place == "Firewall"
+    with pytest.raises(ValidationError, match="já é uma fonte"):
+        service.add_note(notebook.id, "aulas/redes")
+    service.notebooks.add_entry(notebook.id, "summary", "Resumo", "Antes")
+    assert service.summary(notebook.id)
+
+    vault.write("Aulas/Redes.md", f"# Cifras\n{CRYPTO}", "substituir")
+    later = time.time() + 60
+    os.utime(vault.folder / "Aulas/Redes.md", (later, later))
+    assert not service.find(notebook.id, "firewall", 5)
+    assert service.find(notebook.id, "chave pública", 5)[0].place == "Cifras"
+    assert service.summary(notebook.id) is None  # It tells about the old text.
+    ids = [item.id for item in service.passages(notebook.id)]
+    assert ids == [item.id for item in service.passages(notebook.id)]  # Nothing is written while the note is the same.
+
+    vault.remove("Aulas/Redes.md")
+    assert service.note_stamp(source) is None
+    assert service.find(notebook.id, "chave pública", 5)  # The last text stays.
+    services.settings_service.set("agent.vault", "")
+    assert service.passages(notebook.id)
+    with pytest.raises(ValidationError, match="pasta de notas"):
+        service.add_note(notebook.id, "Aulas/Redes.md")
+
+
+def test_a_source_with_a_bad_name_from_another_device_reads_nothing_outside(service, vault, tmp_path):
+    (tmp_path / "fora.md").write_text(FIREWALL, encoding="utf-8")
+    notebook = service.create("Redes")
+    source = service.notebooks.add_source(notebook.id, "../fora", "note", [notebook_service.Passage("texto guardado")])
+    assert service.note_stamp(source) is None
+    assert [item.text for item in service.passages(notebook.id)] == ["texto guardado"]
+
+
+def test_agent_adds_a_note_to_a_notebook(services, vault):
+    vault.write("Redes.md", FIREWALL)
+    box = ToolBox(services)
+    assert box.call("adicionar_ao_caderno", {"caderno": "Prova", "nota": "Redes"}) == "“Redes” adicionado ao Caderno Prova, que foi criado agora."
+    for wrong in ({"nota": "Outra"}, {"nota": "Redes", "texto": "a"}):
+        with pytest.raises(TaskfyError):
+            box.call("adicionar_ao_caderno", {"caderno": "Novo"} | wrong)
+    assert [item.name for item in services.notebook_service.list_notebooks()] == ["Prova"]
+
+
+def test_page_adds_the_chosen_notes(window, service, vault):
+    vault.write("Aulas/Redes.md", FIREWALL)
+    vault.write("Cifras.md", CRYPTO)
+    vault.write("Memória da IA/Gostos.md", "Prefere respostas curtas.")
+    page = window.pages["notebooks"]
+    notebook = service.create("Prova")
+    page.open(notebook)
+    page.pick_notes()
+    dialog = window.findChild(ListDialog)
+    notes = dialog.findChild(QListWidget)
+    items = [notes.item(index) for index in range(notes.count())]
+    assert [item.text() for item in items] == ["Aulas/Redes", "Cifras"]  # The memory of the AI stays out.
+    dialog.findChild(QLineEdit).setText("REDES")
+    assert [item.isHidden() for item in items] == [False, True]
+    items[0].setCheckState(Qt.CheckState.Checked)
+    next(item for item in dialog.findChildren(QPushButton) if item.text() == "Adicionar").click()
+    wait(lambda: service.sources(notebook.id) and not page._loading_sources)
+    assert [(item.title, item.kind) for item in service.sources(notebook.id)] == [("Aulas/Redes", "note")]
+    vault.remove("Aulas/Redes.md")
+    page.refresh()
+    assert any("vale o último texto" in item.text() for item in page.findChildren(QLabel))

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from collections.abc import Callable
+from datetime import UTC, date, datetime
 from pathlib import Path
 from threading import Event
 from typing import Protocol
@@ -20,9 +21,11 @@ from taskfy.core.notebook_text import (
     read_plain,
     search_terms,
     split,
+    split_note,
 )
 from taskfy.core.repositories.notebook_repository import NotebookRepository
 from taskfy.core.services.book_service import BookService
+from taskfy.core.vault import Stamp, Vault
 from taskfy.integrations import pdf_pages
 
 ONLY_YOURS = "Todas as fontes deste caderno estão marcadas como só suas. Libere uma para a IA, ou use a busca."
@@ -30,6 +33,7 @@ SHOWN = 6
 SENT = 16
 MAX_PROMPT = 40_000
 MIN_TEXT = 40
+NOTE = "note"  # A source that is a note. Its title is the path of the note, and its text follows it.
 
 RULES = (
     "Você ajuda uma pessoa a estudar. Responda em português do Brasil, com clareza, usando somente os trechos"
@@ -60,7 +64,14 @@ class NotebookService:
     Without an assistant, questions show the passages that match, and the rest keeps working.
     """
 
-    def __init__(self, notebooks: NotebookRepository, books: BookService, assistant: Assistant | None = None):
+    def __init__(
+        self,
+        notebooks: NotebookRepository,
+        books: BookService,
+        assistant: Assistant | None = None,
+        vault: Callable[[], Vault | None] = lambda: None,
+    ):
+        self.vault = vault
         self.notebooks = notebooks
         self.books = books
         self.assistant = assistant
@@ -98,6 +109,7 @@ class NotebookService:
 
     def passages(self, notebook_id: int, *, for_ai: bool = False) -> list[Citation]:
         """All the text of the sources, in order. With `for_ai`, without those that the person kept from it."""
+        self._follow_notes(notebook_id)
         return self.notebooks.passages(notebook_id, for_ai=for_ai)
 
     def set_for_ai(self, source: NotebookSource, allowed: bool) -> None:
@@ -129,6 +141,33 @@ class NotebookService:
     def add_text(self, notebook_id: int, title: str, text: str) -> NotebookSource:
         title = title.strip() or " ".join(text.split())[:60]
         return self._add(notebook_id, title, "text", split(text), minimum=1)
+
+    def add_note(self, notebook_id: int, path: str) -> NotebookSource:
+        """A note of the vault. When it changes, the notebook uses the new text."""
+        vault = self.vault()
+        if not vault:
+            raise ValidationError("Nenhuma pasta de notas foi escolhida. Escolha na página Notas.")
+        path = vault.find(path)
+        title = path[:-3]
+        if any(source.kind == NOTE and source.title.lower() == title.lower() for source in self.sources(notebook_id)):
+            raise ValidationError(f"A nota “{title}” já é uma fonte deste caderno.")
+        passages = split_note(vault.read(path))
+        if not passages:
+            raise ValidationError(f"A nota “{title}” está vazia.")
+        return self._add(notebook_id, title, NOTE, passages, minimum=1)
+
+    def note_stamp(self, source: NotebookSource) -> Stamp | None:
+        """How the file of the note is now. None when it is not here, and then its last text stays."""
+        vault = self.vault()
+        try:
+            return vault.stamp(source.title + ".md") if vault else None
+        except ValidationError:  # The name came from another device.
+            return None
+
+    def _follow_notes(self, notebook_id: int) -> None:
+        for source in self.sources(notebook_id):
+            if source.kind == NOTE and self.note_stamp(source) and (passages := split_note(self.vault().read(source.title + ".md"))):
+                self.notebooks.replace_passages(source.id, passages)
 
     def remove_source(self, source_id: int) -> None:
         self.notebooks.delete_source(source_id)
@@ -168,6 +207,7 @@ class NotebookService:
         if not self.sources(notebook_id):
             raise ValidationError("Adicione uma fonte antes de perguntar.")
         if only_search or not self.has_ai:
+            self._follow_notes(notebook_id)
             terms = search_terms(question)
             found = self.notebooks.search(notebook_id, terms, SHOWN) if terms else []
             body = "" if found else "Nenhum trecho das fontes tem estas palavras."
@@ -180,6 +220,7 @@ class NotebookService:
 
     def find(self, notebook_id: int, question: str, limit: int) -> list[Citation]:
         """The passages that match, for an AI to read. Those the person kept from it are left out."""
+        self._follow_notes(notebook_id)
         terms = search_terms(question)
         return self.notebooks.search(notebook_id, terms, limit, for_ai=True) if terms else []
 
@@ -243,7 +284,12 @@ class NotebookService:
     def summary(self, notebook_id: int) -> NotebookEntry | None:
         """The last summary, while it still tells about every source that the AI may read."""
         found = next((entry for entry in self.entries(notebook_id, for_ai=True) if entry.kind == "summary"), None)
-        newest = max((source.created_at for source in self.sources(notebook_id) if source.for_ai), default="")
+        open_to_ai = [source for source in self.sources(notebook_id) if source.for_ai]
+        moments = [source.created_at for source in open_to_ai]
+        for source in open_to_ai:
+            if source.kind == NOTE and (stamp := self.note_stamp(source)):
+                moments.append(datetime.fromtimestamp(stamp.changed / 1e9, UTC).isoformat(timespec="seconds"))
+        newest = max(moments, default="")
         return found if found and found.created_at >= newest else None
 
     # Notes and history

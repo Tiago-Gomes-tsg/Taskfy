@@ -3,6 +3,7 @@ import * as dados from '../dados.js'
 import * as google from '../google.js'
 import * as persona from '../persona.js'
 import { ponte } from '../ponte.js'
+import { isPublic } from '../versao.js'
 import { button, card, confirm, field, h, iconButton, input, row, select, sheet, textarea, toast } from '../tela.js'
 import { addDays, dayKey, formatDay, localIso } from '../tempo.js'
 
@@ -145,6 +146,13 @@ async function enter(wanted) {
 }
 
 function connection() {
+  // O Google aceita um aplicativo (nome e assinatura) em um projeto só, e este é o mesmo para todo mundo.
+  if (isPublic) {
+    return card(h('h2', {}, 'Conecte no computador'),
+      h('p', {}, 'O Google só libera o acesso direto em um aplicativo assinado por você, e este é igual para todo mundo. No Taskfy do computador, a agenda e os e-mails funcionam com o seu cadastro.'),
+      h('p', { class: 'dica' }, 'Para usar também no celular, gere o aplicativo com a sua assinatura.'),
+      h('div', { class: 'acoes' }, button('Ver como gerar', () => visit('https://github.com/Tiago-Gomes-tsg/Taskfy/blob/main/celular/README.md'), { icon: 'right' })))
+  }
   const parts = choices(['calendar', 'mail'])
   return h('div', {},
     card(h('h2', {}, 'Conectar neste celular'),

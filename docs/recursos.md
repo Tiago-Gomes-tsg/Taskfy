@@ -15,7 +15,7 @@ Esta é a lista completa. O resumo e a instalação estão no [README](../README
 - Estante de EPUB, PDF e quadrinhos em CBZ ou ZIP. Trechos do texto viram tarefas ou flashcards.
 - Repositórios de livros e mangás: navegue, busque, leia online ou baixe para a estante.
 - Estudar: baralhos com revisão espaçada, múltipla escolha e resposta escrita, tudo também pelo teclado.
-- Cadernos: junte PDF, EPUB, Word, texto e livros da Estante por assunto. A busca mostra o trecho e a página de origem. Com uma IA ligada, também responde perguntas, resume e cria cartões.
+- Cadernos: junte PDF, EPUB, Word, texto, livros da Estante e suas notas por assunto. Quando uma nota muda, o Caderno usa o texto novo. A busca mostra o trecho e a página de origem. Com uma IA ligada, também responde perguntas, resume e cria cartões.
 - Materiais: escolha uma pasta, em qualquer disco, para videoaulas, fotos, prints e documentos. As aulas ficam em sequência, com o ponto em que você parou. O computador transcreve a fala de cada aula e lê o texto dos prints uma vez só, sem enviar nada. O que aparece na imagem do vídeo não é lido.
 - Só para mim: marque um material ou uma fonte, e nenhuma IA do Taskfy recebe o conteúdo. A sua busca continua a mostrar.
 - Dever de casa: exercícios, cartões, uma aula ou leitura, com dia e hora que você muda quando quiser. Conquistas de estudo contam cartões, aulas e deveres.
@@ -107,6 +107,7 @@ Esta é a lista completa. O resumo e a instalação estão no [README](../README
 Fora do próprio PC, toda varredura pede que você confirme que pode testar o alvo. São aceitos um alvo por vez e redes particulares de até 256 endereços.
 
 **Aparelhos**
+- Pegue o aplicativo do celular em Aparelhos, com um QR code. A versão aparece no pé da barra lateral do computador e no alto de Mais, no celular, com o caminho para a mais nova.
 - Conecte seus computadores e o celular com um código. Tarefas, estudos, leitura e anime continuam de onde você parou em qualquer um.
 - Controle um computador pelo celular ou por outro computador: música, volume, abrir programas, bloquear, suspender, reiniciar e desligar. Vem desligado e é liberado em cada computador.
 - Veja e use a tela de um computador pelo celular ou por outro computador, com mouse, teclado e som. Para os pedidos de administrador e a tela de bloqueio existe o [acesso completo](acesso-completo.md), que vem desligado. Nos dados móveis, o celular economiza e mostra o que gastou.
@@ -136,7 +137,7 @@ Em Agente, Conexões, clique em **Entrar** no Claude Code e termine a entrada na
 - **Hermes**: agente aberto da [Nous Research](https://github.com/NousResearch/hermes-agent), licença MIT. O Taskfy baixa uma cópia só dele, separada de outra que exista no computador. Precisa de um modelo: OpenRouter, pago por uso, ou um servidor no próprio PC, como o Ollama.
 - **Codex e Grok**: copie o comando, instale pelo PowerShell e entre com a sua conta.
 - **Notas e memória**: escolha a pasta das notas, aqui ou na página Notas. A IA guarda na pasta `Memória da IA`, dentro dela, o que vale para outras conversas, sem perguntar. Cada conversa começa só com uma linha por assunto, em até 3000 letras no total, e o resto é lido quando faz falta. Desligue, mude ou apague em Notas, Memória da IA.
-- **Conversas leves e completas**: fora de um projeto, uma conversa com o Claude começa leve, sem skills, plugins e servidores MCP. Ela gasta cerca de um quarto dos tokens no começo e responde mais rápido, e continua usando as ferramentas do Taskfy e a internet. Mude para *Completa* no alto da conversa, ou escolha uma skill, quando precisar do resto. Em Conexões você decide como as novas começam.
+- **Conversas leves e completas**: fora de um projeto, uma conversa com o Claude começa leve, sem skills, plugins e servidores MCP. Ela recebe instruções curtas, próprias do Taskfy, em vez das do Claude Code para programar: um "oi" gasta cerca de 7,5 mil tokens, contra mais de 40 mil em uma completa. Continua usando as ferramentas do Taskfy e a internet, e faz as perguntas dela no próprio texto. Mude para *Completa* no alto da conversa, ou escolha uma skill, quando precisar do resto. Em Conexões você decide como as novas começam.
 - **Gemini gratuito**: em Conexões, com uma chave sua do [Google AI Studio](https://aistudio.google.com/apikey). Na opção gratuita, o Google usa o que é enviado para melhorar os produtos dele, e pessoas podem ler. Por isso o aviso vem antes de ligar, e ele não recebe e-mails, finanças, notas, arquivos, a tela ou a memória da IA.
 - **Modelo do PC**: o Qwen3.5 2B (Apache 2.0), aberto pelo [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). Funciona sem internet, é baixado uma vez (1,3 GB) e fecha depois de 10 minutos parado. Serve para comandos curtos e para o cronograma, um pedido por vez. Não confie nele para perguntas de conhecimento.
 - **Reserva**: se o limite do plano acabar, a conta sair ou faltar internet, um botão passa a sua última pergunta para o Gemini ou para o modelo do PC, em uma conversa nova. O resto da conversa não vai junto. Só acontece sem perguntar se você ligar isso em Conexões.

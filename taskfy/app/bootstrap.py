@@ -230,7 +230,7 @@ def build_services(config: AppConfig | None = None) -> Services:
     wallpaper_service = WallpaperService()
     obs_service, discord_service = ObsService(settings_service), DiscordService(settings_service)
     home_service = HomeService(settings_service)
-    notebook_service = NotebookService(NotebookRepository(config.db_path), book_service, agent_service)
+    notebook_service = NotebookService(NotebookRepository(config.db_path), book_service, agent_service, agent_service.vault)
     material_repo, voice_folder = MaterialRepository(config.db_path), config.data_dir / "voz"
     material_service = MaterialService(
         material_repo, settings_service, notebook_service, link, voice_folder, config.data_dir / "transcricoes"

@@ -10,9 +10,20 @@ import * as persona from '../persona.js'
 import * as ligacao from '../ligacao.js'
 import { ponte } from '../ponte.js'
 import { button, count, field, h, icon, input, row, select, sheet, warn } from '../tela.js'
+import { isPublic, PHONE_APP, RELEASES, version } from '../versao.js'
 import * as voz from '../voz/voz.js'
 
 export const title = 'Mais'
+export const actions = () => version && button(`Versão ${version}`, about)
+
+function about() {
+  const visit = (url) => () => window.open(url, '_blank', 'noopener')
+  sheet(`Taskfy ${version}`,
+    h('p', {}, 'Esta é a versão deste celular. A do computador tem outro número e aparece no pé da barra lateral dele. Atualize os dois juntos.'),
+    h('p', { class: 'dica' }, isPublic ? 'O arquivo novo instala por cima deste e mantém os seus dados.'
+      : 'Este aplicativo foi gerado à parte. O da página do projeto só instala por cima se tiver a mesma assinatura.'),
+    h('div', { class: 'acoes' }, button('Ver o que mudou', visit(RELEASES)), button('Baixar a mais nova', visit(PHONE_APP), { kind: 'primary' })))
+}
 
 export function render(place) {
   const go = (page) => () => { location.hash = `#/${page}` }
