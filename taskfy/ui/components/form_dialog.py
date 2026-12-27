@@ -22,6 +22,7 @@ from taskfy.core.services.money_service import money_text
 from taskfy.core.statement import parse_cents, typed_amount
 from taskfy.ui.components.color_palette import ColorPalette
 from taskfy.ui.components.decimal_input import DecimalInput
+from taskfy.ui.components.exercise_drawing import DrawingPicker
 from taskfy.ui.components.inline_notice import InlineNotice
 from taskfy.ui.components.photo_picker import PhotoPicker
 from taskfy.ui.components.widgets import button, label, open_modal, row
@@ -43,7 +44,7 @@ class Field:
     key: str
     title: str
     value: object = ""
-    kind: str = "line"  # line, secret, text, color, number, decimal, photo, money, choice, days, range, date, time or note
+    kind: str = "line"  # line, secret, text, color, number, decimal, photo, drawing, money, choice, days, range, date, time or note
     limit: int = 200
     hint: str = ""
     options: tuple[tuple[str, object], ...] = ()
@@ -177,6 +178,10 @@ class FormDialog(QWidget):
             widget = DecimalInput(field.limit, float(field.value or 0), unit=field.hint)
         elif field.kind == "photo":
             widget = PhotoPicker(field.value or None)
+        elif field.kind == "drawing":
+            widget = DrawingPicker(str(field.value), field.hint)
+            if (name := self.inputs.get("name")) is not None:
+                name.textChanged.connect(widget.follow)
         elif field.kind == "date":
             widget = QDateEdit(QDate.fromString(str(field.value), "yyyy-MM-dd"))
             widget.setCalendarPopup(True)
@@ -214,6 +219,8 @@ class FormDialog(QWidget):
                 found[key] = widget.date().toString("yyyy-MM-dd")
             elif isinstance(widget, PhotoPicker):
                 found[key] = widget.jpeg
+            elif isinstance(widget, DrawingPicker):
+                found[key] = widget.key()
             elif isinstance(widget, QSpinBox | DecimalInput):
                 found[key] = widget.value()
             elif isinstance(widget, QTimeEdit):

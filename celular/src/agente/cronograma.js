@@ -148,13 +148,14 @@ export function addTools(tool, text, number) {
 
   tool('mudar_semana_de_estudo', 'change', 'Põe, muda ou tira um horário de estudo de toda semana.',
     {
-      acao: text('O que fazer', 'por', 'mudar', 'tirar'), id: text('Id do horário, mostrado por ver_cronograma, para mudar ou tirar'), materia: text('Nome da matéria'), dia: text('Dia da semana', ...DAYS),
+      acao: text('O que fazer. soltar deixa o cronograma mover de novo um horário posto à mão', 'por', 'mudar', 'tirar', 'soltar'), id: text('Id do horário, mostrado por ver_cronograma. Só não serve para por'), materia: text('Nome da matéria'), dia: text('Dia da semana', ...DAYS),
       comeca: text(HOUR), minutos: number('Duração'), so_cartoes: flag('Só revisar cartões'),
     }, ['acao'],
     async ({ acao, id, materia, dia, comeca, minutos, so_cartoes: cards }) => {
       if (acao === 'por' && !(materia && dia && comeca)) throw new Error('Diga a matéria, o dia e a hora.')
       const uid = acao === 'por' ? null : byId(cronograma.blocks(), id, 'O horário').uid
       if (acao === 'tirar') return cronograma.freeBlock(uid)
+      if (acao === 'soltar') return cronograma.releaseBlock(uid)
       return cronograma.saveBlock({
         ...(materia && { subject_id: one(cronograma.subjects(), materia, 'A matéria').uid }), ...(dia && { weekday: DAYS.indexOf(dia) }), ...(comeca && { start: comeca }),
         ...(minutos && { minutes: minutos }), ...(cards !== undefined && { kind: cards ? 'cards' : 'study' }),
@@ -241,8 +242,13 @@ export function addTools(tool, text, number) {
     })
 
   tool('pausar_cronograma', 'change', 'Pausa os estudos em férias, doença ou feriado, sem perder nenhuma sequência.',
-    { de: text('Primeiro dia, AAAA-MM-DD'), ate: text('Último dia, AAAA-MM-DD'), motivo: text('Motivo') }, ['de', 'ate'],
-    async ({ de, ate, motivo = '' }) => {
+    { de: text('Primeiro dia, AAAA-MM-DD'), ate: text('Último dia, AAAA-MM-DD'), motivo: text('Motivo'), cancelar: flag('Verdadeiro desfaz as pausas desses dias') }, ['de', 'ate'],
+    async ({ de, ate, motivo = '', cancelar }) => {
+      if (cancelar) {
+        const found = cronograma.pauses().filter((item) => item.first_day <= dayOf(ate) && item.last_day >= dayOf(de))
+        for (const item of found) await cronograma.removePause(item.uid)
+        return found.length ? `Pausas desfeitas: ${found.length}.` : 'Não há pausa nesses dias.'
+      }
       await cronograma.addPause(dayOf(de), dayOf(ate), motivo)
       return 'Cronograma em pausa nesses dias. As sequências ficam guardadas.'
     })

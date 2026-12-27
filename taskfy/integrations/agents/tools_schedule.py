@@ -78,7 +78,8 @@ TOOLS = [
     tool("montar_cronograma", "Monta a semana de estudo de novo. O que a pessoa pôs à mão fica, a menos que ela peça para refazer "
          "tudo.", False, (), True, refazer_tudo=flag("Refaz também o que ela pôs à mão. Só se ela pedir")),
     tool("mudar_semana_de_estudo", "Põe, muda ou tira um horário de estudo de toda semana.", False, ("acao",), True,
-         acao=text("O que fazer", "por", "mudar", "tirar"), id=number("Id do horário, mostrado por ver_cronograma, para mudar ou tirar"),
+         acao=text("O que fazer. soltar deixa o cronograma mover de novo um horário posto à mão", "por", "mudar", "tirar", "soltar"),
+         id=number("Id do horário, mostrado por ver_cronograma. Só não serve para por"),
          materia=text("Nome da matéria"), dia=text("Dia da semana", *DAYS), comeca=text(HOUR), minutos=number("Duração"),
          so_cartoes=flag("Só revisar cartões")),
     tool("remarcar_estudo", "Marca um estudo como feito, atrasa, passa para outro dia, pula ou desfaz. Vale só para aquela vez.",
@@ -99,7 +100,8 @@ TOOLS = [
          seguir_cronograma=flag("Volta a pedir os dias do cronograma"), perdoa=number("Faltas perdoadas por semana, de 0 a 6"),
          minimo=number("Minutos para o dia contar. 0 aceita qualquer tempo"), mostrar=flag("Se ela aparece")),
     tool("pausar_cronograma", "Pausa os estudos em férias, doença ou feriado, sem perder nenhuma sequência.", False, ("de", "ate"),
-         de=text("Primeiro dia, AAAA-MM-DD"), ate=text("Último dia, AAAA-MM-DD"), motivo=text("Motivo")),
+         de=text("Primeiro dia, AAAA-MM-DD"), ate=text("Último dia, AAAA-MM-DD"), motivo=text("Motivo"),
+         cancelar=flag("Verdadeiro desfaz as pausas desses dias")),
 ]  # fmt: skip
 TITLES = {
     "ver_cronograma": "Ver o cronograma", "guardar_rotina": "Guardar a rotina", "guardar_materias": "Guardar as matérias",
@@ -262,12 +264,14 @@ class ScheduleTools:
         so_cartoes: bool | None = None,
     ) -> str:  # fmt: skip
         schedule = self.services.schedule_service
-        if acao not in ("por", "mudar", "tirar"):
-            raise ValidationError("Ações: por, mudar, tirar.")
+        if acao not in ("por", "mudar", "tirar", "soltar"):
+            raise ValidationError("Ações: por, mudar, tirar, soltar.")
         if acao != "por" and not id:
             raise ValidationError("Diga o id do horário, mostrado por ver_cronograma.")
         if acao == "tirar":
             return schedule.free_block(int(id))
+        if acao == "soltar":
+            return schedule.release_block(int(id))
         if acao == "por" and not (materia and dia and comeca):
             raise ValidationError("Diga a matéria, o dia e a hora.")
         values = {}
@@ -355,6 +359,12 @@ class ScheduleTools:
         now = next(one for one in schedule.streaks(hidden=True) if one.key == item.key)
         return f"{now.title}: {now.count} dias, pede {_names(now.rule.weekdays)}, perdoa {now.rule.grace} por semana."
 
-    def pausar_cronograma(self, de: str, ate: str, motivo: str = "") -> str:
+    def pausar_cronograma(self, de: str, ate: str, motivo: str = "", cancelar: bool = False) -> str:
+        if cancelar:
+            schedule, first, last = self.services.schedule_service, _day(de).isoformat(), _day(ate).isoformat()
+            found = [item for item in schedule.pauses() if item.first_day <= last and item.last_day >= first]
+            for item in found:
+                schedule.remove_pause(item.id)
+            return f"Pausas desfeitas: {len(found)}." if found else "Não há pausa nesses dias."
         self.services.schedule_service.add_pause(_day(de), _day(ate), motivo)
         return "Cronograma em pausa nesses dias. As sequências ficam guardadas."

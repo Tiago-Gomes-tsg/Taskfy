@@ -183,6 +183,44 @@ test('faixa, descanso, observação e plano do treino chegam iguais ao computado
   assert.deepEqual(there, ['treino c', 'Foco em pernas', 10, 15, 65, 85, 390, 690, [['Rosca de punho', 'Antebraço', 150, 'Ou na polia', 12, 15]]])
 })
 
+test('o desenho e a faixa de descanso chegam iguais ao computador', async () => {
+  const { run } = await import('../src/agente/ferramentas.js')
+  const names = [...academia.drawings.values()].flatMap((item) => [item.name, ...item.words]).concat('Remada curvada ou na máquina', 'SUPINO RETO HALTER', 'Supino guilhotina', 'Aparelho azul', '')
+  assert.deepEqual(names.map((name) => academia.drawingByName(name)?.key ?? null), await pc.run('gym_names', names))
+  assert.match(await run('editar_exercicio', { exercicio: 'Aparelho azul', musculo: 'Peito', desenho: 'pec-deck', descanso: 90, descanso_max: 120 }), /1min 30s a 2min salvo\. Desenho: Crucifixo na máquina/)
+  const uid = academia.exercises().find((item) => item.name === 'Aparelho azul').uid
+  await conexao.sync()
+  const there = (await pc.run('gym_drawings')).find(([name]) => name === 'Aparelho azul')
+  assert.deepEqual(there, ['Aparelho azul', 'pec-deck', 90, 120, 'pec-deck'])
+  await academia.saveExercise({ name: 'Aparelho azul', muscle: 'Peito', rest_seconds: 60 }, uid) // O que não é dito fica.
+  assert.deepEqual([dados.find(uid).drawing, academia.restText(dados.find(uid))], ['pec-deck', '1min a 2min'])
+  await assert.rejects(academia.saveExercise({ name: 'Aparelho azul', muscle: 'Peito', drawing: 'nada' }, uid), /não existe/)
+  await assert.rejects(academia.saveExercise({ name: 'Aparelho azul', muscle: 'Peito', rest_seconds: 120, rest_max: 60 }, uid), /segundo número/)
+  await run('editar_exercicio', { exercicio: 'Aparelho azul', desenho: 'nenhum' })
+  assert.match(await run('ver_desenhos', {}), /Aparelho azul \(Peito\): escolheu ficar sem/)
+  assert.match(await run('ver_desenhos', { busca: 'crucifixo máquina' }), /pec-deck: /)
+})
+
+test('a IA do celular alcança o que a tela da academia faz', async () => {
+  const { run, levelOf } = await import('../src/agente/ferramentas.js')
+  await run('montar_treino', { nome: 'Treino Z', exercicios: ['Voador', 'Leg press', 'Stiff'].map((nome) => ({ nome })) })
+  await run('montar_treino', { nome: 'Treino Z', novo_nome: 'Treino Y', tirar: ['Leg press'], ordem: ['Stiff'] })
+  const workout = academia.workouts().find((item) => item.name === 'Treino Y')
+  assert.deepEqual(academia.items(workout.uid).map((item) => item.exercise.name), ['Stiff', 'Voador'])
+  await run('registrar_serie', { exercicio: 'Stiff', repeticoes: 10, carga: 400 })
+  assert.match(await run('corrigir_serie', { exercicio: 'Stiff', carga: 40 }), /40 kg × 10/)
+  await run('apagar_da_academia', { tipo: 'serie', nome: 'Stiff' })
+  await assert.rejects(run('corrigir_serie', { exercicio: 'Stiff', carga: 40 }), /0 séries/)
+  await assert.rejects(run('apagar_da_academia', { tipo: 'treino', nome: 'Treino' }), /nome completo/)
+  await run('apagar_da_academia', { tipo: 'treino', nome: 'Treino Y' })
+  assert.ok(!academia.workouts().some((item) => item.name === 'Treino Y'))
+  await run('criar_conquista', { area: 'academia', titulo: 'Dez barras' })
+  assert.equal(await run('marcar_conquista', { titulo: 'Dez barras' }), 'Conquistada: Dez barras')
+  await run('apagar_da_academia', { tipo: 'meta', nome: 'Dez barras' })
+  assert.ok(!conquistas.earned('gym').some((item) => item.title === 'Dez barras'))
+  assert.deepEqual(['apagar_da_academia', 'editar_exercicio', 'ver_desenhos'].map((name) => levelOf(name)), ['delete', 'change', 'read'])
+})
+
 test('os exercícios antigos recebem a sugestão do grupo novo', async () => {
   for (const [name, muscle] of [['Encolhimento', 'Costas'], ['Panturrilha em pé', 'Pernas'], ['Encolhimento abdominal', 'Abdômen']]) await academia.saveExercise({ name, muscle })
   const found = academia.misplaced()

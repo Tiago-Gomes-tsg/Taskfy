@@ -1,6 +1,7 @@
 import { fold } from '../adicionar.js'
 import * as dados from '../dados.js'
 import { byName } from '../ordem.js'
+import * as regras from '../regras.js'
 import { button, confirm, empty, field, h, input, row, sheet, toast } from '../tela.js'
 
 export const [title, tab, parent] = ['Categorias e prioridades', 'mais', 'mais']
@@ -21,20 +22,14 @@ function edit(kind, one, item) {
   const weight = kind === 'priority' && input({ type: 'number', min: 0, max: 100, value: item?.weight ?? 1, inputmode: 'numeric' })
   const save = async (event) => {
     event.preventDefault()
-    const value = name.value.trim()
-    if (!value) return
-    const others = dados.list(kind)
-    if (others.some((other) => other.uid !== item?.uid && fold(other.name) === fold(value))) return toast(`Já existe uma ${one} com esse nome.`)
-    const extra = item ? {} : { icon_name: kind, position: others.length, ...(weight && { description: '' }) }
-    await dados.save(item?.uid ?? (await dados.uidOf(kind, '', fold(value))), kind, { ...extra, name: value, color: color.value, ...(weight && { weight: Number(weight.value) || 0 }) })
+    if (!name.value.trim()) return
+    if (dados.list(kind).some((other) => other.uid !== item?.uid && fold(other.name) === fold(name.value.trim()))) return toast(`Já existe uma ${one} com esse nome.`)
+    await regras.saveLabel(kind, { name: name.value, color: color.value, ...(weight && { weight: Number(weight.value) || 0 }) }, item?.uid)
     panel.close()
   }
   const remove = async () => {
     if (!(await confirm(`Excluir ${one}?`, `As tarefas continuam, só ficam sem esta ${one}.`, 'Excluir'))) return
-    const column = `${kind}_id`
-    const using = dados.list('task').filter((task) => task[column] === item.uid)
-    if (using.length) await dados.saveAll(using.map((task) => [task.uid, 'task', { [column]: null }]))
-    await dados.erase(item.uid)
+    await regras.removeLabel(kind, item.uid)
     panel.close()
   }
   const panel = sheet(item ? item.name : `Nova ${one}`, h('form', { onsubmit: save }, field('Nome', name), field('Cor', color), weight && field('Peso', weight, 'As de maior peso aparecem primeiro.'),

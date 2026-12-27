@@ -65,6 +65,35 @@ export function toggleSubtask(uid, index) {
   return dados.save(uid, 'task', { subtasks })
 }
 
+// Categorias, prioridades, cadernos e baralhos
+
+function free(kind, name, uid) {
+  const value = String(name ?? '').trim().slice(0, 80)
+  if (!value) throw new Error('Informe o nome.')
+  if (dados.list(kind).some((item) => item.uid !== uid && fold(item.name) === fold(value))) throw new Error('Já existe um item com esse nome.')
+  return value
+}
+export const rename = async (kind, uid, name) => dados.save(uid, kind, { name: free(kind, name, uid) })
+
+/** Cria ou muda uma categoria ou prioridade. O que não vier fica como está. */
+export async function saveLabel(kind, { name, color, weight }, uid = null) {
+  const value = free(kind, name, uid).slice(0, 60)
+  if (color !== undefined && !/^#[0-9a-f]{6}$/i.test(color)) throw new Error('A cor precisa ser como #FF79A8.')
+  const heavy = kind === 'priority' && (weight !== undefined || !uid)
+  const start = uid ? {} : { icon_name: kind, position: dados.list(kind).length, color: '#FF79A8', ...(kind === 'priority' && { description: '' }) }
+  return dados.save(uid ?? (await dados.uidOf(kind, '', fold(value))), kind,
+    { ...start, name: value, ...(color && { color }), ...(heavy && { weight: Math.max(0, Math.min(100, weight ?? 1)) }) })
+}
+
+/** As tarefas continuam, sem ela. */
+export async function removeLabel(kind, uid) {
+  const using = dados.list('task').filter((task) => task[`${kind}_id`] === uid)
+  if (using.length) await dados.saveAll(using.map((task) => [task.uid, 'task', { [`${kind}_id`]: null }]))
+  await dados.erase(uid)
+}
+
+export const removeDeck = (uid) => dados.erase(...dados.list('card').filter((item) => item.deck_id === uid).map((item) => item.uid), uid)
+
 // Estudo
 
 export const cards = (deck = null) =>

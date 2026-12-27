@@ -11,16 +11,18 @@ from taskfy.core.models.entities import GymExercise, GymItem, GymSet, GymWorkout
 from taskfy.core.services.gym_service import (
     KINDS,
     MAX_REPS,
+    MAX_REST,
     MAX_WEIGHT,
     MOST,
     MUSCLES,
     RELIABLE_REPS,
     Best,
     Day,
+    drawing_of,
     goal_text,
     plan_text,
+    rest_text,
     set_text,
-    time_text,
     weight_text,
 )
 from taskfy.core.time_utils import local_today
@@ -28,6 +30,7 @@ from taskfy.ui.components.achievements import AchievementList, news
 from taskfy.ui.components.body_view import BodyView
 from taskfy.ui.components.chart_widgets import BarList, LineChart
 from taskfy.ui.components.empty_state import EmptyState
+from taskfy.ui.components.exercise_drawing import DrawingView
 from taskfy.ui.components.form_dialog import WEEKDAYS, Field, open_form
 from taskfy.ui.components.inline_notice import InlineNotice
 from taskfy.ui.components.photo_picker import photo_button
@@ -229,7 +232,7 @@ class GymPage(QWidget):
             about.append(f"{len(sets)} de {plan.sets} séries, meta de {goal_text(exercise.kind, plan.reps, plan.reps_max)}")
         previous = f"Última vez, {_date(last.day)}: {_sets_text(exercise.kind, last.sets)}" if last else "Primeira vez"
         if exercise.rest_seconds:
-            previous += f". Descanso de {time_text(exercise.rest_seconds)}"
+            previous += f". Descanso de {rest_text(exercise)}"
 
         entry = self.inputs[exercise.id] = SetInput(
             exercise.kind, *self.gym.guess(exercise.id, plan.reps if plan else 0)
@@ -245,7 +248,7 @@ class GymPage(QWidget):
         if exercise.notes:
             texts.addWidget(label(exercise.notes, ""))
         frame, layout = card("")
-        layout.addLayout(self._with_photo(exercise, texts, 72))
+        layout.addLayout(self._with_pictures(exercise, texts, 72))
         if plan and not sets and (more := self.gym.suggestion(plan)):
             use = button(f"Usar {weight_text(more)}", lambda: entry.weight.setValue(more), "up")
             layout.addLayout(row(label("Você completou tudo da última vez. Que tal subir a carga?", "", wrap=False), use, 1))
@@ -265,13 +268,16 @@ class GymPage(QWidget):
         layout.addLayout(row(entry, save, 1))
         return frame
 
-    def _with_photo(self, exercise: GymExercise, texts, side: int):
-        if exercise.id not in self.photos:
-            return texts
-        photo = photo_button(self, self.photos[exercise.id], exercise.name, side)
-        line = row(photo, texts, spacing=12)
-        line.setStretch(1, 1)
-        line.setAlignment(photo, Qt.AlignmentFlag.AlignTop)
+    def _with_pictures(self, exercise: GymExercise, texts, side: int):
+        """The photo of the person, to know the machine, and the drawing, to know the movement."""
+        pictures = [photo_button(self, self.photos[exercise.id], exercise.name, side)] if exercise.id in self.photos else []
+        if drawing := drawing_of(exercise):
+            pictures.append(DrawingView(drawing, side, exercise.name))
+        texts.addStretch()
+        line = row(*pictures, texts, spacing=12)
+        line.setStretch(len(pictures), 1)
+        for picture in pictures:
+            line.setAlignment(picture, Qt.AlignmentFlag.AlignTop)
         return line
 
     def log(self, exercise_id: int, workout_id: int = FREE) -> None:
@@ -386,7 +392,7 @@ class GymPage(QWidget):
             down.setEnabled(index < len(items) - 1)
             plan = f"{item.sets} × {goal_text(exercise.kind, item.reps, item.reps_max)}"
             if exercise.rest_seconds:
-                plan += f", descanso de {time_text(exercise.rest_seconds)}"
+                plan += f", descanso de {rest_text(exercise)}"
             layout.addLayout(
                 row(
                     label(f"{index + 1}. {exercise.name}", "", wrap=False),
@@ -501,10 +507,8 @@ class GymPage(QWidget):
             for item in group:
                 about = [_value(item.kind, bests[item.id][-1].value) if item.id in bests else KINDS.get(item.kind, "")]
                 if item.rest_seconds:
-                    about.append(f"descanso de {time_text(item.rest_seconds)}")
-                line = row()
-                if item.id in self.photos:
-                    line.addWidget(photo_button(self, self.photos[item.id], item.name, 40))
+                    about.append(f"descanso de {rest_text(item)}")
+                line = row(self._small_picture(item))
                 actions = row(1)
                 if item.kind == "weight":
                     actions.addWidget(
@@ -523,6 +527,19 @@ class GymPage(QWidget):
                 )
                 layout.addLayout(line)
             self.content.addWidget(frame)
+
+    def _small_picture(self, exercise: GymExercise) -> QWidget:
+        """Always as wide, so that the names stay in line."""
+        place = QWidget()
+        place.setFixedWidth(2 * 40 + 6)
+        if exercise.id in self.photos:
+            line = row(photo_button(self, self.photos[exercise.id], exercise.name, 40), 1)
+        else:
+            drawing = drawing_of(exercise)
+            line = row(DrawingView(drawing, 40, exercise.name), 1) if drawing else row(1)
+        line.setContentsMargins(0, 0, 0, 0)
+        place.setLayout(line)
+        return place
 
     def edit_load(self, exercise: GymExercise) -> None:
         """Write the load by hand, without a set."""
@@ -545,6 +562,7 @@ class GymPage(QWidget):
     def edit_exercise(self, exercise: GymExercise | None = None) -> None:
         def save(values: dict) -> None:
             photo = values.pop("photo")
+            values["rest_seconds"], values["rest_max"] = values.pop("rest")
             made = self.gym.save_exercise(**values, exercise_id=exercise.id if exercise else None)
             if photo != before:
                 self.gym.set_photo(made, photo)
@@ -572,14 +590,14 @@ class GymPage(QWidget):
                     options=tuple((text, key) for key, text in KINDS.items()),
                 ),
                 Field(
-                    "rest_seconds",
+                    "rest",
                     "Descanso (segundos)",
-                    exercise.rest_seconds if exercise else 90,
-                    "number",
-                    900,
-                    "O celular conta esse tempo depois de cada série",
+                    (exercise.rest_seconds, exercise.rest_max) if exercise else (90, 0),
+                    "range",
+                    MAX_REST,
                 ),
                 Field("notes", "Observações", exercise.notes if exercise else "", "text", hint="Ex.: banco na posição 4, ou na máquina"),
+                Field("drawing", "Movimento", exercise.drawing if exercise else "", "drawing", hint=exercise.name if exercise else ""),
                 Field("photo", "Foto", before, "photo"),
             ],
             save,

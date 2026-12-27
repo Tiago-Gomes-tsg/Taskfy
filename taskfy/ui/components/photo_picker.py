@@ -1,34 +1,14 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt
+from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QGuiApplication, QImage, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from taskfy.core.file_validation import ALLOWED_TASK_IMAGE_EXTENSIONS
-from taskfy.core.services.gym_service import MAX_PHOTO
 from taskfy.ui.components.widgets import button, label, open_modal, row
-from taskfy.ui.image_utils import read_image, read_picture
+from taskfy.ui.image_utils import SMALL as SIDE
+from taskfy.ui.image_utils import read_image, read_picture, small_jpeg
 from taskfy.ui.utils.file_picker import pick_files
-
-SIDE = 720  # Enough to recognize a machine, and small enough to go to the phone.
-
-
-def small_jpeg(image: QImage) -> bytes | None:
-    if image.isNull():
-        return None
-    if max(image.width(), image.height()) > SIDE:
-        image = image.scaled(SIDE, SIDE, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-    flat = QImage(image.size(), QImage.Format.Format_RGB32)
-    flat.fill(Qt.GlobalColor.white)  # Where the picture was transparent.
-    painter = QPainter(flat)
-    painter.drawImage(0, 0, image)
-    painter.end()
-    for quality in (80, 60, 40):
-        buffer = QBuffer()
-        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-        if flat.save(buffer, "JPEG", quality) and buffer.size() <= MAX_PHOTO:
-            return bytes(buffer.data())
-    return None
 
 
 def thumbnail(jpeg: bytes, side: int, ratio: float = 1) -> QPixmap:

@@ -14,3 +14,8 @@
 .medidas { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0 12px; align-items: end; }
 .texto-livre { white-space: pre-line; }
 .progresso { display: block; width: 100%; height: 8px; margin: 6px 0; accent-color: var(--primary); }
+.desenho { color: var(--text); }
+.posicao { display: block; flex: 1; aspect-ratio: 1; background: currentColor; }
+.movimento { display: flex; gap: 8px; width: 100%; max-width: 300px; margin: 0 auto 8px; padding: 6px; background: var(--surface-2); border: 0; border-radius: 12px; }
+.movimento .posicao { max-width: 140px; margin: 0 auto; }
+.posicoes { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; max-width: 520px; margin: 0 auto; }

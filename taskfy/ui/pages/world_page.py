@@ -127,7 +127,8 @@ class WorldPage(QWidget):
         self.globe.ground_picked.connect(self._pick_ground)
         self.globe.failed.connect(self._no_globe)
         self.spin = QCheckBox("Girar sozinho")
-        self.spin.setChecked(self.globe.spinning and self.world.settings.get_bool("world.spin", True))
+        self._can_spin = self.globe.spinning
+        self.spin.setChecked(self._can_spin and self.world.settings.get_bool("world.spin", True))
         self.globe.spinning = self.spin.isChecked()
         self.spin.toggled.connect(self._spin)
         self.controls = QWidget()
@@ -220,7 +221,20 @@ class WorldPage(QWidget):
 
     def refresh(self) -> None:
         self.globe.home = self.world.home()
+        self._follow_settings()
         self._show_near()
+
+    def _follow_settings(self) -> None:
+        """What the agent changed. All is read before, because each control saves when it changes."""
+        settings = self.world.settings
+        wind, paint_key = settings.get_bool("world.wind", True), settings.get("world.paint", "")
+        spin = self._can_spin and settings.get_bool("world.spin", True)
+        layers = {key: self.world.enabled(key) for key in self.checks}
+        self.wind.setChecked(wind)
+        self.paint.setCurrentIndex(max(0, self.paint.findData(paint_key)))
+        self.spin.setChecked(spin)
+        for key, on in layers.items():
+            self.checks[key].setChecked(on)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)

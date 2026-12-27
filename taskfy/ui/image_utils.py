@@ -3,13 +3,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QSize, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
 from PySide6.QtGui import QImage, QImageReader, QPainter, QPainterPath, QPixmap
 
 from taskfy.core.file_validation import is_far
+from taskfy.core.services.gym_service import MAX_PHOTO
 
 MOST_POINTS = 80_000_000
 MOST_BYTES = 200 * 1024 * 1024
+SMALL = 720  # Enough to recognize a machine, and small enough to go to the phone.
 
 
 def image_format(data: bytes) -> str:
@@ -88,3 +90,21 @@ def circular_pixmap(path: str | Path | None, size: int) -> QPixmap:
     painter.drawPixmap(0, 0, cropped)
     painter.end()
     return result
+
+
+def small_jpeg(image: QImage) -> bytes | None:
+    if image.isNull():
+        return None
+    if max(image.width(), image.height()) > SMALL:
+        image = image.scaled(SMALL, SMALL, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    flat = QImage(image.size(), QImage.Format.Format_RGB32)
+    flat.fill(Qt.GlobalColor.white)  # Where the picture was transparent.
+    painter = QPainter(flat)
+    painter.drawImage(0, 0, image)
+    painter.end()
+    for quality in (80, 60, 40):
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        if flat.save(buffer, "JPEG", quality) and buffer.size() <= MAX_PHOTO:
+            return bytes(buffer.data())
+    return None

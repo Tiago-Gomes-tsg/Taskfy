@@ -1,0 +1,15 @@
+Os desenhos desta pasta não seguem a licença MIT do código do Taskfy.
+
+Licença: Creative Commons Atribuição-CompartilhaIgual 4.0 Internacional (CC BY-SA 4.0)
+https://creativecommons.org/licenses/by-sa/4.0/legalcode.pt
+
+Autores:
+- Bryl Lim, Workout Guide, https://github.com/bryllim/workout-guide (commit aac5992)
+- Everkinetic, criado por Greg Priday, https://github.com/everkinetic/data, de onde vieram as poses
+
+O que mudou: de cada exercício foram usadas uma ou duas das três poses, colocadas lado a lado, reduzidas e
+gravadas em PNG com menos tons. O Taskfy pinta as linhas com a cor do tema. Os nomes e as descrições em português,
+em ../exercicios.json, foram escritos para o Taskfy.
+
+Você pode copiar e mudar estes desenhos, também para vender, se der o crédito, disser o que mudou e mantiver esta
+mesma licença no que fizer a partir deles.

@@ -13,9 +13,18 @@ from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
 from taskfy.core.errors import NotFoundError, TaskfyError, ValidationError
+from taskfy.core.time_utils import format_moment
 from taskfy.integrations.agents.bridge import Bridge
-from taskfy.integrations.agents.tools_server import ADJUSTMENTS, POWER_ACTIONS, SCREENS
+from taskfy.integrations.agents.tools_house import IN_WINDOW as HOUSE
+from taskfy.integrations.agents.tools_server import (
+    ADJUSTMENTS,
+    POWER_ACTIONS,
+    SCREENS,
+    VALUES,
+    WALLPAPER_ACTIONS,
+)
 from taskfy.integrations.system import control, desktop
+from taskfy.ui.agent_house import HouseHands
 from taskfy.ui.agent_screen import ScreenHands
 from taskfy.ui.audio_controller import track_title
 from taskfy.ui.door import Door, number
@@ -45,7 +54,7 @@ def window_name(item: dict) -> str:
     return f"{item['title']} ({item['program']})" if item["program"] else item["title"]
 
 
-class AgentHands(ScreenHands, Door):
+class AgentHands(HouseHands, ScreenHands, Door):
     """The names of the methods are the names of the tools in `tools_server`."""
 
     ACTIONS = (
@@ -53,13 +62,13 @@ class AgentHands(ScreenHands, Door):
         "listar_janelas", "mostrar_janela", "fechar_janela", "listar_jogos", "abrir_jogo", "listar_papeis_de_parede",
         "trocar_papel_de_parede", "foco", "abrir_tela", "energia", "listar_aparelhos", "baixar_arquivo", "abrir_arquivo",
         "abrir_site", "abrir_livro", "usar_material", "assistir_anime", "mudar_aparencia", "mudar_ajuste", "listar_rotinas", "usar_rotina",
-        "tocar_celular", "copiar_para_o_celular", "ver_tela", "usar_mouse", "usar_teclado",
+        "tocar_celular", "copiar_para_o_celular", "ver_tela", "usar_mouse", "usar_teclado", *HOUSE,
     )  # fmt: skip
     # These touch no widget, and reading the Start menu or the games would hold the window.
     SLOW = (
         "listar_programas", "abrir_programa", "listar_janelas", "mostrar_janela", "fechar_janela", "listar_jogos",
         "abrir_jogo", "listar_papeis_de_parede", "trocar_papel_de_parede", "listar_aparelhos", "baixar_arquivo",
-        "listar_rotinas", "usar_rotina", "ver_tela", "usar_mouse", "usar_teclado",
+        "listar_rotinas", "usar_rotina", "ver_tela", "usar_mouse", "usar_teclado", *(name for name in HOUSE if name != "mudar_fila"),
     )  # fmt: skip
 
     def __init__(self, window):
@@ -116,7 +125,13 @@ class AgentHands(ScreenHands, Door):
             self.audio.toggle_playback()
         return f"Tocando: {track_title(self.audio.current_track())}"
 
-    def controlar_musica(self, acao: str, volume: int | None = None) -> str:
+    def controlar_musica(self, acao: str, volume: int | None = None, ligado: bool = True) -> str:
+        ways = {"aleatorio": "audio.shuffle", "repetir_lista": "audio.loop_playlist", "repetir_musica": "audio.loop_current"}
+        if acao in ways:
+            self.window.services.settings_service.set_bool(ways[acao], bool(ligado))
+            if page := self.window.pages.open("music"):
+                page.refresh()
+            return f"{acao.replace('_', ' ').capitalize()}: {'ligado' if ligado else 'desligado'}."
         self._require_player()
         if acao == "pausar":
             self.audio.pause()
@@ -126,7 +141,7 @@ class AgentHands(ScreenHands, Door):
             return f"Volume da música em {self.audio.volume()}%."
         step = {"proxima": self.audio.next_track, "anterior": self.audio.previous_track}.get(acao)
         if not step:
-            raise ValidationError("Use pausar, proxima, anterior ou volume.")
+            raise ValidationError(f"Use pausar, proxima, anterior, volume, {', '.join(ways)}.")
         step()
         return f"Agora: {track_title(self.audio.current_track())}"
 
@@ -219,18 +234,28 @@ class AgentHands(ScreenHands, Door):
         found = [item.title for item in self.window.services.wallpaper_service.wallpapers() if matches(busca, item.title)]
         return "\n".join(found[:200]) or "Nenhum papel de parede encontrado."
 
-    def trocar_papel_de_parede(self, nome: str = "") -> str:
+    def trocar_papel_de_parede(self, nome: str = "", acao: str = "", monitor: int = 1) -> str:
         service = self.window.services.wallpaper_service
+        if acao:
+            if acao not in WALLPAPER_ACTIONS:
+                raise ValidationError(f"Ações: {', '.join(WALLPAPER_ACTIONS)}.")
+            service.command(WALLPAPER_ACTIONS[acao])
+            return f"Papel de parede: {acao.replace('_', ' ')}."
+        where = number(monitor, "monitor") - 1
+        if not 0 <= where < len(QGuiApplication.screens()):
+            raise ValidationError(f"Este computador tem {len(QGuiApplication.screens())} monitor(es).")
         if not nome.strip():
-            return f"Papel de parede sorteado: {service.use_random().title}"
+            return f"Papel de parede sorteado: {service.use_random(where).title}"
         found = pick(nome, service.wallpapers(), lambda item: item.title, "Papel de parede")
-        service.use(found.id)
+        service.use(found.id, where)
         return f"Papel de parede trocado: {found.title}"
 
     # Taskfy itself
 
     def foco(self, acao: str, minutos: int | None = None, tarefa: int | None = None) -> str:
         active = self.focus.active_session()
+        if acao == "ver":
+            return self._focus_seen(active)
         if acao == "iniciar":
             minutes = number(minutos, "minutos") if minutos is not None else None
             if minutes is not None and not 1 <= minutes <= 600:
@@ -240,13 +265,26 @@ class AgentHands(ScreenHands, Door):
             return "Foco iniciado" + (f" por {minutes} minutos." if minutes else ".")
         change = {"pausar": self.focus.pause, "continuar": self.focus.resume, "parar": self.focus.stop}.get(acao)
         if not change:
-            raise ValidationError("Use iniciar, pausar, continuar ou parar.")
+            raise ValidationError("Use iniciar, pausar, continuar, parar ou ver.")
         if not active:
             raise ValidationError("Não há foco em andamento.")
         change(active.id)
         if page := self.window.pages.open("focus"):
             page.refresh()
         return {"pausar": "Foco pausado.", "continuar": "Foco retomado.", "parar": "Foco encerrado."}[acao]
+
+    def _focus_seen(self, active) -> str:
+        tasks = self.window.services.task_service
+
+        def title(session) -> str:
+            try:
+                return tasks.get(session.task_id).title if session.task_id else "sem tarefa"
+            except TaskfyError:
+                return "sem tarefa"
+
+        now = f"Em andamento há {self.focus.elapsed_seconds(active) // 60} min, {title(active)}." if active else "Nenhum foco em andamento."
+        past = [item for item in self.focus.list_recent(20) if not active or item.id != active.id]
+        return "\n".join([now, *(f"- {format_moment(item.started_at)}, {self.focus.elapsed_seconds(item) // 60} min: {title(item)}" for item in past)])
 
     def abrir_tela(self, tela: str) -> str:
         if tela not in SCREENS:
@@ -350,10 +388,13 @@ class AgentHands(ScreenHands, Door):
         self.window.apply_theme()
         return "Aparência: " + ", ".join(item[0] for item in (theme, accent) if item)
 
-    def mudar_ajuste(self, ajuste: str, ligado: bool) -> str:
+    def mudar_ajuste(self, ajuste: str, ligado: bool | None = None, valor: str = "") -> str:
+        if ajuste in VALUES:
+            return self._set_value(ajuste, str(valor).strip())
         if ajuste not in ADJUSTMENTS or not isinstance(ligado, bool):
-            raise ValidationError(f"Ajustes: {', '.join(ADJUSTMENTS)}. Os outros só o usuário muda, em Configurações.")
+            raise ValidationError(f"Ajustes: {', '.join((*ADJUSTMENTS, *VALUES))}, com ligado ou valor. Os outros só o usuário muda, em Configurações.")
         self.window.services.settings_service.set_bool(ADJUSTMENTS[ajuste], ligado)
+        self._globe_follows(ADJUSTMENTS[ajuste])
         self.window._page_changed()
         return f"{ajuste.replace('_', ' ').capitalize()}: {'ligado' if ligado else 'desligado'}."
 

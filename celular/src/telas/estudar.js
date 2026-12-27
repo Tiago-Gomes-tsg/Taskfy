@@ -72,7 +72,7 @@ function editDeck(deck) {
   const remove = async () => {
     const cards = dados.list('card').filter((item) => item.deck_id === deck.uid)
     if (!(await confirm('Excluir baralho?', `O baralho e ${count(cards.length, 'cartão somem', 'cartões somem')} de todos os aparelhos. Não dá para desfazer.`, 'Excluir'))) return
-    await dados.erase(...cards.map((item) => item.uid), deck.uid)
+    await regras.removeDeck(deck.uid)
     panel.close()
     location.hash = '#/estudar'
   }

@@ -25,6 +25,7 @@ from taskfy.app.config import AppConfig  # noqa: E402
 from taskfy.core.errors import NotFoundError, TaskfyError  # noqa: E402
 from taskfy.core.notebook_text import split  # noqa: E402
 from taskfy.core.quick_add import parse_quick_task  # noqa: E402
+from taskfy.core.services import gym_service  # noqa: E402
 from taskfy.core.services.briefing_service import agenda_text, mail_text, weather_text  # noqa: E402
 from taskfy.core.services.github_service import read_alerts, read_projects, read_tasks  # noqa: E402
 from taskfy.core.services.money_service import next_due  # noqa: E402
@@ -847,6 +848,13 @@ def main() -> None:
                      [[exercise.name, exercise.muscle, exercise.rest_seconds, exercise.notes, item.reps, item.reps_max] for item, exercise in gym.items(w.id)]]
                     for w in gym.workouts()
                 ]  # fmt: skip
+            if command == "gym_drawings":
+                return sorted(
+                    [item.name, item.drawing, item.rest_seconds, item.rest_max, getattr(gym_service.drawing_of(item), "key", None)]
+                    for item in gym.exercises()
+                )
+            if command == "gym_names":
+                return [getattr(gym_service.drawing_by_name(name), "key", None) for name in value]
             if command == "gym_more":
                 return [
                     sorted([item.day, item.weight] for item in gym.gym.loads()),

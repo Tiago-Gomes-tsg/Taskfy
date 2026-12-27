@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -9,7 +10,18 @@ import pytest
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
 from taskfy.core.errors import ValidationError
-from taskfy.core.services.gym_service import MUSCLES, goal_text, plan_text, set_text
+from taskfy.core.services.gym_service import (
+    MUSCLES,
+    NO_DRAWING,
+    READY,
+    drawing_by_name,
+    drawing_of,
+    drawings,
+    goal_text,
+    plan_text,
+    rest_text,
+    set_text,
+)
 from taskfy.core.time_utils import local_today
 
 
@@ -239,10 +251,13 @@ def test_a_database_from_before_gets_the_new_columns(tmp_path):
         for column in ("about", "cardio", "cardio_max", "minutes", "minutes_max", "calories", "calories_max"):
             db.execute(f"ALTER TABLE gym_workouts DROP COLUMN {column}")
         db.execute("ALTER TABLE gym_items DROP COLUMN reps_max")
+        for column in ("rest_max", "drawing"):
+            db.execute(f"ALTER TABLE gym_exercises DROP COLUMN {column}")
         db.commit()
     gym = build_services(config).gym_service
     [workout] = gym.workouts()
-    [(item, _exercise)] = gym.items(workout.id)
+    [(item, exercise)] = gym.items(workout.id)
+    assert (exercise.rest_seconds, exercise.rest_max, exercise.drawing) == (90, 0, "")
     assert (workout.about, workout.days, item.sets, item.reps, item.reps_max) == ("", [0], 4, 8, 0)
 
 
@@ -258,11 +273,66 @@ def test_photo_and_notes(gym):
         gym.set_photo(exercise, b"<svg>")
 
 
+def test_every_drawing_is_there_and_no_name_means_two_of_them():
+    names = {}
+    for item in drawings().values():
+        assert item.path.is_file() and item.muscle in MUSCLES and item.about, item.key
+        for name in (item.name, *item.words):
+            assert drawing_by_name(name) == item, f"{name}: {names.get(name)} e {item.key}"
+            names[name] = item.key
+    assert len(list(next(iter(drawings().values())).path.parent.glob("*.png"))) == len(drawings())
+    assert all(drawing_by_name(item["name"]) for item in json.loads(READY.read_text("utf-8")))
+
+
+@pytest.mark.parametrize(
+    ("name", "drawing"),
+    [
+        ("Supino reto com halteres", "dumbbell-bench-press"),
+        ("SUPINO RETO HALTER", "dumbbell-bench-press"),
+        ("Remada curvada ou na máquina", "barbell-row"),
+        ("Supino", "bench-press"),
+        ("Supino guilhotina", None),  # Alike is not enough.
+        ("Aparelho azul", None),
+        ("", None),
+    ],
+)
+def test_a_drawing_only_for_a_known_name(name, drawing):
+    assert getattr(drawing_by_name(name), "key", None) == drawing
+
+
+def test_the_drawing_follows_the_name_until_the_person_chooses(gym):
+    exercise = gym.save_exercise("Supino reto", "Peito")
+    gym.set_photo(exercise, b"\xff\xd8\xffabc")
+    assert drawing_of(gym.exercise(exercise)).key == "bench-press"
+    gym.save_exercise("Aparelho azul", "Peito", exercise_id=exercise)
+    assert drawing_of(gym.exercise(exercise)) is None
+    gym.save_exercise("Aparelho azul", "Peito", exercise_id=exercise, drawing="pec-deck")
+    gym.save_exercise("Aparelho verde", "Peito", exercise_id=exercise)  # What is not told stays.
+    assert drawing_of(gym.exercise(exercise)).key == "pec-deck"
+    gym.save_exercise("Supino reto", "Peito", exercise_id=exercise, drawing=NO_DRAWING)
+    assert drawing_of(gym.exercise(exercise)) is None
+    assert gym.photos() == {exercise: b"\xff\xd8\xffabc"}  # The photo is of the person.
+    with pytest.raises(ValidationError):
+        gym.save_exercise("Supino reto", "Peito", exercise_id=exercise, drawing="../segredo")
+
+
+def test_a_range_of_rest(gym):
+    exercise = gym.save_exercise("Supino reto", "Peito", rest_seconds=90, rest_max=120)
+    assert rest_text(gym.exercise(exercise)) == "1min 30s a 2min"
+    gym.save_exercise("Supino reto", "Peito", rest_seconds=60, exercise_id=exercise)  # The end stays.
+    assert rest_text(gym.exercise(exercise)) == "1min a 2min"
+    gym.save_exercise("Supino reto", "Peito", rest_seconds=150, exercise_id=exercise)  # The end was already passed.
+    assert rest_text(gym.exercise(exercise)) == "2min 30s"
+    with pytest.raises(ValidationError):
+        gym.save_exercise("Supino reto", "Peito", rest_seconds=120, rest_max=90, exercise_id=exercise)
+
+
 def test_page_logs_a_set_and_keeps_what_was_being_typed(services, gym, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
+    from taskfy.ui.components.exercise_drawing import show_drawing
     from taskfy.ui.components.form_dialog import FormDialog
     from taskfy.ui.pages.gym_page import GymPage
 
@@ -292,6 +362,13 @@ def test_page_logs_a_set_and_keeps_what_was_being_typed(services, gym, monkeypat
     page.edit_workout(gym.workouts()[0])
     [form] = page.findChildren(FormDialog)
     assert form.values()["cardio"] == (10, 15) and form.values()["about"] == "Foco em peito"
+    page.edit_exercise(gym.exercise(first))
+    form = page.findChildren(FormDialog)[-1]
+    assert form.values()["rest"] == (90, 0) and form.values()["drawing"] == ""
+    assert form.inputs["drawing"].choice.itemText(0) == "Pelo nome: Supino reto"
+    form.inputs["name"].setText("Aparelho azul")
+    assert form.inputs["drawing"].view is None and form.inputs["drawing"].choice.itemText(0) == "Pelo nome: nenhum"
+    show_drawing(page, drawing_of(gym.exercise(first)), "Supino")
     page.fix_groups()
     page.close()
     app.processEvents()

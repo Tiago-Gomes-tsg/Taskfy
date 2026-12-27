@@ -3,8 +3,11 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from functools import cache
+from pathlib import Path
 
 from taskfy.app.config import project_root
 from taskfy.core.errors import NotFoundError, ValidationError
@@ -22,6 +25,8 @@ from taskfy.core.time_utils import local_day, local_today, utc_now_iso
 
 # The phone reads the same file.
 READY = project_root() / "taskfy" / "resources" / "academia.json"
+DRAWINGS = project_root() / "taskfy" / "resources" / "exercicios"  # The list is in the .json of the same name.
+NO_DRAWING = "-"
 MUSCLES = (
     "Peito", "Costas", "Trapézio", "Ombros", "Ombro posterior", "Bíceps", "Tríceps", "Antebraço", "Pernas", "Panturrilha",
     "Glúteos", "Abdômen", "Cardio", "Outro",
@@ -40,11 +45,29 @@ MAX_WEIGHT = 1000
 MAX_REPS = {"weight": 1000, "reps": 1000, "time": 6 * 3600}
 STEP = 2.5  # The usual next load, in kilos.
 MOST = {"cardio": 300, "minutes": 600, "calories": 5000}  # Of what a workout plans.
+MAX_REST = 900  # Seconds.
 MAX_TEXT = 500  # Letters in the notes of an exercise and in what a workout is about.
 MAX_PHOTO = 300_000  # Bytes. The screens make it smaller than this.
 TRAINED = (1, 10, 25, 50, 100, 200, 300, 500, 1000)  # Days.
 LIFTED = (1, 10, 50, 100, 250, 500, 1000)  # Tonnes.
+LITTLE = {"de", "do", "da", "dos", "das", "no", "na", "nos", "nas", "com", "em", "o", "a", "os", "as", "e", "para", "c"}
 RELIABLE_REPS = 12  # Above this the estimate of the greatest load is too far from reality.
+
+
+@dataclass(frozen=True, slots=True)
+class Drawing:
+    """How an exercise is done, from the start to the end of the movement. A held one has a single position."""
+
+    key: str
+    name: str
+    muscle: str
+    about: str
+    words: tuple[str, ...]  # Other names of the same exercise.
+    turns: bool = False  # It alternates between two positions, with no start or end.
+
+    @property
+    def path(self) -> Path:
+        return DRAWINGS / f"{self.key}.png"
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +134,10 @@ class GymService:
         rest_seconds: int = 90,
         exercise_id: int | None = None,
         notes: str | None = None,
+        rest_max: int | None = None,
+        drawing: str | None = None,
     ) -> int:
+        """The notes, the end of the range of rest and the drawing stay as they were when they are not told."""
         name = _name(name)
         if kind not in KINDS or muscle not in MUSCLES:
             raise ValidationError("Escolha o grupo muscular e o tipo de medida.")
@@ -128,14 +154,23 @@ class GymService:
                 raise ValidationError("O tipo de medida não muda depois de registrar séries ou cargas. Crie outro exercício.")
             if before.name != name:
                 self.achievements.rename_subject("gym", before.name, name)
+        if drawing and drawing != NO_DRAWING and drawing not in drawings():
+            raise ValidationError("Este desenho não existe.")
+        if rest_max is None:
+            rest_max = self.exercise(exercise_id).rest_max if exercise_id is not None else 0
+            rest_max = rest_max if rest_max > rest_seconds else 0
         more = {} if notes is None else {"notes": notes.strip()}
+        if drawing is not None:
+            more["drawing"] = drawing
+        more["rest_seconds"], more["rest_max"] = _range(
+            *(max(0, min(MAX_REST, int(value))) for value in (rest_seconds, rest_max)), MAX_REST
+        )
         return self.gym.save_exercise(
             exercise_id,
             **more,
             name=name,
             muscle=muscle,
             kind=kind,
-            rest_seconds=max(0, min(900, int(rest_seconds))),
             archived_at=None,
         )
 
@@ -241,6 +276,14 @@ class GymService:
         if here is None or not 0 <= here + step < len(items):
             return
         items.insert(here + step, items.pop(here))
+        self._place(items)
+
+    def order_items(self, workout_id: int, exercises: list[int]) -> None:
+        """These exercises first, in this order."""
+        places = {exercise_id: place for place, exercise_id in enumerate(dict.fromkeys(exercises))}
+        self._place(sorted(self.gym.items(workout_id), key=lambda item: places.get(item.exercise_id, len(places))))
+
+    def _place(self, items: list[GymItem]) -> None:
         for position, item in enumerate(items):
             if item.position != position:
                 self.gym.save_item(item.id, position=position)
@@ -480,6 +523,39 @@ def _day(day: date, kind: str, sets: list[GymSet]) -> Day:
         sum(item.weight * item.reps for item in sets),
         max(estimates, default=0),
     )
+
+
+@cache
+def drawings() -> dict[str, Drawing]:
+    listed = json.loads(DRAWINGS.with_suffix(".json").read_text("utf-8"))
+    return {item["key"]: Drawing(**item | {"words": tuple(item["words"])}) for item in listed}
+
+
+@cache
+def _drawings_by_name() -> dict[tuple[str, ...], Drawing]:
+    return {_plain(name): item for item in drawings().values() for name in (item.name, *item.words)}
+
+
+def _plain(name: str) -> tuple[str, ...]:
+    """The words that tell an exercise, in any order: "Supino reto com halteres" and "Supino reto halter" are the same."""
+    words = (word[:-1] if len(word) > 3 and word.endswith("s") else word for word in re.findall(r"[a-z0-9]+", fold(name)))
+    return tuple(sorted({"halter" if word == "haltere" else word for word in words} - LITTLE))
+
+
+def drawing_by_name(name: str) -> Drawing | None:
+    """Only when the name is one of the known ones, never by resemblance. In "Remada curvada ou na máquina", the first."""
+    known = _drawings_by_name()
+    return known.get(_plain(name)) or known.get(_plain(re.split(r"\s+ou\s+", name, flags=re.I)[0]))
+
+
+def drawing_of(exercise: GymExercise) -> Drawing | None:
+    return drawings().get(exercise.drawing) if exercise.drawing else drawing_by_name(exercise.name)
+
+
+def rest_text(exercise: GymExercise) -> str:
+    """1min 30s a 2min, or nothing."""
+    # An older version on another device changes only the first number.
+    return goal_text("time", exercise.rest_seconds, exercise.rest_max if exercise.rest_max > exercise.rest_seconds else 0)
 
 
 def weight_text(weight: float) -> str:

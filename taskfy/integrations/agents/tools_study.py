@@ -41,8 +41,8 @@ TOOLS = [
     tool("usar_material", "Transcreve uma videoaula, ou lê uma foto ou documento da pasta de materiais, e adiciona o texto a um Caderno. "
          "É feito no computador, sem gastar o plano, e pode demorar.", False, ("id", "caderno"),
          id=number("Id mostrado por ver_materiais"), caderno=text("Nome de um Caderno que existe")),
-    tool("marcar_aula", "Marca uma aula da pasta de materiais como vista ou não vista.", False, ("id", "vista"),
-         id=number("Id mostrado por ver_materiais"), vista=flag("Verdadeiro para vista")),
+    tool("marcar_aula", "Marca uma aula da pasta de materiais como vista ou não vista, ou diz de qual Caderno ela é.", False, ("id",),
+         id=number("Id mostrado por ver_materiais"), vista=flag("Verdadeiro para vista"), caderno=text("Nome do Caderno, ou nenhum para soltar")),
     tool("ver_deveres", "Mostra os deveres de casa e os próximos horários livres da pessoa para um novo.", True,
          tipo=text("Tipo do novo dever", *HOMEWORK_KINDS), minutos=number("Duração do novo dever")),
     tool("passar_dever", "Passa um dever de casa, como um professor: cria uma tarefa com dia e hora, ligada ao Caderno. "
@@ -154,10 +154,19 @@ class StudyTools:
                 lines.append(f"- {item.id}. {item.title} ({', '.join(filter(None, about)) or item.kind})")
         return "\n".join(lines[:300]) or "Nenhum material nesta pasta. A pessoa escolhe a pasta em Cadernos, Materiais."
 
-    def marcar_aula(self, id: int, vista: bool) -> str:  # noqa: A002
-        item = self._material(id)
-        self.services.material_service.mark_seen(item, bool(vista))
-        return f"“{item.title}” marcada como {'vista' if vista else 'não vista'}."
+    def marcar_aula(self, id: int, vista: bool | None = None, caderno: str = "") -> str:  # noqa: A002
+        item, done = self._material(id), []
+        if vista is None and not caderno.strip():
+            raise ValidationError("Diga se a aula foi vista ou de qual Caderno ela é.")
+        if caderno.strip():
+            free = fold(caderno.strip()) == "nenhum"
+            notebook = None if free else only(caderno, self.services.notebook_service.list_notebooks(), lambda known: known.name, "Caderno")
+            self.services.material_service.tie(item, notebook.id if notebook else None)
+            done.append(f"no Caderno {notebook.name}" if notebook else "sem Caderno")
+        if vista is not None:
+            self.services.material_service.mark_seen(item, bool(vista))
+            done.append(f"marcada como {'vista' if vista else 'não vista'}")
+        return f"“{item.title}” {', '.join(done)}."
 
     def ver_deveres(self, tipo: str = "", minutos: int = 0) -> str:
         service = self.services.homework_service

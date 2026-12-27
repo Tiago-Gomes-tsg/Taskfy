@@ -474,7 +474,9 @@ class GymExercise:
     muscle: str
     kind: str  # weight, reps or time
     rest_seconds: int
+    rest_max: int  # The end of the range, or 0.
     notes: str
+    drawing: str  # Its key, "" to follow the name or "-" for none.
     archived_at: str | None
     created_at: str
     updated_at: str

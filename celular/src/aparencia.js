@@ -1,7 +1,7 @@
 import * as dados from './dados.js'
 import * as holo from './holo.js'
 import { ponte } from './ponte.js'
-import temas from './temas.json'
+import temas from './temas.json' with { type: 'json' }
 
 export const options = Object.entries(temas).map(([key, theme]) => [key, theme.name])
 export const current = () => (temas[dados.get('theme')] ? dados.get('theme') : 'dark')

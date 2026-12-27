@@ -306,6 +306,52 @@ def test_tools_of_the_globe(services, monkeypatch):
         box.call("ver_mundo", {"assunto": "terremotos"})
 
 
+def test_the_agent_reaches_everything_of_the_gym_page(services, tmp_path):
+    from PySide6.QtGui import QImage
+
+    use = lambda name, **fields: ToolBox(services).call(name, fields)  # noqa: E731
+    gym = services.gym_service
+    # Rest as a range, the drawing and today's load.
+    rest = {"descanso": 90, "descanso_max": 120}
+    use("montar_treino", nome="A", exercicios=[{"nome": "Remada curvada ou na máquina"} | rest, {"nome": "Aparelho azul"}, {"nome": "Supino reto"}])
+    assert "descanso de 1min 30s a 2min" in use("ver_academia") and "Sem desenho de como fazer: Aparelho azul" in use("ver_academia")
+    seen = use("ver_desenhos")
+    assert "Remada curvada ou na máquina (Outro): Remada curvada (" in seen and "Aparelho azul (Outro): sem desenho" in seen
+    assert "pec-deck: " in use("ver_desenhos", busca="crucifixo máquina") and "Nenhum desenho" in use("ver_desenhos", busca="xyz")
+    said = use("editar_exercicio", exercicio="aparelho azul", novo_nome="Voador", desenho="pec-deck", musculo="Peito", descanso_max=100, carga_de_hoje=30)
+    assert "Voador (Peito)" in said and "1min 30s a 1min 40s" in said and "Desenho: Crucifixo na máquina" in said
+    with pytest.raises(TaskfyError):
+        use("editar_exercicio", exercicio="Voador", desenho="não existe")
+    assert "Desenho: nenhum" in use("editar_exercicio", exercicio="Voador", desenho="nenhum")
+    # The photo of the person is only changed when the person asks.
+    picture = tmp_path / "foto.png"
+    QImage(1600, 900, QImage.Format.Format_RGB32).save(str(picture))
+    use("editar_exercicio", exercicio="Voador", foto=str(picture))
+    [(owner, photo)] = gym.photos().items()
+    assert gym.exercise(owner).name == "Voador" and QImage.fromData(photo).width() == 720
+    for wrong in ({"foto": str(picture)}, {"foto": "nenhuma"}, {"foto": "foto.png", "trocar_foto": True}):
+        with pytest.raises(TaskfyError):
+            use("editar_exercicio", exercicio="Voador", novo_nome="Outro nome", **wrong)
+    assert gym.photos() == {owner: photo} and gym.exercise(owner).name == "Voador"
+    use("editar_exercicio", exercicio="Voador", foto="nenhuma", trocar_foto=True)
+    assert gym.photos() == {}
+    # Order, removal and the name of a workout.
+    use("montar_treino", nome="A", novo_nome="Costas", tirar=["Supino reto"], ordem=["Voador"])
+    [workout] = gym.workouts()
+    assert workout.name == "Costas" and [e.name for _item, e in gym.items(workout.id)] == ["Voador", "Remada curvada ou na máquina"]
+    # Sets of today.
+    use("registrar_serie", exercicio="Voador", repeticoes=10, carga=30)
+    use("registrar_serie", exercicio="Voador", repeticoes=8, carga=300)
+    assert "30 kg × 8" in use("corrigir_serie", exercicio="Voador", carga=30)
+    assert "1ª série" in use("apagar_serie", exercicio="Voador", numero=1)
+    assert [item.reps for item in gym.today()[owner]] == [8]
+    with pytest.raises(TaskfyError):
+        use("apagar_serie", exercicio="Voador", numero=5)
+    # A goal without a measure.
+    use("criar_conquista", area="academia", titulo="Dez barras")
+    assert use("marcar_conquista", titulo="Dez barras") == "Conquistada: Dez barras"
+
+
 def test_every_tool_has_a_title_and_leaves_the_locks_alone():
     for item in TOOLS:
         assert "·" not in tool_title(f"mcp__taskfy__{item['name']}", {}), item["name"]
@@ -320,15 +366,18 @@ def test_only_what_loses_nothing_is_free():
         "criar_tarefa", "concluir_tarefa", "reagendar_tarefa", "escrever_nota", "anotar_no_caderno", "adicionar_ao_caderno", "usar_material", "marcar_aula",
         "passar_dever", "mudar_dever", "criar_cartoes",
         "energia", "fechar_janela", "editar_tarefa", "marcar_etapa", "restaurar_tarefa", "criar_categoria", "editar_cartao",
-        "progresso_do_livro", "marcar_episodio", "registrar_serie", "montar_treino", "definir_meu_lugar", "testar_computador",
+        "progresso_do_livro", "marcar_episodio", "registrar_serie", "corrigir_serie", "apagar_serie", "editar_exercicio", "montar_treino", "definir_meu_lugar", "testar_computador",
         "fazer_backup", "exportar_tarefas", "usar_oficina", "apagar", "baixar_arquivo", "abrir_arquivo", "abrir_site",
         "mudar_ajuste", "usar_rotina", "criar_evento", "mudar_evento", "copiar_para_o_celular",
         "lancar_dinheiro", "criar_conta_a_pagar", "marcar_conta_paga", "criar_meta", "guardar_na_meta",
-        "ver_tela", "usar_mouse", "usar_teclado", "criar_conquista", "desfazer_conquista",
+        "ver_tela", "usar_mouse", "usar_teclado", "criar_conquista", "desfazer_conquista", "marcar_conquista",
         "anotar_patrimonio", "atualizar_patrimonio", "mudar_nome_da_nota", "apagar_nota", "esquecer",
         "limpar_disco", "organizar_pasta", "desfazer_organizacao",
         "guardar_rotina", "guardar_materias", "ajustar_estudo", "montar_cronograma", "mudar_semana_de_estudo", "remarcar_estudo",
         "mudar_dia", "registrar_estudo", "configurar_sequencia", "pausar_cronograma",
+        "duplicar_tarefa", "editar_item", "editar_financas", "importar_extrato", "adicionar_a_estante", "adicionar_catalogo", "adicionar_anime",
+        "atualizar_anime", "guardar_material", "mudar_perfil", "organizar_conversa", "estudo_de_ciberseguranca", "ligar_na_casa",
+        "controlar_discord_e_obs", "montar_rotina", "mudar_jogo", "mudar_fila", "enviar_arquivo",
     }  # fmt: skip
     assert set(AgentHands.ACTIONS) == IN_WINDOW
 

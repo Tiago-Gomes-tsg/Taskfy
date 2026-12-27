@@ -17,6 +17,7 @@ O código do Taskfy tem a [licença MIT](../LICENSE). O executável leva junto p
 | Início do executável, do PyInstaller | GPL 2.0, com exceção que permite qualquer licença no programa | [pyinstaller.org](https://pyinstaller.org/) |
 | Modelos de rosto e de fundo da câmera, do MediaPipe | Apache 2.0 | [MediaPipe](https://ai.google.dev/edge/mediapipe) |
 | Mapas do globo, do Natural Earth | Domínio público | [naturalearthdata.com](https://www.naturalearthdata.com/) |
+| Desenhos dos exercícios da Academia, de Bryl Lim e do Everkinetic, reduzidos e com duas das três poses | CC BY-SA 4.0, separada da licença do código | [workout-guide](https://github.com/bryllim/workout-guide), [everkinetic](https://github.com/everkinetic/data) e [o que mudou](../taskfy/resources/exercicios/LICENCA.txt) |
 | Bibliotecas de execução do Visual C++ | Redistribuíveis da Microsoft | [microsoft.com](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) |
 
 ## Trocar o Qt ou o FFmpeg por outra versão
@@ -29,6 +30,7 @@ A LGPL garante esse direito. O Qt, o PySide6 e o FFmpeg são usados sem nenhuma 
 | --- | --- | --- |
 | Vosk 0.3.75, da Alpha Cephei, que percebe a chamada por voz | Apache 2.0 | [vosk-api](https://github.com/alphacep/vosk-api) |
 | JNA 5.18.1 | Apache 2.0 ou LGPL 2.1, usado aqui pela Apache 2.0 | [jna](https://github.com/java-native-access/jna) |
+| Desenhos dos exercícios da Academia, de Bryl Lim e do Everkinetic, reduzidos e com duas das três poses | CC BY-SA 4.0, separada da licença do código | [workout-guide](https://github.com/bryllim/workout-guide), [everkinetic](https://github.com/everkinetic/data) e [o que mudou](../taskfy/resources/exercicios/LICENCA.txt) |
 
 O aplicativo leva o texto da licença Apache 2.0 em `META-INF/AL2.0`.
 

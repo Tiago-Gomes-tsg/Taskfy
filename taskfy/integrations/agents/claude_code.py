@@ -37,6 +37,8 @@ from taskfy.integrations.agents.limits import ended_text, read_event
 from taskfy.integrations.agents.process import JsonProcess, clean_env
 from taskfy.integrations.agents.tools_care import TITLES as CARE_TITLES
 from taskfy.integrations.agents.tools_google import TITLES as GOOGLE_TITLES
+from taskfy.integrations.agents.tools_house import TITLES as HOUSE_TITLES
+from taskfy.integrations.agents.tools_manage import TITLES as MANAGE_TITLES
 from taskfy.integrations.agents.tools_more import TITLES
 from taskfy.integrations.agents.tools_notes import TITLES as NOTE_TITLES
 from taskfy.integrations.agents.tools_schedule import TITLES as SCHEDULE_TITLES
@@ -59,9 +61,9 @@ ALWAYS_ASK = [
     for command in ("rm", "rmdir", "del", "erase", "rd", "unlink", "Remove-Item", "git push", "git clean", "gh")
 ]
 # What reaches other people or the microphone, or deletes for good. In the automatic mode Claude checks the rest by itself.
-TASKFY_ASKS = [f"mcp__taskfy__{name}" for name in ("criar_evento", "mudar_evento", "usar_rotina", "limpar_disco")]
+TASKFY_ASKS = [f"mcp__taskfy__{name}" for name in ("criar_evento", "mudar_evento", "usar_rotina", "limpar_disco", "ligar_na_casa", "controlar_discord_e_obs")]
 # Never allowed for a whole conversation with one answer.
-ONE_BY_ONE = {f"mcp__taskfy__{name}" for name in ("apagar", "energia", "fechar_janela")} | set(TASKFY_ASKS)
+ONE_BY_ONE = {f"mcp__taskfy__{name}" for name in ("apagar", "apagar_serie", "energia", "fechar_janela")} | set(TASKFY_ASKS)
 
 
 # What a light conversation keeps of Claude Code: reading what the person attached, the internet and questions.
@@ -416,7 +418,7 @@ _VERBS = {
     "mcp__taskfy__mudar_aparencia": "Mudar a aparência",
     "mcp__taskfy__mudar_ajuste": "Mudar um ajuste",
     "mcp__taskfy__mudar_voz": "Mudar a voz da IA",
-    **{f"mcp__taskfy__{name}": title for name, title in (TITLES | CARE_TITLES | GOOGLE_TITLES | NOTE_TITLES | SCHEDULE_TITLES | SCREEN_TITLES | STUDY_TITLES).items()},
+    **{f"mcp__taskfy__{name}": title for name, title in (TITLES | CARE_TITLES | GOOGLE_TITLES | NOTE_TITLES | SCHEDULE_TITLES | SCREEN_TITLES | STUDY_TITLES | MANAGE_TITLES | HOUSE_TITLES).items()},
 }
 
 

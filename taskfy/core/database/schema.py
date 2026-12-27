@@ -419,13 +419,17 @@ CREATE TABLE IF NOT EXISTS agent_usage (
 
 CREATE INDEX IF NOT EXISTS idx_agent_usage_created ON agent_usage(created_at);
 
+-- `rest_max` is the end of the range of rest, or 0. `drawing` is one of resources/exercicios.json: empty follows the
+-- name of the exercise, and "-" is none.
 CREATE TABLE IF NOT EXISTS gym_exercises (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
     muscle TEXT NOT NULL DEFAULT '',
     kind TEXT NOT NULL DEFAULT 'weight',
     rest_seconds INTEGER NOT NULL DEFAULT 90,
+    rest_max INTEGER NOT NULL DEFAULT 0,
     notes TEXT NOT NULL DEFAULT '',
+    drawing TEXT NOT NULL DEFAULT '',
     archived_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -797,6 +801,8 @@ DEFAULT_TEMPLATES = [
 # Added after the table first existed: (table, column, type).
 NEW_COLUMNS = (
     ("gym_exercises", "notes", "TEXT NOT NULL DEFAULT ''"),
+    ("gym_exercises", "rest_max", "INTEGER NOT NULL DEFAULT 0"),
+    ("gym_exercises", "drawing", "TEXT NOT NULL DEFAULT ''"),
     ("gym_items", "reps_max", "INTEGER NOT NULL DEFAULT 0"),
     ("gym_workouts", "about", "TEXT NOT NULL DEFAULT ''"),
     ("gym_workouts", "cardio", "INTEGER NOT NULL DEFAULT 0"),

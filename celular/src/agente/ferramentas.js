@@ -17,8 +17,9 @@ import * as patrimonio from '../patrimonio.js'
 import * as regras from '../regras.js'
 import * as resumo from '../resumo.js'
 import * as taxas from '../taxas.js'
-import { dayKey, endOfDay, formatDay, formatDue, formatDuration, formatMoment, localIso } from '../tempo.js'
+import { RECURRENCE, dayKey, endOfDay, formatDay, formatDue, formatDuration, formatMoment, localIso } from '../tempo.js'
 import * as cronograma from './cronograma.js'
+import * as gerir from './gerir.js'
 
 const PART = 20_000
 const SCREENS = ['hoje', 'tarefas', 'estudar', 'cadernos', 'notas', 'arquivos', 'mundo', 'ler', 'musica', 'anime', 'camera', 'academia', 'cronograma', 'financas', 'github', 'foco', 'calendario', 'agenda', 'relatorio', 'categorias', 'lixeira', 'ferramentas', 'seguranca', 'aparelhos']
@@ -103,9 +104,11 @@ tool('ver_emails_importantes', 'read', 'Mostra quem mandou e o assunto dos e-mai
 
 // Tarefas
 
+const STATUS = { a_fazer: 'todo', em_andamento: 'in_progress', pausada: 'paused', concluida: 'done', arquivada: 'archived' }
+
 tool('listar_tarefas', 'read', 'Lista as tarefas, com id, título e prazo.',
-  { busca: text('Texto para filtrar'), situacao: text('Situação', 'abertas', 'concluidas') }, [],
-  ({ busca, situacao }) => lines(regras.tasks({ search: busca, done: situacao === 'concluidas' }).slice(0, 100).map(describe), 'Nenhuma tarefa encontrada.'))
+  { busca: text('Texto para filtrar'), situacao: text('Situação', 'abertas', 'concluidas', 'lixeira') }, [],
+  ({ busca, situacao }) => situacao === 'lixeira' ? lines(dados.list('task').filter((task) => task.deleted_at && matches(task.title, busca)).slice(0, 100).map(describe), 'A lixeira está vazia.') : lines(regras.tasks({ search: busca, done: situacao === 'concluidas' }).slice(0, 100).map(describe), 'Nenhuma tarefa encontrada.'))
 
 tool('criar_tarefa', 'add', "Cria uma tarefa a partir de uma linha, como 'Pagar luz amanhã 18h #casa !alta todo mês'. Prazo, categoria (#), prioridade (!) e repetição são reconhecidos no texto.",
   { texto: text('A tarefa em uma linha'), descricao: text('Detalhes') }, ['texto'],
@@ -119,11 +122,29 @@ tool('criar_tarefa', 'add', "Cria uma tarefa a partir de uma linha, como 'Pagar 
     return `Tarefa criada: ${describe(dados.find(uid))}`
   })
 
-tool('mudar_tarefa', 'change', 'Muda o título, a descrição ou o prazo de uma tarefa. Só o que for informado muda.',
-  { id: id('listar_tarefas'), titulo: text('Novo título'), descricao: text('Nova descrição'), prazo: text('AAAA-MM-DD ou AAAA-MM-DDTHH:MM, no horário da pessoa. Vazio tira o prazo.') }, ['id'],
-  async ({ id: given, titulo, descricao, prazo }) => {
-    const task = pick('task', given, 'tarefa')
-    const changes = {}
+tool('mudar_tarefa', 'change', 'Muda uma tarefa, ou tira da lixeira. Só o que for informado muda.',
+  { id: id('listar_tarefas'), titulo: text('Novo título'), descricao: text('Nova descrição'), prazo: text('AAAA-MM-DD ou AAAA-MM-DDTHH:MM, no horário da pessoa. Vazio tira o prazo.'),
+    situacao: text('Situação', ...Object.keys(STATUS)), categoria: text('Nome. Vazio tira'), prioridade: text('Nome. Vazio tira'), minutos: number('Tempo estimado. 0 tira'), notas: text('Notas'), repete: text('Repetição', 'nunca', ...Object.keys(RECURRENCE)),
+    etapas: { type: 'array', description: 'Troca todas as etapas', items: { type: 'object', properties: { nome: text('Etapa'), feita: { type: 'boolean' } }, required: ['nome'], additionalProperties: false } }, restaurar: { type: 'boolean', description: 'Tira da lixeira' } }, ['id'],
+  async ({ id: given, titulo, descricao, prazo, situacao, categoria, prioridade, minutos, notas: about, repete, etapas, restaurar }) => {
+    const trashed = restaurar && String(given).length >= 6 ? dados.list('task').filter((item) => item.deleted_at && item.uid.startsWith(given)) : []
+    const task = trashed.length === 1 ? trashed[0] : pick('task', given, 'tarefa')
+    const changes = trashed.length === 1 ? { deleted_at: null } : {}
+    for (const [column, kind, name] of [['category_id', 'category', categoria], ['priority_id', 'priority', prioridade]]) {
+      if (name === undefined) continue
+      const found = name.trim() ? byName(kind, name.trim()) : null
+      if (name.trim() && !found) throw new Error(`Não existe ${name}. Existem: ${dados.list(kind).map((item) => item.name).join(', ') || 'nenhuma'}.`)
+      changes[column] = found?.uid ?? null
+    }
+    if (minutos !== undefined) changes.estimated_minutes = Math.max(0, Math.min(1440, minutos)) || null
+    if (about !== undefined) changes.notes = about.trim().slice(0, 3000)
+    if (etapas) changes.subtasks = etapas.slice(0, 50).map(({ nome, feita = false }) => [nome.trim().slice(0, 120), Number(feita)]).filter(([name]) => name)
+    if (repete !== undefined) {
+      changes.recurrence_rule = repete === 'nunca' ? null : repete
+      if (repete !== 'nunca' && !prazo && !regras.dueOf(task)) throw new Error('Uma tarefa que se repete precisa de um prazo.')
+    }
+    const status = STATUS[situacao]
+    if (status && status !== task.status && status !== 'done') Object.assign(changes, { status, completed_at: null, archived_at: status === 'archived' ? dados.utcNow() : null })
     if (titulo?.trim()) changes.title = titulo.trim().slice(0, 120)
     if (descricao !== undefined) changes.description = descricao
     if (prazo !== undefined) {
@@ -132,9 +153,19 @@ tool('mudar_tarefa', 'change', 'Muda o título, a descrição ou o prazo de uma 
       if (moment && Number.isNaN(moment.getTime())) throw new Error('Esta data não existe.')
       Object.assign(changes, { due_type: moment ? 'datetime' : 'none', due_datetime: moment && localIso(moment), end_datetime: null })
     }
-    await dados.save(task.uid, 'task', changes)
+    if (Object.keys(changes).length) await dados.save(task.uid, 'task', changes)
+    if (status === 'done' && task.status !== 'done') await regras.complete(task.uid)
     return `Tarefa mudada: ${describe(dados.find(task.uid))}`
-  }, ({ id: given }) => pick('task', given, 'tarefa').title)
+  }, ({ id: given }) => (dados.list('task').find((item) => item.deleted_at && item.uid.startsWith(given)) ?? pick('task', given, 'tarefa')).title)
+
+tool('ver_tarefa', 'read', 'Mostra tudo de uma tarefa.', { id: id('listar_tarefas') }, ['id'],
+  ({ id: given }) => {
+    const task = pick('task', given, 'tarefa')
+    const name = (uid) => dados.find(uid)?.name
+    return lines([describe(task), task.description, task.category_id && `Categoria: ${name(task.category_id) ?? 'nenhuma'}`, task.priority_id && `Prioridade: ${name(task.priority_id) ?? 'nenhuma'}`,
+      `Situação: ${Object.entries(STATUS).find(([, key]) => key === task.status)?.[0]}`, task.estimated_minutes && `Tempo estimado: ${task.estimated_minutes} min`, task.recurrence_rule && `Repetição: ${RECURRENCE[task.recurrence_rule]}`,
+      ...(task.subtasks ?? []).map(([step, done]) => `[${done ? 'x' : ' '}] ${step}`), task.notes && `Notas: ${task.notes}`].filter(Boolean), '')
+  })
 
 tool('concluir_tarefa', 'change', 'Marca uma tarefa como concluída.', { id: id('listar_tarefas') }, ['id'],
   async ({ id: given }) => {
@@ -351,10 +382,11 @@ tool('ver_academia', 'read', 'Mostra os treinos, os exercícios e as séries mai
   () => {
     const plans = academia.workouts().map((workout) => `Treino ${workout.name} (${academia.daysOf(workout).map((day) => academia.WEEKDAYS[day]).join(', ') || 'sem dia'})${[workout.about, academia.planText(workout)].filter(Boolean).map((part) => `\n${part}`).join('')}\n`
       + academia.items(workout.uid).map(({ exercise, sets, reps, reps_max }) => `- ${exercise.name} (${exercise.muscle}): ${sets} × ${academia.goalText(exercise.kind, reps, reps_max)}`
-        + (exercise.rest_seconds ? `, descanso de ${academia.timeText(exercise.rest_seconds)}` : '') + (exercise.notes ? `. Observação: ${exercise.notes}` : '')).join('\n'))
+        + (exercise.rest_seconds ? `, descanso de ${academia.restText(exercise)}` : '') + (exercise.notes ? `. Observação: ${exercise.notes}` : '')).join('\n'))
     const last = academia.sets().slice(-60).map((set) => [set, dados.find(set.exercise_id)]).filter(([, exercise]) => exercise)
       .map(([set, exercise]) => `${formatMoment(set.done_at)}: ${exercise.name}, ${done(exercise.kind, set)}`)
-    return `${lines(plans, 'Nenhum treino montado.')}\n\nExercícios: ${academia.exercises().map((item) => `${item.name} (${item.muscle})`).join(', ') || 'nenhum'}\n\nÚltimas séries:\n${lines(last, 'nenhuma')}`
+    const bare = academia.exercises().filter((item) => !academia.drawingOf(item)).map((item) => item.name)
+    return `${lines(plans, 'Nenhum treino montado.')}\n\nExercícios: ${academia.exercises().map((item) => `${item.name} (${item.muscle})`).join(', ') || 'nenhum'}${bare.length ? `\nSem desenho de como fazer: ${bare.join('; ')}` : ''}\n\nÚltimas séries:\n${lines(last, 'nenhuma')}`
   })
 
 tool('registrar_serie', 'add', 'Registra uma série feita agora na academia. O exercício precisa existir.',
@@ -366,44 +398,132 @@ tool('registrar_serie', 'add', 'Registra uma série feita agora na academia. O e
     return `Série registrada: ${found.name}, ${done(found.kind, dados.find(uid))}`
   })
 
+/** Uma série de hoje, contada a partir de 1. Sem número, a última. */
+function setOfToday(name, position) {
+  const exercise = mineByName(name)
+  const sets = academia.today().filter((item) => item.exercise_id === exercise.uid)
+  const place = position ?? sets.length
+  if (!sets[place - 1]) throw new Error(`${exercise.name} tem ${sets.length} séries hoje.`)
+  return [exercise, sets[place - 1], place]
+}
+const mineByName = (name) => named(academia.exercises(), name, 'Exercício', (item) => item.name)
+
+tool('corrigir_serie', 'change', 'Corrige uma série registrada hoje na academia.',
+  { exercicio: text('Nome do exercício'), numero: number('Qual série de hoje, a partir de 1. Vazio é a última'), repeticoes: number('Repetições certas, ou segundos'), carga: { type: 'number', description: 'Quilos certos' } }, ['exercicio'],
+  async ({ exercicio, numero, repeticoes, carga }) => {
+    const [exercise, item, place] = setOfToday(exercicio, numero)
+    if (repeticoes === undefined && carga === undefined) throw new Error('Diga as repetições ou a carga certa.')
+    await academia.changeSet(item, repeticoes ?? item.reps, carga ?? item.weight)
+    return `${place}ª série de ${exercise.name} corrigida: ${done(exercise.kind, dados.find(item.uid))}`
+  })
+
+tool('apagar_da_academia', 'delete', 'Apaga uma série de hoje, um exercício, um treino ou uma meta da academia. O histórico de um exercício ou treino continua guardado.',
+  { tipo: text('O que é', 'serie', 'exercicio', 'treino', 'meta'), nome: text('Nome completo do item. Em uma série, o do exercício'), numero: number('Qual série de hoje, a partir de 1. Vazio é a última') }, ['tipo', 'nome'],
+  async ({ tipo, nome, numero }) => {
+    const whole = (items, of) => items.find((item) => fold(of(item)) === fold(nome.trim())) ?? (() => { throw new Error(`Não encontrei ${tipo} com o nome completo “${nome}”.`) })()
+    if (tipo === 'serie') {
+      const [exercise, item, place] = setOfToday(whole(academia.exercises(), (one) => one.name).name, numero)
+      await academia.removeSet(item.uid)
+      return `Apagada a ${place}ª série de ${exercise.name}.`
+    }
+    if (tipo === 'exercicio') await academia.removeExercise(whole(academia.exercises(), (item) => item.name).uid)
+    else if (tipo === 'treino') await academia.removeWorkout(whole(academia.workouts(), (item) => item.name).uid)
+    else await conquistas.remove(whole([...conquistas.waiting('gym'), ...conquistas.earned('gym')].filter((item) => item.uid), (item) => item.title).uid)
+    return `Apagado: ${nome.trim()}`
+  })
+
+tool('ver_desenhos', 'read', 'Mostra os desenhos de como fazer cada exercício, com início e fim do movimento, que já vêm no Taskfy e funcionam sem internet. Um exercício com nome conhecido mostra o seu sozinho. '
+  + 'Sem busca nem músculo, conta qual aparece em cada exercício da pessoa e quais estão sem.',
+  { busca: text('Palavras do nome ou de como é feito'), musculo: text('Só deste grupo', ...academia.MUSCLES) }, [],
+  ({ busca = '', musculo = '' }) => {
+    if (!busca.trim() && !musculo) {
+      const mine = academia.exercises().map((item) => {
+        const shown = academia.drawingOf(item)
+        return `- ${item.name} (${item.muscle}): ${shown ? `${shown.name} (${shown.about})` : item.drawing ? 'escolheu ficar sem' : 'sem desenho'}${academia.photoOf(item.uid) ? ', e tem foto da pessoa' : ''}`
+      })
+      return mine.length ? `${mine.join('\n')}\nPara escolher outro, procure com busca ou musculo.` : 'Nenhum exercício ainda.'
+    }
+    const asked = words(busca).map((word) => word.replace(/s$/, ''))
+    return lines([...academia.drawings.values()].filter((item) => (!musculo || item.muscle === musculo) && asked.every((word) => fold([item.name, item.about, ...item.words].join(' ')).includes(word)))
+      .map((item) => `${item.key}: ${item.name}, ${item.about}`), 'Nenhum desenho assim. Procure por uma palavra só, ou pelo grupo muscular.')
+  })
+
+/** O que fica no exercício, ou indefinido para deixar como está. */
+function drawingKey(wanted = '') {
+  const asked = fold(wanted.trim())
+  if (!asked) return undefined
+  if (asked === 'automatico') return ''
+  if (asked === 'nenhum') return academia.NO_DRAWING
+  const found = academia.drawings.get(asked) ?? academia.drawingByName(wanted)
+  if (!found) throw new Error(`Não existe o desenho “${wanted}”. Use uma chave de ver_desenhos.`)
+  return found.key
+}
+
+/** Cria o exercício, ou muda no que existe só o que veio. */
+async function saveExercise(name, { musculo, tipo, descanso, descanso_max, observacao, novo_nome, desenho }) {
+  const mine = academia.exercises().find((one) => fold(one.name) === fold(name.trim()))
+  const known = ready.find((one) => fold(one.name) === fold(name.trim()))
+  const told = descanso !== undefined || descanso_max !== undefined
+  return academia.saveExercise({
+    name: novo_nome?.trim() || (mine?.name ?? known?.name ?? name), muscle: musculo ?? mine?.muscle ?? known?.muscle ?? 'Outro', kind: MEASURES[tipo] ?? mine?.kind ?? known?.kind ?? 'weight',
+    rest_seconds: descanso ?? mine?.rest_seconds ?? (descanso_max ? 0 : 90), rest_max: told ? descanso_max ?? 0 : undefined, notes: observacao, drawing: drawingKey(desenho),
+  }, mine?.uid)
+}
+
+tool('editar_exercicio', 'change', 'Cria um exercício da academia, ou muda o que já existe, sem mexer nos treinos. O que não for informado fica como está. '
+  + 'Para mostrar como ele é feito, use desenho: só escolha um que seja mesmo daquele exercício e daquele aparelho, como em ver_desenhos. Sem um igual, deixe sem e avise. A foto a própria pessoa põe, na tela do exercício.',
+  {
+    exercicio: text('Nome do exercício'), novo_nome: text('Para mudar o nome. O histórico continua'), musculo: text('Grupo muscular', ...academia.MUSCLES),
+    tipo: text('Como é medido. Não muda depois de registrar séries', 'carga', 'repeticoes', 'tempo'), descanso: number('Descanso em segundos. Em uma faixa, o menor número'),
+    descanso_max: number('Fim da faixa, como 120 em 90 s a 2 min'), observacao: text('Observação'), desenho: text('Chave de ver_desenhos, automatico para seguir o nome, ou nenhum'),
+    carga_de_hoje: { type: 'number', description: 'Anota a carga em quilos, sem registrar uma série' },
+  }, ['exercicio'],
+  async ({ exercicio, carga_de_hoje: load, ...changes }) => {
+    const now = dados.find(await saveExercise(exercicio, changes))
+    if (load !== undefined) await academia.setLoad(now.uid, load)
+    return `${now.name} (${now.muscle})${now.rest_seconds ? `, descanso de ${academia.restText(now)}` : ''} salvo. Desenho: ${academia.drawingOf(now)?.name ?? 'nenhum'}.`
+  })
+
 const MEASURES = { carga: 'weight', repeticoes: 'reps', tempo: 'time' }
 const PLANNED = { cardio: 'cardio', duracao: 'minutes', calorias: 'calories' }
 
 tool('montar_treino', 'change', 'Cria um treino da academia, ou muda o que já tem esse nome e acrescenta exercícios a ele. Exercícios que não existem são criados. O que não for informado fica como está. '
   + 'Cada informação tem o seu campo: não escreva faixa, descanso, cardio, duração ou calorias no nome nem na observação.',
   {
-    nome: text('Nome curto do treino, até 60 letras'), dias: { type: 'array', items: text('Dia', ...academia.WEEKDAYS) }, descricao: text('Foco e instruções do treino'),
+    nome: text('Nome curto do treino, até 60 letras'), novo_nome: text('Para mudar o nome de um treino que existe'), dias: { type: 'array', items: text('Dia', ...academia.WEEKDAYS) }, descricao: text('Foco e instruções do treino'),
     cardio: number('Minutos de cardio'), cardio_max: number('Fim da faixa, como 15 em 10 a 15 min'),
     duracao: number('Duração estimada em minutos'), duracao_max: number('Fim da faixa da duração'),
     calorias: number('Gasto estimado em kcal'), calorias_max: number('Fim da faixa do gasto'),
     exercicios: { type: 'array', items: { type: 'object', properties: {
       nome: text('Nome'), musculo: text('Grupo muscular. Muda o do exercício que já existe', ...academia.MUSCLES), tipo: text('Como é medido, se for novo', ...Object.keys(MEASURES)),
       series: number('Séries'), repeticoes: number('Repetições, ou segundos. Em uma faixa, o menor número'), repeticoes_max: number('Fim da faixa, como 12 em 8 a 12'),
-      descanso: number('Descanso entre as séries, em segundos'), observacao: text('Observação do exercício, como: ou na máquina'),
+      descanso: number('Descanso entre as séries, em segundos. Em uma faixa, o menor número'), descanso_max: number('Fim da faixa do descanso, como 120 em 90 s a 2 min'), observacao: text('Observação do exercício, como: ou na máquina'),
     }, required: ['nome'], additionalProperties: false } },
+    tirar: { type: 'array', items: text('Exercício que sai do treino. Continua na lista, com o histórico') },
+    ordem: { type: 'array', items: text('Nome'), description: 'Exercícios na ordem em que são feitos. Os que faltarem ficam no fim' },
   }, ['nome'],
-  async ({ nome, dias, descricao, exercicios = [], ...plan }) => {
+  async ({ nome, novo_nome: renamed, dias, descricao, exercicios = [], tirar = [], ordem = [], ...plan }) => {
     const current = academia.workouts().find((item) => fold(item.name) === fold(nome.trim()))
     const ends = Object.entries(PLANNED).filter(([name]) => plan[name] !== undefined || plan[`${name}_max`] !== undefined)
       .map(([name, key]) => [key, [plan[name] ?? 0, plan[`${name}_max`] ?? 0]])
     const days = dias ? dias.map((day) => academia.WEEKDAYS.indexOf(day)).filter((day) => day >= 0) : current ? academia.daysOf(current) : []
+    if (renamed && !current) throw new Error(`Não existe o treino ${nome.trim()}.`)
+    const inside = (uid, name) => named(academia.items(uid), name, 'Exercício do treino', (item) => item.exercise.name)
+    const gone = tirar.map((name) => inside(current?.uid, name).uid)
+    nome = renamed?.trim() || nome
     const workout = await academia.saveWorkout(nome, days, current?.uid, { about: descricao, ...Object.fromEntries(ends) })
     for (const item of exercicios.slice(0, 30)) {
       const mine = academia.exercises().find((one) => fold(one.name) === fold(item.nome.trim()))
-      const known = ready.find((one) => fold(one.name) === fold(item.nome.trim()))
-      let uid = mine?.uid
-      if (!mine || item.musculo || item.descanso !== undefined || item.observacao !== undefined) {
-        uid = await academia.saveExercise({
-          name: mine?.name ?? known?.name ?? item.nome, muscle: item.musculo ?? mine?.muscle ?? known?.muscle ?? 'Outro', kind: mine?.kind ?? MEASURES[item.tipo] ?? known?.kind ?? 'weight',
-          rest_seconds: item.descanso ?? mine?.rest_seconds ?? 90, notes: item.observacao,
-        }, uid)
-      }
+      const { tipo, ...changes } = item // A medida de um exercício que já existe não muda por aqui.
+      const uid = await saveExercise(item.nome, mine ? changes : item)
       const before = academia.items(workout).find((one) => one.exercise_id === uid)
       const told = item.repeticoes || item.repeticoes_max
       const reps = told ? [item.repeticoes ?? 0, item.repeticoes_max ?? 0] : before ? [before.reps, before.reps_max] : [dados.find(uid).kind === 'time' ? 60 : 10, 0]
       if (before) await academia.planItem(before.uid, item.series ?? before.sets, ...reps)
       else await academia.addItem(workout, uid, item.series ?? 3, ...reps)
     }
+    for (const uid of gone) await academia.removeItem(uid)
+    if (ordem.length) await academia.orderItems(workout, ordem.map((name) => inside(workout, name).exercise_id))
     return `Treino ${nome.trim()} ${current ? 'atualizado' : 'criado'} com ${academia.items(workout).length} exercícios.`
   })
 
@@ -436,13 +556,22 @@ tool('criar_conquista', 'add', 'Cria uma conquista com meta, para motivar a pess
   })
 
 tool('desfazer_conquista', 'change', 'Desfaz uma conquista ganha por engano. Em um recorde da Academia, a carga volta para a anterior.',
-  { titulo: text('Nome completo, como em ver_conquistas') }, ['titulo'],
-  async ({ titulo }) => {
+  { titulo: text('Nome completo, como em ver_conquistas'), valor_certo: { type: 'number', description: 'Em um recorde, o valor certo daquele dia. Vazio volta para o anterior' } }, ['titulo'],
+  async ({ titulo, valor_certo: value }) => {
     const item = conquistas.earned().find((known) => fold(known.title) === fold(titulo))
     if (!item) throw new Error(`Não existe a conquista ${titulo}.`)
     if (!item.undo) throw new Error('Esta conquista conta o que já foi feito, então não há o que desfazer.')
-    await conquistas.undo(item)
+    if (value !== undefined && !item.fix) throw new Error('Só um recorde tem valor para corrigir.')
+    await conquistas.undo(item, value ?? null)
     return `Desfeita: ${item.title}`
+  })
+
+tool('marcar_conquista', 'change', 'Marca que a pessoa conseguiu uma meta sem medida, que só ela pode dizer que alcançou.',
+  { titulo: text('Nome completo, como em ver_conquistas') }, ['titulo'],
+  async ({ titulo }) => {
+    const item = named(conquistas.waiting().filter((goal) => goal.byHand), titulo, 'Meta sem medida')
+    await conquistas.give(item.uid)
+    return `Conquistada: ${item.title}`
   })
 
 // Finanças
@@ -468,11 +597,11 @@ tool('ver_financas', 'read', 'Mostra o mês em dinheiro: entradas, gastos por ca
     const repeats = Object.fromEntries(financas.REPEATS)
     return [`${month}: entrou ${money(total.entered)}, saiu ${money(total.spent)}, diferença ${money(total.entered - total.spent)}`,
       ...total.categories.map(([name, cents]) => `- ${name}: ${money(cents)}`),
-      'Lançamentos:', lines(found.slice(0, 60).map((item) => `- ${item.day}, ${item.title} (${item.category}): ${money(item.cents)}`), '- nenhum'),
+      'Lançamentos:', lines(found.slice(0, 60).map((item) => `- [${short(item.uid)}] ${item.day}, ${item.title} (${item.category}): ${money(item.cents)}`), '- nenhum'),
       ...(found.length > 60 ? [`(e mais ${found.length - 60})`] : []),
       'Contas a vencer:', lines(financas.bills().slice(0, 60).map((item) => `- ${item.title}, ${item.due}: ${item.cents ? money(item.cents) : 'valor muda'}${item.repeats ? `, ${repeats[item.repeats].toLowerCase()}` : ''}${item.times ? `, faltam ${item.times}` : ''}`), '- nenhuma'),
       'Metas:', lines(financas.goals().flatMap((item) => [`- ${item.name}: ${money(item.now)} de ${money(item.cents)}${item.kind === 'limit' ? ' neste mês' : ''}`,
-        ...financas.savings(item.uid).slice(0, 5).map((saving) => `  - ${saving.day}: ${money(saving.cents, true)}${saving.note ? `, ${saving.note}` : ''}`)]), '- nenhuma')].join('\n')
+        ...financas.savings(item.uid).slice(0, 5).map((saving) => `  - [${short(saving.uid)}] ${saving.day}: ${money(saving.cents, true)}${saving.note ? `, ${saving.note}` : ''}`)]), '- nenhuma')].join('\n')
   })
 
 tool('lancar_dinheiro', 'money', 'Anota um gasto ou uma entrada em Finanças. Não move dinheiro.',
@@ -514,8 +643,14 @@ tool('guardar_na_meta', 'money', 'Anota quanto a pessoa guardou em uma meta de j
     return `${goal.name}: ${financas.moneyText(await financas.putInGoal(goal.uid, parseCents(valor), { note: descricao, day: dia, place }))} de ${financas.moneyText(goal.cents)}`
   })
 
-tool('ver_patrimonio', 'read', 'Mostra o patrimônio que a pessoa anotou: o total, o dinheiro por lugar, banco e tipo, os bens, e as últimas taxas guardadas (Selic, CDI, IPCA e poupança). Só mostra: não recomende investimentos.', {}, [], () => {
+tool('ver_patrimonio', 'read', 'Mostra o patrimônio que a pessoa anotou: o total, o dinheiro por lugar, banco e tipo, os bens, e as últimas taxas guardadas (Selic, CDI, IPCA e poupança). Só mostra: não recomende investimentos.',
+  { lugar: text('Nome de um lugar ou bem, para ver os movimentos dele com id'), atualizar_taxas: { type: 'boolean', description: 'Busca as taxas de hoje na internet antes' } }, [], async ({ lugar = '', atualizar_taxas: ask }) => {
   const money = financas.moneyText
+  if (lugar.trim()) {
+    const item = named(patrimonio.held(), lugar, 'Lugar ou bem', (one) => one.name)
+    return [`${item.name}: ${money(item.now)}`, ...item.steps.slice(-60).reverse().map((step) => `- ${step.move ? `[${short(step.move)}]` : `meta ${step.goal},`} ${step.day}: ${step.kind === 'value' ? 'passou a valer ' : ''}${money(step.cents, step.kind === 'move')}${step.note ? `, ${step.note}` : ''}`)].join('\n')
+  }
+  const problem = ask ? await taxas.update().then(() => '', (error) => error.message) : ''
   const found = patrimonio.worth()
   const pairs = (title, list) => (list.length ? [`${title}: ${list.map(([name, cents]) => `${name} ${money(cents)}`).join(', ')}`] : [])
   const { rates } = taxas.kept()
@@ -523,7 +658,7 @@ tool('ver_patrimonio', 'read', 'Mostra o patrimônio que a pessoa anotou: o tota
     ...(found.change === null ? [] : [`Neste mês: ${money(found.change, true)}`]), ...pairs('Por banco', found.banks), ...pairs('Por tipo', found.kinds),
     'Lugares e bens:', lines(found.held.slice(0, 60).map((item) => `- ${item.name} (${[item.kind.name, item.bank, item.detail].filter(Boolean).join(', ')}): ${money(item.now)}${item.put === null ? '' : `, posto ou pago ${money(item.put)}`}`), '- nenhum'),
     ...found.loose.map((item) => `- Meta ${item.name}, sem dizer onde: ${money(item.now)}`),
-    ...(rates.length ? ['Taxas:'] : []), ...rates.map((rate) => `- ${rate.name}: ${taxas.rateText(rate)}, ${taxas.whenText(rate)}`)].join('\n')
+    ...(rates.length ? ['Taxas:'] : []), ...rates.map((rate) => `- ${rate.name}: ${taxas.rateText(rate)}, ${taxas.whenText(rate)}`), ...(problem ? [problem] : [])].join('\n')
 })
 
 tool('anotar_patrimonio', 'money', 'Anota um lugar onde a pessoa tem dinheiro, um investimento ou um bem. Não move dinheiro.',
@@ -556,6 +691,7 @@ tool('ver_github', 'read', 'Mostra o GitHub da pessoa: avisos não lidos, issues
   })
 
 cronograma.addTools(tool, text, number)
+gerir.addTools(tool, text, number, { named, short })
 
 // O resto do Taskfy
 

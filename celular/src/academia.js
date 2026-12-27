@@ -1,4 +1,5 @@
 // As regras da academia, iguais às de taskfy/core/services/gym_service.py.
+import listed from '../../taskfy/resources/exercicios.json' with { type: 'json' }
 import { fold } from './adicionar.js'
 import * as conquistas from './conquistas.js'
 import * as dados from './dados.js'
@@ -14,6 +15,8 @@ const LATER = {
 }
 // Do que um treino planeja: o nome do campo, o texto, a unidade e o limite.
 export const PLANS = [['cardio', 'Cardio', 'min', 300], ['minutes', 'Duração', 'min', 600], ['calories', 'Gasto estimado', 'kcal', 5000]]
+export const NO_DRAWING = '-'
+const MAX_REST = 900 // Segundos.
 export const MAX_TEXT = 500 // Letras nas observações e na descrição.
 export const KINDS = [['weight', 'Carga e repetições'], ['reps', 'Só repetições'], ['time', 'Tempo']]
 export const WEEKDAYS = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo']
@@ -45,7 +48,8 @@ async function newUid(kind, name) {
 
 export const exercises = (archived = false) => dados.list(EXERCISE).filter((item) => Boolean(item.archived_at) === archived).sort(byName)
 
-export async function saveExercise({ name, muscle, kind = 'weight', rest_seconds = 90, notes }, uid = null) {
+/** O que não vier de `notes`, `rest_max` e `drawing` fica como estava. */
+export async function saveExercise({ name, muscle, kind = 'weight', rest_seconds = 90, rest_max, notes, drawing }, uid = null) {
   name = cleanName(name)
   const other = dados.list(EXERCISE).find((item) => same(item.name, name))
   if (other && other.uid !== uid) {
@@ -56,7 +60,10 @@ export async function saveExercise({ name, muscle, kind = 'weight', rest_seconds
   if (before && before.kind !== kind && used(uid)) throw new Error('O tipo de medida não muda depois de registrar séries ou cargas. Crie outro exercício.')
   if (notes?.trim().length > MAX_TEXT) throw new Error(`As observações podem ter até ${MAX_TEXT} letras.`)
   if (before && before.name !== name) await conquistas.renameSubject('gym', before.name, name)
-  const values = { ...(notes !== undefined && { notes: notes.trim() }), name, muscle, kind, rest_seconds: Math.max(0, Math.min(900, Math.round(rest_seconds) || 0)), archived_at: null }
+  if (drawing && drawing !== NO_DRAWING && !drawings.has(drawing)) throw new Error('Este desenho não existe.')
+  if (rest_max === undefined) rest_max = before?.rest_max > rest_seconds ? before.rest_max : 0
+  const [least, most] = range(...[rest_seconds, rest_max].map((value) => Math.max(0, Math.min(MAX_REST, value || 0))), MAX_REST)
+  const values = { ...(notes !== undefined && { notes: notes.trim() }), ...(drawing !== undefined && { drawing }), name, muscle, kind, rest_seconds: least, rest_max: most, archived_at: null }
   return dados.save(uid ?? await newUid(EXERCISE, name), EXERCISE, values)
 }
 
@@ -82,6 +89,19 @@ export async function removeExercise(uid) {
 }
 
 const used = (uid) => sets(uid).length > 0 || loads(uid).length > 0
+
+// Desenhos de como fazer. Já vêm no aplicativo: o exercício guarda só qual é, ou nada para seguir o nome dele.
+
+export const drawings = new Map(listed.map((item) => [item.key, item]))
+const LITTLE = new Set(['de', 'do', 'da', 'dos', 'das', 'no', 'na', 'nos', 'nas', 'com', 'em', 'o', 'a', 'os', 'as', 'e', 'para', 'c'])
+/** As palavras que dizem o exercício, em qualquer ordem: "Supino reto com halteres" e "Supino reto halter" são o mesmo. */
+const plain = (name) => [...new Set((fold(name).match(/[a-z0-9]+/g) ?? []).map((word) => (word.length > 3 && word.endsWith('s') ? word.slice(0, -1) : word))
+  .map((word) => (word === 'haltere' ? 'halter' : word)))].filter((word) => !LITTLE.has(word)).sort().join(' ')
+const byWords = new Map(listed.flatMap((item) => [item.name, ...item.words].map((name) => [plain(name), item])))
+
+/** Só quando o nome é um dos conhecidos, nunca por semelhança. Em "Remada curvada ou na máquina", o primeiro. */
+export const drawingByName = (name) => byWords.get(plain(name)) ?? byWords.get(plain(name.split(/\s+ou\s+/i)[0])) ?? null
+export const drawingOf = (exercise) => (exercise.drawing ? drawings.get(exercise.drawing) ?? null : drawingByName(exercise.name))
 
 // Fotos. Ficam fora do exercício, em base64, para as listas não carregarem o peso delas.
 
@@ -159,6 +179,12 @@ export async function moveItem(workout, uid, step) {
   order.splice(here + step, 0, ...order.splice(here, 1))
   const moved = order.map((item, position) => [item, position]).filter(([item, position]) => item.position !== position)
   await dados.saveAll(moved.map(([item, position]) => [item.uid, ITEM, { position }]))
+}
+
+/** Estes exercícios primeiro, nesta ordem. */
+export async function orderItems(workout, exercises) {
+  const place = (item) => (exercises.includes(item.exercise_id) ? exercises.indexOf(item.exercise_id) : exercises.length)
+  await dados.saveAll(items(workout).sort((a, b) => place(a) - place(b)).map((item, position) => [item.uid, ITEM, { position }]))
 }
 
 export const workoutFor = (date = new Date()) => workouts().find((item) => daysOf(item).includes(weekday(date))) ?? null
@@ -342,6 +368,9 @@ export function timeText(seconds) {
   const [minutes, rest] = [Math.floor(seconds / 60), seconds % 60]
   return minutes && rest ? `${minutes}min ${rest}s` : minutes ? `${minutes}min` : `${rest}s`
 }
+
+/** 1min 30s a 2min, ou nada. Uma versão antiga em outro aparelho muda só o primeiro número. */
+export const restText = ({ rest_seconds: least, rest_max: most }) => (least ? [least, most > least && most].filter(Boolean).map(timeText).join(' a ') : '')
 
 const rangeText = (low, high) => (high ? `${low} a ${high}` : String(low))
 /** O que se planeja em cada série: 10 rep., 8 a 12 rep. ou 30s a 1min. */

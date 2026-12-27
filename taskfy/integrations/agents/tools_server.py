@@ -17,6 +17,8 @@ from taskfy import __version__
 from taskfy.app.config import AppConfig
 from taskfy.core.errors import TaskfyError, ValidationError
 from taskfy.core.quick_add import parse_quick_task
+from taskfy.core.services.world_service import LAYERS
+from taskfy.core.text import fold
 from taskfy.core.time_utils import format_due
 from taskfy.core.tools import health
 from taskfy.integrations.agents import bridge
@@ -25,6 +27,10 @@ from taskfy.integrations.agents.tools_care import CareTools
 from taskfy.integrations.agents.tools_format import flag, number, part, text, tool
 from taskfy.integrations.agents.tools_google import TOOLS as GOOGLE
 from taskfy.integrations.agents.tools_google import GoogleTools
+from taskfy.integrations.agents.tools_house import IN_WINDOW as HOUSE_NAMES
+from taskfy.integrations.agents.tools_house import TOOLS as HOUSE
+from taskfy.integrations.agents.tools_manage import TOOLS as MANAGE
+from taskfy.integrations.agents.tools_manage import ManageTools
 from taskfy.integrations.agents.tools_more import TOOLS as MORE
 from taskfy.integrations.agents.tools_more import MoreTools
 from taskfy.integrations.agents.tools_notes import TOOLS as NOTES
@@ -57,7 +63,18 @@ ADJUSTMENTS = {
     "ler_respostas_em_voz_alta": "agent.voice_answer",
     "olho_em_todas_as_paginas": "ui.eye",
     "modo_ameaca_sem_avisar": "threat.on",
+    "girar_o_globo": "world.spin",
+    "vento_no_globo": "world.wind",
+    **{f"globo_{fold(layer.title).split(',')[0].replace(' ', '_')}": f"world.layer.{layer.key}" for layer in LAYERS},
 }
+# These take a value, and the open window knows which ones it accepts.
+VALUES = {
+    "antecedencia_dos_avisos": "minutos, de 5 a 1440", "aviso_de_disco_cheio": "GB livres, 0 desliga", "nome_da_ia": "até 24 letras",
+    "nome_deste_computador": "até 60 letras", "pintura_do_globo": "nenhuma, temperatura, chuva, nuvens, vento ou aurora",
+    "frequencia_do_modo_ameaca": "raramente, as vezes ou toda hora", "jogo_do_modo_ameaca": "nave, musica ou sortear",
+    "volume_do_modo_ameaca": "de 0 a 100",
+}  # fmt: skip
+WALLPAPER_ACTIONS = {"continuar": "play", "pausar": "pause", "parar": "stop", "mudo": "mute", "com_som": "unmute"}
 POWER_ACTIONS = {"bloquear": "lock", "suspender": "sleep", "reiniciar": "restart", "desligar": "shutdown"}
 KINDS = {"livro": "book", "musica": "music", "video": "video", "imagem": "image", "documento": "document"}
 
@@ -111,6 +128,7 @@ TOOLS = [
         ("caderno", "titulo", "texto"),
         caderno=text("Nome do Caderno"),
         titulo=text("Título da nota"),
+        substituir=flag("Verdadeiro troca a nota que já tem esse título"),
         texto=text("Conteúdo em Markdown"),
     ),
     tool("listar_baralhos", "Lista os baralhos de cartões de estudo e quantos há para revisar hoje.", True),
@@ -157,11 +175,12 @@ TOOLS = [
     ),
     tool(
         "controlar_musica",
-        "Pausa, troca ou muda o volume da música do Taskfy.",
+        "Pausa, troca ou muda o volume da música do Taskfy, ou como a fila toca.",
         False,
         ("acao",),
-        acao=text("O que fazer", "pausar", "proxima", "anterior", "volume"),
+        acao=text("O que fazer", "pausar", "proxima", "anterior", "volume", "aleatorio", "repetir_lista", "repetir_musica"),
         volume=number("De 0 a 100, para a ação volume"),
+        ligado=flag("Para as três últimas. Falso desliga"),
     ),
     tool(
         "ajustar_som",
@@ -209,16 +228,18 @@ TOOLS = [
     tool("listar_papeis_de_parede", "Lista os papéis de parede do Wallpaper Engine.", True, busca=text("Palavras do nome")),
     tool(
         "trocar_papel_de_parede",
-        "Troca o papel de parede pelo Wallpaper Engine. Sem nome, sorteia um.",
+        "Troca o papel de parede pelo Wallpaper Engine, ou o controla. Sem nome nem ação, sorteia um.",
         False,
         nome=text("Nome, como em listar_papeis_de_parede"),
+        acao=text("Para o que está em uso", *WALLPAPER_ACTIONS),
+        monitor=number("Qual monitor. O normal é 1"),
     ),
     tool(
         "foco",
         "Controla o cronômetro de foco do Taskfy.",
         False,
         ("acao",),
-        acao=text("O que fazer", "iniciar", "pausar", "continuar", "parar"),
+        acao=text("O que fazer. ver mostra as sessões recentes", "iniciar", "pausar", "continuar", "parar", "ver"),
         minutos=number("Duração, ao iniciar"),
         tarefa=number("Id da tarefa em que focar, ao iniciar"),
     ),
@@ -250,8 +271,9 @@ TOOLS = [
          anime=number("Id mostrado por listar_animes"), episodio=number("Número do episódio")),
     tool("mudar_aparencia", "Troca o tema e a cor de destaque do Taskfy. Sem nada, lista as opções.", False,
          tema=text("Nome do tema"), cor=text("Nome da cor")),
-    tool("mudar_ajuste", "Liga ou desliga um ajuste do Taskfy.", False, ("ajuste", "ligado"),
-         ajuste=text("Ajuste", *ADJUSTMENTS), ligado=flag("Verdadeiro para ligar")),
+    tool("mudar_ajuste", "Muda um ajuste do Taskfy: liga, desliga ou dá um valor.", False, ("ajuste",),
+         ajuste=text("Ajuste", *ADJUSTMENTS, *VALUES), ligado=flag("Verdadeiro para ligar"),
+         valor=text("; ".join(f"{name}: {about}" for name, about in VALUES.items()))),
     tool(
         "energia",
         "Bloqueia, suspende, reinicia ou desliga o computador, ou cancela um desligamento em andamento. "
@@ -270,6 +292,8 @@ TOOLS = [
     *SCHEDULE,
     *STUDY,
     *CARE,
+    *MANAGE,
+    *HOUSE,
 ]  # fmt: skip
 IN_WINDOW = frozenset(
     ("listar_musicas", "tocar_musica", "controlar_musica", "ajustar_som", "listar_programas", "abrir_programa")
@@ -278,6 +302,7 @@ IN_WINDOW = frozenset(
     + ("listar_aparelhos", "baixar_arquivo", "abrir_arquivo", "abrir_site", "abrir_livro", "assistir_anime", "usar_material")
     + ("mudar_aparencia", "mudar_ajuste", "listar_rotinas", "usar_rotina", "tocar_celular", "copiar_para_o_celular")
     + ("ver_tela", "usar_mouse", "usar_teclado")
+    + HOUSE_NAMES
 )
 # These change nothing that is lost, so Claude Code does not stop to ask. The others wait for the user's yes.
 # A routine asks when it touches the microphone, a recording or the house: see `AgentService._may`.
@@ -289,7 +314,7 @@ HARMLESS = (
 FREE = tuple(tool["name"] for tool in TOOLS if tool["annotations"]["readOnlyHint"]) + HARMLESS + STUDY_HARMLESS
 
 
-class ToolBox(MoreTools, GoogleTools, NoteTools, StudyTools, CareTools, ScheduleTools):
+class ToolBox(MoreTools, GoogleTools, NoteTools, StudyTools, CareTools, ScheduleTools, ManageTools):
     def __init__(self, services, window: Callable[[str, dict], str] | None = None):
         self.services = services
         self._window = window or bridge.ask
@@ -354,12 +379,18 @@ class ToolBox(MoreTools, GoogleTools, NoteTools, StudyTools, CareTools, Schedule
         parts += [f"[Nota: {entry.title}] {entry.body}" for entry in service.entries(notebook.id, for_ai=True)]
         return part("\n\n".join(parts) or "Este Caderno está vazio.", inicio)
 
-    def anotar_no_caderno(self, caderno: str, titulo: str, texto: str) -> str:
+    def anotar_no_caderno(self, caderno: str, titulo: str, texto: str, substituir: bool = False) -> str:
         service = self.services.notebook_service
         name = " ".join(caderno.split())
         found = next((item for item in service.list_notebooks() if item.name.casefold() == name.casefold()), None)
         notebook = found or service.create(name)
-        service.save_note(notebook.id, titulo, texto)
+        old = None
+        if substituir:
+            notes = [item for item in service.entries(notebook.id, for_ai=True) if item.kind == "note" and item.title.casefold() == titulo.strip().casefold()]
+            if len(notes) != 1:
+                raise ValidationError(f"Há {len(notes)} notas com esse título neste Caderno.")
+            old = notes[0].id
+        service.save_note(notebook.id, titulo, texto, old)
         return f"Nota “{titulo}” salva no Caderno {notebook.name}" + ("." if found else ", que foi criado agora.")
 
     def listar_baralhos(self) -> str:
