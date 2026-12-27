@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- O mesmo olho em uma cor só, para quem usa os ícones com a cor do papel de parede. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="16" android:translateY="15.7" android:scaleX="0.594" android:scaleY="0.594">
+        <path android:pathData="M15,65C29,42 45,32 64,32s35,10 49,33c-14,22 -30,32 -49,32S29,87 15,65Z" android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineJoin="round" />
+        <path android:pathData="M39,64.5a25,25 0,1 1,50 0a25,25 0,1 1,-50 0z" android:strokeColor="#FFFFFF" android:strokeWidth="6" />
+        <path android:pathData="M50,66l10,10l19,-23" android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    </group>
+</vector>

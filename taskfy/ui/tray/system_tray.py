@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon, QWidget
 
-from taskfy.ui.icons.icon_loader import svg_path
+from taskfy.ui.icons.icon_loader import app_icon
 
 
 class SystemTray(QSystemTrayIcon):
@@ -21,7 +21,7 @@ class SystemTray(QSystemTrayIcon):
         create_backup: Callable[[], None],
         quit_app: Callable[[], None],
     ):
-        super().__init__(QIcon(str(svg_path("app_icon"))), parent)
+        super().__init__(app_icon(), parent)
         self.open_window = open_window
         self.create_task = create_task
         self.toggle_focus = toggle_focus

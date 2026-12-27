@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import re
 import sys
 from pathlib import Path
 
@@ -8,6 +9,7 @@ root = Path.cwd()
 sys.path.insert(0, str(root))
 sys.path.insert(0, str(root / "packaging"))
 import acesso  # noqa: E402
+import licencas  # noqa: E402
 import sqlite  # noqa: E402
 from taskfy_evolution.runtime import pack_source  # noqa: E402
 
@@ -22,7 +24,7 @@ a = Analysis(
     [str(root / "taskfy_evolution" / "__main__.py")],
     pathex=[str(root)],
     binaries=[],
-    datas=[(str(root / "taskfy" / "resources"), "taskfy/resources"), (str(source), "taskfy_evolution"), (str(acesso.helper(root / "build" / "acesso")), "acesso")],
+    datas=[(str(root / "taskfy" / "resources"), "taskfy/resources"), (str(source), "taskfy_evolution"), (str(acesso.helper(root / "build" / "acesso")), "acesso"), (str(licencas.write(root / "build" / "licencas" / "LICENCAS.txt")), "licencas")],
     hiddenimports=pages,
     hookspath=[],
     hooksconfig={},
@@ -35,6 +37,8 @@ a = Analysis(
 )
 # OpenCV brings its own video reader, which the app does not use. Qt records and plays the videos.
 a.binaries = [item for item in a.binaries if "opencv_videoio_ffmpeg" not in item[0]]
+# The virtual keyboard of Qt is GPL, and only it needs QML. Taskfy uses neither.
+a.binaries = [item for item in a.binaries if not re.search(r"VirtualKeyboard|Qt6(Quick|Qml)", item[0], re.I)]
 fixed = str(sqlite.library(root / "build" / "sqlite"))
 assert any(item[0].lower() == "sqlite3.dll" for item in a.binaries)
 a.binaries = [(item[0], fixed, item[2]) if item[0].lower() == "sqlite3.dll" else item for item in a.binaries]

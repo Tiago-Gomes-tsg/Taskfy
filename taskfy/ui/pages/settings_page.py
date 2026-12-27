@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from taskfy import __version__
+from taskfy.app.config import project_root
 from taskfy.core.errors import TaskfyError
 from taskfy.core.file_validation import (
     MAX_CATEGORY_NAME_LENGTH,
@@ -44,6 +45,7 @@ from taskfy.ui.threat.voice import VOLUME, volume_of
 from taskfy.ui.voice import NO_SOUND, Speaker
 
 ACCENTS = [("Cor do tema", ""), ("Rosa", "#FF79A8"), ("Azul", "#7FD7FF"), ("Verde", "#55D48B"), ("Dourado", "#FFC170"), ("Lilás", "#D7A4FF")]
+LICENCES = "https://github.com/Tiago-Gomes-tsg/Taskfy/blob/main/docs/licencas.md"
 THEMES = [(palette.name, key) for key, palette in PALETTES.items()] + [("Seguir o sistema", "system")]
 
 
@@ -274,11 +276,14 @@ class SettingsPage(QWidget):
 
     def _data(self) -> QWidget:
         folder = str(self.services.config.data_dir)
+        licences = project_root() / "licencas" / "LICENCAS.txt"  # Only the program that is given out has it.
+        address = QUrl.fromLocalFile(str(licences)) if licences.is_file() else QUrl(LICENCES)
         return card(
             "Seus dados",
             label(f"Tudo fica neste computador, em {folder}"),
             row(
                 button("Abrir pasta", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(folder))),
+                button("Licenças", lambda: QDesktopServices.openUrl(address)),
                 1,
                 label(f"Taskfy {__version__}", wrap=False),
             ),

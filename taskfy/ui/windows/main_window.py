@@ -7,7 +7,6 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCloseEvent,
     QGuiApplication,
-    QIcon,
     QKeySequence,
     QShortcut,
 )
@@ -41,7 +40,7 @@ from taskfy.ui.dialogs.confirm_dialog import ConfirmDialog
 from taskfy.ui.dialogs.knock_dialog import KnockDialog
 from taskfy.ui.evolution_watch import EvolutionWatch
 from taskfy.ui.holo.shell import Shell
-from taskfy.ui.icons.icon_loader import svg_path
+from taskfy.ui.icons.icon_loader import app_icon
 from taskfy.ui.leisure_remote import LeisureDoor
 from taskfy.ui.live_remote import LiveDoor
 from taskfy.ui.phone_door import PhoneDoor
@@ -86,7 +85,7 @@ class MainWindow(QMainWindow):
         self._stylesheet = ""
         self._hologram = False
         self.setWindowTitle("Taskfy")
-        self.setWindowIcon(QIcon(str(svg_path("app_icon"))))
+        self.setWindowIcon(app_icon())
         self.resize(1366, 768)
         self.setMinimumSize(1024, 640)
         self.apply_theme()

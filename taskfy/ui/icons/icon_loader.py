@@ -34,6 +34,18 @@ def _render(name: str, color: str, width: int, height: int) -> QPixmap:
     return pixmap
 
 
+def app_pixmap(size: int) -> QPixmap:
+    """The icon of Taskfy. The small sizes have a drawing of their own, without the outlines."""
+    return _render("app_icon" if size > 24 else "app_icon_small", "", size, size)
+
+
+def app_icon() -> QIcon:
+    found = QIcon()
+    for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+        found.addPixmap(app_pixmap(size))
+    return found
+
+
 class _ThemedIconEngine(QIconEngine):
     """Draws the icon in the colour of the current theme, so a theme change needs no new icons."""
 
