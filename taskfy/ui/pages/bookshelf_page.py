@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QPoint, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -41,6 +40,7 @@ from taskfy.ui.components.widgets import (
 from taskfy.ui.icons.icon_loader import icon
 from taskfy.ui.pages.catalog_panel import CatalogPanel
 from taskfy.ui.utils.file_picker import pick_book_file
+from taskfy.ui.utils.outside import open_book_file
 from taskfy.ui.utils.worker import run_in_background
 
 KIND_FILTERS = (
@@ -309,7 +309,7 @@ class BookshelfPage(QWidget):
         self._debounce.start()
 
     def open_file(self) -> None:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(self.book.file_path))
+        open_book_file(self, self.book.file_path)
 
     def save_progress(self, value: int) -> None:
         self.book = self.service.update_progress(self.book.id, value)

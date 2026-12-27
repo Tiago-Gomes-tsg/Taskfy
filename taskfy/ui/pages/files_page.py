@@ -20,6 +20,7 @@ from taskfy.core.errors import TaskfyError
 from taskfy.link.library import LibraryItem
 from taskfy.ui.components.empty_state import EmptyState
 from taskfy.ui.components.widgets import button, label, last_line, page_layout, row, toast
+from taskfy.ui.utils.outside import plain_tip
 from taskfy.ui.utils.worker import run_in_background
 
 logger = logging.getLogger(__name__)
@@ -199,7 +200,7 @@ class FilesPage(QWidget):
                 (item.title, KIND_NAMES[item.kind], format_size(item.size), self.places(item))
             ):
                 cell = QTableWidgetItem(text)
-                cell.setToolTip(item.name if column == 0 else text)
+                cell.setToolTip(plain_tip(item.name if column == 0 else text))
                 if column == 2:
                     cell.setTextAlignment(
                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter

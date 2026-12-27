@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QProgressBar, QWidget
 
 from taskfy.core.errors import TaskfyError, ValidationError
-from taskfy.core.models.entities import MoneyBill, MoneyEntry, MoneyGoal
+from taskfy.core.models.entities import MoneyBill, MoneyEntry, MoneyGoal, MoneySaving
 from taskfy.core.services.money_service import (
     APART,
     GOALS,
@@ -16,7 +16,6 @@ from taskfy.core.services.money_service import (
     Progress,
     categories,
     money_text,
-    plain_text,
 )
 from taskfy.core.statement import (
     LARGEST_FILE,
@@ -44,13 +43,17 @@ from taskfy.ui.components.widgets import (
     tab_bar,
     toast,
 )
+from taskfy.ui.pages.worth_panel import ALREADY, WorthPanel, line_row, saving_text
 from taskfy.ui.utils.file_picker import pick_files
+from taskfy.ui.utils.outside import plain_tip
 
 MONTHS = (
     "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro",
     "Dezembro",
 )  # fmt: skip
 SHOWN = 40
+LAST_SAVINGS = 3
+NOT_SAID = 0  # Where the money of a goal is.
 GUESS = ""
 STATEMENTS = {".ofx", ".csv", ".txt"}
 
@@ -60,12 +63,18 @@ class MoneyPage(QWidget):
 
     def __init__(self, services, parent=None):
         super().__init__(parent)
+        self.services = services
         self.money = services.money_service
+        self.worth = WorthPanel(self)
+        self.opened: set[int] = set()  # Goals that show all of their history.
         self.view = "month"
         self.month = ""  # Empty is the current one, also after midnight.
         self.shown = SHOWN
         self.tabs = tab_bar(
-            [("month", "Mês", "calendar"), ("bills", "Contas a vencer", "wallet"), ("goals", "Metas", "star")],
+            [
+                ("month", "Mês", "calendar"), ("bills", "Contas", "notification"), ("goals", "Metas", "star"),
+                ("worth", "Patrimônio", "wallet"),
+            ],
             self.open_view,
         )
         root = page_layout(self, "Finanças", *self.tabs.values())
@@ -105,23 +114,25 @@ class MoneyPage(QWidget):
         self.month_bar.setVisible(self.view == "month")
         place = self.scroll.verticalScrollBar().value()
         clear_layout(self.content)
-        {"month": self._draw_month, "bills": self._draw_bills, "goals": self._draw_goals}[self.view]()
+        {
+            "month": self._draw_month, "bills": self._draw_bills, "goals": self._draw_goals, "worth": self.worth.draw,
+        }[self.view]()  # fmt: skip
         self.content.addStretch(1)
         QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(place))
 
-    def _saved(self) -> None:
+    def saved(self) -> None:
         self.refresh()
         self.data_changed.emit()
 
-    def _change(self, action, *values) -> None:
+    def change(self, action, *values) -> None:
         try:
             action(*values)
         except TaskfyError as exc:
             toast(self, str(exc))
             return
-        self._saved()
+        self.saved()
 
-    def _empty(self, title: str, text: str, action_text: str, action) -> None:
+    def empty(self, title: str, text: str, action_text: str, action) -> None:
         empty = EmptyState(title, text, action_text)
         empty.action_requested.connect(action)
         self.content.addWidget(empty)
@@ -148,7 +159,7 @@ class MoneyPage(QWidget):
         year, number = map(int, month.split("-"))
         self.month_label.setText(f"{MONTHS[number - 1]} {year}")
         if not self.money.entries():
-            self._empty(
+            self.empty(
                 "Comece pelo que você gastou hoje",
                 "Lance à mão, ou baixe o extrato no site do banco, em OFX ou CSV, e importe aqui. "
                 "Tudo fica nos seus aparelhos: o Taskfy não pede a senha nem fala com o banco.",
@@ -185,7 +196,7 @@ class MoneyPage(QWidget):
         day = label(f"{item.day[8:]}/{item.day[5:7]}", wrap=False)
         day.setFixedWidth(44)
         title = ElidedLabel(item.title, "")
-        title.setToolTip(item.title)
+        title.setToolTip(plain_tip(item.title))
         found = row(day)
         found.addWidget(title, 1)
         for widget in (
@@ -202,14 +213,14 @@ class MoneyPage(QWidget):
             cents = abs(parse_cents(values["amount"]))
             sign = -1 if values["kind"] == "out" else 1
             self.money.save_entry(values["title"], sign * cents, values["day"], values["category"], item and item.id)
-            self._saved()
+            self.saved()
 
         guess = () if item else (("O Taskfy escolhe", GUESS),)
         open_form(
             self,
             "Editar lançamento" if item else "Novo lançamento",
             [
-                Field("amount", "Valor", plain_text(item.cents) if item else "", limit=20, hint="Ex.: 25,90"),
+                Field("amount", "Valor", item.cents if item else 0, "money", hint="Ex.: R$ 25,90"),
                 Field("title", "Descrição", item.title if item else "", limit=LONGEST_TITLE, hint="Ex.: Almoço"),
                 Field(
                     "kind", "Tipo", "in" if item and item.cents > 0 else "out", "choice",
@@ -224,7 +235,7 @@ class MoneyPage(QWidget):
     def remove_entry(self, item: MoneyEntry) -> None:
         text = "Ele não volta quando você importar o mesmo extrato." if item.bank else "Ele também sai dos outros aparelhos."
         confirm(
-            self, f"Apagar {item.title}?", text, "Apagar", lambda: self._change(self.money.remove_entry, item.id)
+            self, f"Apagar {item.title}?", text, "Apagar", lambda: self.change(self.money.remove_entry, item.id)
         )  # fmt: skip
 
     def import_statement(self) -> None:
@@ -256,7 +267,7 @@ class MoneyPage(QWidget):
             result = self.money.import_lines(found.lines, values["invert"])
             if result.added:
                 self.month = "" if last[3:] == f"{local_today():%m/%Y}" else days[-1][:7]
-            self._saved()
+            self.saved()
             toast(self, imported_text(result))
 
         choices = (("Negativos, com o sinal de menos", False), ("Positivos, como em algumas faturas", True))
@@ -276,7 +287,7 @@ class MoneyPage(QWidget):
     def _draw_bills(self) -> None:
         bills = self.money.bills()
         if not bills:
-            self._empty(
+            self.empty(
                 "Nenhuma conta a vencer",
                 "Anote as contas do mês e as parcelas. Elas aparecem no resumo do dia quando estiver perto de vencer.",
                 "Nova conta",
@@ -298,7 +309,7 @@ class MoneyPage(QWidget):
         when = f"Atrasada, venceu {format_day(due)}" if due < today else f"Vence {format_day(due)}"
         facts = [when, REPEATS[bill.repeats].lower() if bill.repeats else "", f"faltam {bill.times}" if bill.times else ""]
         title = ElidedLabel(bill.title, "SectionTitle")
-        title.setToolTip(bill.title)
+        title.setToolTip(plain_tip(bill.title))
         found = row()
         found.addWidget(title, 1)
         for widget in (
@@ -318,7 +329,7 @@ class MoneyPage(QWidget):
                 values["title"], cents, values["due"], values["repeats"], values["times"], values["category"],
                 bill and bill.id,
             )  # fmt: skip
-            self._saved()
+            self.saved()
 
         guess = () if bill else (("O Taskfy escolhe", GUESS),)
         open_form(
@@ -326,7 +337,7 @@ class MoneyPage(QWidget):
             "Editar conta" if bill else "Nova conta",
             [
                 Field("title", "Nome", bill.title if bill else "", limit=LONGEST_TITLE, hint="Ex.: Internet"),
-                Field("amount", "Valor", plain_text(bill.cents) if bill else "", limit=20, hint="Vazio, se muda todo mês"),
+                Field("amount", "Valor", bill.cents if bill else 0, "money", hint="Vazio, se muda todo mês"),
                 Field("due", "Vencimento", bill.due if bill else local_today().isoformat(), "date"),
                 Field(
                     "repeats", "Repete", bill.repeats if bill else "month", "choice",
@@ -344,7 +355,7 @@ class MoneyPage(QWidget):
     def pay(self, bill: MoneyBill) -> None:
         def save(values: dict) -> None:
             known = self.money.pay_bill(bill.id, abs(parse_cents(values["amount"])), values["day"])
-            self._saved()
+            self.saved()
             toast(self, "Conta paga. O pagamento já estava no extrato." if known else "Conta paga e lançada no mês.")
 
         open_form(
@@ -352,7 +363,7 @@ class MoneyPage(QWidget):
             f"Paguei {bill.title}",
             [
                 Field("about", "", "Só anota o pagamento que você já fez. O Taskfy não move dinheiro.", "note"),
-                Field("amount", "Valor pago", plain_text(bill.cents), limit=20, hint="Ex.: 99,90"),
+                Field("amount", "Valor pago", bill.cents, "money", hint="Ex.: R$ 99,90"),
                 Field("day", "Dia", local_today().isoformat(), "date"),
             ],
             save,
@@ -364,7 +375,7 @@ class MoneyPage(QWidget):
             f"Apagar {bill.title}?",
             "O que já foi pago continua nos lançamentos.",
             "Apagar",
-            lambda: self._change(self.money.remove_bill, bill.id),
+            lambda: self.change(self.money.remove_bill, bill.id),
         )
 
     # Goals
@@ -372,7 +383,7 @@ class MoneyPage(QWidget):
     def _draw_goals(self) -> None:
         goals = self.money.goals()
         if not goals:
-            self._empty(
+            self.empty(
                 "Nenhuma meta ainda",
                 "Junte para algo que você quer, ou defina o máximo que pretende gastar por mês em uma categoria.",
                 "Nova meta",
@@ -396,9 +407,39 @@ class MoneyPage(QWidget):
         top.addWidget(title, 1)
         if goal.kind == "save":
             top.addWidget(button("Guardar", lambda: self.put(goal), "plus"))
+            taking = button("Retirar", lambda: self.put(goal, out=True), "minus")
+            taking.setEnabled(item.cents > 0)
+            top.addWidget(taking)
         top.addWidget(button("", lambda: self.edit_goal(goal), "edit", tooltip=f"Editar {goal.name}"))
         top.addWidget(button("", lambda: self.remove_goal(goal), "delete", tooltip=f"Apagar {goal.name}"))
-        return card("", top, bar, label(goal_text(item)))[0]
+        frame, layout = card("", top, bar, label(goal_text(item)))
+        if goal.kind == "save":
+            self._draw_savings(layout, goal)
+        return frame
+
+    def _draw_savings(self, layout, goal: MoneyGoal) -> None:
+        found, places = self.money.savings(goal.id), {key: name for name, key in self.worth.places()}
+        for item in found if goal.id in self.opened else found[:LAST_SAVINGS]:
+            layout.addLayout(
+                line_row(
+                    item.day, saving_text(item, places), money_text(item.cents, plus=True),
+                    button("", lambda item=item: self.put(goal, item), "edit", tooltip="Editar este lançamento"),
+                    button("", lambda item=item: self.remove_saving(item), "delete", tooltip="Apagar este lançamento"),
+                )
+            )  # fmt: skip
+        if len(found) > LAST_SAVINGS:
+            text = "Mostrar menos" if goal.id in self.opened else f"Ver os {len(found)} lançamentos"
+            layout.addLayout(row(button(text, lambda: self._toggle(goal.id)), 1))
+
+    def _toggle(self, goal_id: int) -> None:
+        self.opened ^= {goal_id}
+        self.refresh()
+
+    def remove_saving(self, item: MoneySaving) -> None:
+        text = f"{money_text(item.cents)}{f', {item.note}' if item.note else ''}. O total da meta muda."
+        confirm(
+            self, "Apagar este lançamento?", text, "Apagar", lambda: self.change(self.money.remove_saving, item.id)
+        )
 
     def edit_goal(self, goal: MoneyGoal | None = None) -> None:
         def save(values: dict) -> None:
@@ -406,39 +447,54 @@ class MoneyPage(QWidget):
                 goal.kind if goal else values["kind"], abs(parse_cents(values["amount"])), values.get("name", ""),
                 values.get("category", ""), goal and goal.id,
             )  # fmt: skip
-            self._saved()
+            self.saved()
 
-        amount = Field("amount", "Valor", plain_text(goal.cents) if goal else "", limit=20, hint="Ex.: 1.500,00")
+        amount = Field("amount", "Valor", goal.cents if goal else 0, "money", hint="Ex.: R$ 1.500,00")
         name = Field("name", "Nome", goal.name if goal else "", limit=60, hint="Para juntar. Ex.: Viagem")
         limit = _category_field(goal.category if goal else "", ("Tudo o que gasto", ""), title="Categoria do limite")
         kind = Field("kind", "Tipo", "save", "choice", options=tuple((text, key) for key, text in GOALS.items()))
         fields = [kind, amount, name, limit] if not goal else [name, amount] if goal.kind == "save" else [amount, limit]
         open_form(self, "Editar meta" if goal else "Nova meta", fields, save)
 
-    def put(self, goal: MoneyGoal) -> None:
-        def save(values: dict) -> None:
-            cents = abs(parse_cents(values["amount"]))
-            self.money.put_in_goal(goal.id, cents if values["way"] == "in" else -cents)
-            self._saved()
+    def put(self, goal: MoneyGoal, item: MoneySaving | None = None, out: bool = False) -> None:
+        """Put money in a goal, or take it out. With `item`, change what was already written."""
+        out = item.cents < 0 if item else out
+        # The next one goes to the same place as the last.
+        last = item or next(iter(self.money.savings(goal.id)), None)
+        where = (last.place_id or (ALREADY if last.counted else NOT_SAID)) if last else NOT_SAID
 
-        ways = (("Guardar", "in"), ("Tirar", "out"))
+        def save(values: dict) -> None:
+            cents, chosen = abs(parse_cents(values["amount"])), values["place"]
+            self.money.put_in_goal(
+                goal.id, -cents if out else cents, values["note"], values["day"], chosen if chosen > 0 else None,
+                chosen == ALREADY, item and item.id,
+            )  # fmt: skip
+            self.saved()
+
+        hint = "Ex.: Reparo do banheiro" if out else "Ex.: Sobrou da compra do mês"
+        nowhere = "Sem dizer onde"
         open_form(
             self,
-            goal.name,
+            f"{'Retirar de' if out else 'Guardar em'} {goal.name}",
             [
-                Field("amount", "Valor", "", limit=20, hint="Ex.: 100"),
-                Field("way", "O que fazer", "in", "choice", options=ways),
+                Field("amount", "Valor", item.cents if item else 0, "money", hint="Ex.: R$ 500,00"),
+                Field("note", "Motivo" if out else "Descrição", item.note if item else "", limit=LONGEST_TITLE, hint=hint),
+                Field("day", "Dia", item.day if item else local_today().isoformat(), "date"),
+                Field(
+                    "place", "De onde sai" if out else "Onde fica", where, "choice",
+                    options=((nowhere, NOT_SAID), *self.worth.places(), ("Já está nos valores que anotei", ALREADY)),
+                ),
             ],
             save,
-        )
+        )  # fmt: skip
 
     def remove_goal(self, goal: MoneyGoal) -> None:
         confirm(
             self,
             f"Apagar {goal.name}?",
-            "Os lançamentos do mês não mudam.",
+            "O histórico da meta some. O dinheiro que você disse onde está continua lá, no Patrimônio.",
             "Apagar",
-            lambda: self._change(self.money.remove_goal, goal.id),
+            lambda: self.change(self.money.remove_goal, goal.id),
         )
 
 

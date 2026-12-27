@@ -22,6 +22,7 @@ class Started:
     model: str = ""
     models: tuple[tuple[str, str], ...] = ()  # (id, name)
     commands: tuple[Command, ...] = ()
+    mode: str = ""  # The one in use, when the program says so. It may refuse the one that was asked for.
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,21 @@ class Tokens:
 
 
 @dataclass(frozen=True)
+class Limit:
+    """How much of the plan was used in one window of time."""
+
+    kind: str  # five_hour, seven_day or another name the server gives
+    percent: float
+    resets_at: str = ""  # ISO, in UTC
+    state: str = ""  # warning when it is close and over when it ended, as the server says
+
+
+@dataclass(frozen=True)
+class LimitsSeen:
+    limits: tuple[Limit, ...]
+
+
+@dataclass(frozen=True)
 class TurnFinished:
     usage: tuple[Tokens, ...] = ()
     # True when `usage` counts the whole conversation, not only this turn.
@@ -108,7 +124,7 @@ class Closed:
 
 Event = (
     Started | TextDelta | TextBlock | ToolStarted | ToolFinished
-    | PermissionAsked | PermissionWithdrawn | TurnFinished | Closed
+    | PermissionAsked | PermissionWithdrawn | LimitsSeen | TurnFinished | Closed
 )  # fmt: skip
 
 
@@ -121,11 +137,15 @@ class Launch:
     fork: bool = False  # Go on from a copy of `session_id`, which stays as it is.
     agent: str = ""  # Name of an agent of the user, see profiles.py.
     model: str = ""
-    mode: str = "ask"  # ask, edits or plan
+    mode: str = "ask"  # ask, edits, plan, auto or free
     instructions: str = ""
+    chrome: bool = False  # Use the user's own Chrome, through the extension of Claude.
     reads: str = ""  # One more folder it may read: the attachments.
     # Command that starts the Taskfy tools (MCP over stdio), and its environment.
     tools_command: list[str] = field(default_factory=list)
     tools_env: dict[str, str] = field(default_factory=dict)
+    # The folder may have hooks and servers of its own, which run without asking.
+    trusted: bool = True
+    kept: tuple[str, ...] = ()  # Files that the user keeps from every AI.
     # Whether the user already agreed to a Taskfy tool that would ask. Asked each time.
-    may: Callable[[str], bool] = lambda _name: False
+    may: Callable[[str, dict], bool] = lambda _name, _fields: False

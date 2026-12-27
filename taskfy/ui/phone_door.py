@@ -17,6 +17,7 @@ from taskfy.link.errors import LinkError
 from taskfy.link.http import StreamReply
 from taskfy.link.phones import Phones
 from taskfy.ui.door import Door
+from taskfy.ui.image_utils import read_image
 from taskfy.ui.utils.worker import run_in_background
 
 CLIP = "phone.clip"
@@ -29,6 +30,11 @@ _WINDOWS = 'application/x-qt-windows-mime;value="{}"'
 _SECRET = [_WINDOWS.format(name) for name in ("ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore")]
 _HISTORY = [_WINDOWS.format(name) for name in ("CanIncludeInClipboardHistory", "CanUploadToCloudClipboard")]
 _LINK = re.compile(r"https?://\S+")
+
+
+def need_phone(link, device_id: str) -> None:
+    if not any(peer.device_id == device_id and peer.kind == "phone" for peer in link.devices()):
+        raise LinkError("Isto é só para celulares.", 403)
 
 
 def is_secret(mime: QMimeData) -> bool:
@@ -70,7 +76,7 @@ class PhoneDoor(Door):
         routes = self.link.routes
         routes.add("POST", "/celular/ligacao", self._serve_line)
         routes.add("POST", "/celular/copiar", self._here(self._take_text))
-        routes.add("POST", "/celular/copiar/imagem", self._here(self._take_image))
+        routes.add("POST", "/celular/copiar/imagem", self._away(self._take_image))
         routes.add("GET", "/celular/imagem/<name>", self._away(self._give_image))
         QGuiApplication.clipboard().dataChanged.connect(self._clipboard_changed)
 
@@ -88,6 +94,8 @@ class PhoneDoor(Door):
 
     def turn(self, key: str, on: bool) -> None:
         self._settings.set_bool(key, on)
+        if key == CLIP and not on:
+            self.phones.drop_copied()
         self.phones.review()
         self.changed.emit()
 
@@ -101,8 +109,10 @@ class PhoneDoor(Door):
         self.changed.emit()
 
     def _serve_line(self, request) -> dict:
+        need_phone(self.link, request.device_id)
         self.link.saw(request.device_id)
-        return self.phones.answer(request.device_id, request.json())
+        # The phone may be with the app closed, so it also learns here which computers left the group.
+        return self.phones.answer(request.device_id, request.json()) | {"removed": self.link.store.removed()}
 
     def _hear(self, subject: str, value: object) -> None:
         if subject == "result":
@@ -206,6 +216,7 @@ class PhoneDoor(Door):
         QGuiApplication.clipboard().setMimeData(mime)
 
     def _take_text(self, request) -> dict:
+        need_phone(self.link, request.device_id)
         text = request.json().get("text")
         if not isinstance(text, str) or not text.strip():
             raise ValidationError("Não há texto para copiar.")
@@ -221,11 +232,16 @@ class PhoneDoor(Door):
         return {}
 
     def _take_image(self, request) -> dict:
-        image = QImage.fromData(request.body)
-        if image.isNull():
+        need_phone(self.link, request.device_id)
+        image = read_image(request.body, ("jpeg", "png"))
+        if image.isNull() or image.width() * image.height() > MAX_PIXELS:
             raise ValidationError("O computador não reconheceu esta imagem.")
-        mime = QMimeData()
-        mime.setImageData(image)
-        self._place(mime)
+
+        def place() -> None:
+            mime = QMimeData()
+            mime.setImageData(image)
+            self._place(mime)
+
+        self._in_interface(place)
         self.said.emit(f"Foto de {self._name(request.device_id)}: use Ctrl+V para colar.", "")
         return {}

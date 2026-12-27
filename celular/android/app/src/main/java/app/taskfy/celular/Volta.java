@@ -1,8 +1,7 @@
 package app.taskfy.celular;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -52,8 +51,7 @@ final class Volta implements AutoCloseable {
                 throw new IOException("A conexão foi cancelada.", error);
             }
             try (Socket socket = pedido) {
-                socket.setSoTimeout(5000);
-                String linha = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII), 8192).readLine();
+                String linha = linha(socket);
                 Map<String, String> campos = campos(linha);
                 boolean certo = campos != null && MessageDigest.isEqual(estado.getBytes(StandardCharsets.UTF_8), campos.getOrDefault("state", "").getBytes(StandardCharsets.UTF_8));
                 String codigo = certo ? campos.getOrDefault("code", "") : "";
@@ -63,6 +61,22 @@ final class Volta implements AutoCloseable {
                 // Um pedido quebrado não encerra a espera.
             }
         }
+    }
+
+    /** A primeira linha do pedido, sem deixar que ele demore ou cresça sem fim. */
+    private static String linha(Socket socket) throws IOException {
+        long fim = System.nanoTime() / 1_000_000 + 5000;
+        StringBuilder text = new StringBuilder();
+        InputStream input = socket.getInputStream();
+        while (text.length() < 8192) {
+            int falta = (int) (fim - System.nanoTime() / 1_000_000);
+            if (falta <= 0) return null;
+            socket.setSoTimeout(falta);
+            int next = input.read();
+            if (next < 0 || next == '\n') return text.toString().trim();
+            text.append((char) next);
+        }
+        return null;
     }
 
     private static Map<String, String> campos(String linha) throws IOException {

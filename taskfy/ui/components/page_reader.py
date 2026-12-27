@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel, QScrollArea, QVBoxLa
 from taskfy.core.errors import TaskfyError
 from taskfy.core.models.entities import Book
 from taskfy.ui.components.widgets import button, label, last_line, row
+from taskfy.ui.image_utils import read_image
 from taskfy.ui.utils.worker import run_in_background
 
 CACHED_PAGES = 6
@@ -135,7 +136,7 @@ class PageReader(QWidget):
         opened, book = self._opened, self.book
 
         def read() -> QImage:
-            image = QImage.fromData(self.service.page(book, index))
+            image = read_image(self.service.page(book, index))
             if image.isNull():
                 raise ValueError("Esta página não é uma imagem que o Taskfy consiga abrir.")
             return image

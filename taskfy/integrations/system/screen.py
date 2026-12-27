@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import sys
 from ctypes import byref, c_int, c_uint32, c_void_p, wintypes
 from dataclasses import dataclass
@@ -23,6 +24,11 @@ _DESKTOP_READ = 0x0001
 # Of the token of a process.
 _QUERY_LIMITED, _TOKEN_QUERY, _ELEVATION = 0x1000, 0x0008, 20
 _DENIED = 5
+_POINTERS = {
+    32512: "arrow", 32513: "text", 32514: "wait", 32515: "cross", 32649: "hand", 32650: "busy", 32648: "no",
+    32646: "move", 32644: "sides", 32645: "ends", 32642: "falling", 32643: "rising",
+}  # fmt: skip
+SAME = object()  # What a grabber answers when nothing changed since its last image.
 
 
 @dataclass(frozen=True)
@@ -36,6 +42,10 @@ class Monitor:
 
 class _Info(ctypes.Structure):
     _fields_ = (("size", wintypes.DWORD), ("area", wintypes.RECT), ("work", wintypes.RECT), ("flags", wintypes.DWORD))
+
+
+class _Cursor(ctypes.Structure):
+    _fields_ = (("size", wintypes.DWORD), ("flags", wintypes.DWORD), ("handle", c_void_p), ("spot", wintypes.POINT))
 
 
 class _Bitmap(ctypes.Structure):
@@ -54,6 +64,8 @@ def _user32() -> ctypes.WinDLL:
     user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     user32.OpenInputDesktop.restype = c_void_p
     user32.CloseDesktop.argtypes = [c_void_p]
+    user32.GetCursorInfo.argtypes = [ctypes.POINTER(_Cursor)]
+    user32.LoadCursorW.argtypes, user32.LoadCursorW.restype = [c_void_p, c_void_p], c_void_p
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     return user32
@@ -102,6 +114,21 @@ def cursor() -> tuple[int, int] | None:
     return None
 
 
+def pointer() -> str:
+    """The drawing of the mouse, among the ones that every system has. Any other counts as the arrow."""
+    if not WINDOWS:
+        return "arrow"
+    user32 = _user32()
+    now = _Cursor(size=ctypes.sizeof(_Cursor))
+    if not user32.GetCursorInfo(byref(now)) or not now.handle:
+        return "arrow"
+    for number, name in _POINTERS.items():
+        # Windows keeps one of each and gives the same back, even after the person changes the drawings.
+        if user32.LoadCursorW(None, c_void_p(number)) == now.handle:
+            return name
+    return "arrow"
+
+
 def out_of_reach() -> bool:
     """Whether the lock screen or the administrator prompt is in front. No program sees or touches them."""
     if not WINDOWS:
@@ -112,6 +139,33 @@ def out_of_reach() -> bool:
         return True
     user32.CloseDesktop(desktop)
     return False
+
+
+def own_processes() -> set[int]:
+    return {os.getpid()}
+
+
+def owner_at(x: int, y: int) -> int:
+    """The program whose window is at this point of the whole desktop, or 0."""
+    if not WINDOWS:
+        return 0
+    user32 = _user32()
+    user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+    return _owner(user32, user32.WindowFromPoint(wintypes.POINT(x, y)))
+
+
+def front_owner() -> int:
+    """The program that receives what is typed, or 0."""
+    if not WINDOWS:
+        return 0
+    user32 = _user32()
+    return _owner(user32, user32.GetForegroundWindow())
+
+
+def _owner(user32, handle) -> int:
+    process = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(handle, byref(process))
+    return process.value
 
 
 def front_is_administrator() -> bool:
@@ -190,6 +244,16 @@ class Grabber:
             self._gdi.DeleteObject(self._bitmap)
             self._gdi.DeleteDC(self._memory)
             self._bitmap = None
+
+
+def open_grabber(monitor: Monitor):
+    """The one that asks the graphics card for what changed, or the common one where that does not work."""
+    from taskfy.integrations.system.duplication import Duplicator
+
+    try:
+        return Duplicator(monitor)
+    except OSError:
+        return Grabber(monitor)
 
 
 # What goes over the network

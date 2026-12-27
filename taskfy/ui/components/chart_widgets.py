@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from taskfy.ui import motion
 from taskfy.ui.themes import theme
+from taskfy.ui.utils.outside import plain_tip
 
 Row = tuple[str, float, str]
 
@@ -61,7 +62,7 @@ class _BarChart(QWidget):
         self._hover(next((i for i, area in enumerate(self._areas) if area.contains(position)), -1))
         if self._hovered >= 0:
             name, _value, text = self.rows[self._hovered]
-            QToolTip.showText(event.globalPosition().toPoint(), f"{name}: {text}", self)
+            QToolTip.showText(event.globalPosition().toPoint(), plain_tip(f"{name}: {text}"), self)
         else:
             QToolTip.hideText()
 

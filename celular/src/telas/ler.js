@@ -94,7 +94,7 @@ function options(repository) {
 
 function askPassword(repository) {
   const password = input({ type: 'password', autocomplete: 'off' })
-  const panel = sheet('Senha do repositório', field(`Senha de ${repository.username}`, password, 'Ela fica só neste celular.'),
+  const panel = sheet('Senha do repositório', field(`Senha de ${repository.username}`, password, `Ela fica só neste celular e vai para ${repository.url}`),
     button('Guardar', async () => {
       await setSecret(`repository:${repository.url}`, password.value)
       panel.close()
@@ -120,7 +120,7 @@ async function renderFeed(place, repository, index) {
   // A tela aparece logo, e o site responde depois.
   const load = async () => {
     try {
-      page.feed ??= page.search ? await catalogo.search(page.search, page.text, login) : await catalogo.openFeed(page.url, login)
+      page.feed ??= page.search ? await catalogo.search(page.search, page.text, login, repository.url) : await catalogo.openFeed(page.url, login, repository.url)
       wait.remove()
       const { feed } = page
       if (feed.search) list.before(searchBox(feed))
@@ -139,10 +139,10 @@ async function renderFeed(place, repository, index) {
   }
   const show = (feed) => {
     list.append(...feed.entries.map((item) => row({
-      picture: cover(item.cover, login), title: item.title, detail: item.author || (!item.downloads.length && !item.pages ? item.summary : ''),
+      picture: cover(item.cover, login, 'book', repository.url), title: item.title, detail: item.author || (!item.downloads.length && !item.pages ? item.summary : ''),
       onclick: () => (item.feed && !item.downloads.length && !item.pages ? openPage(repository, { url: item.feed, title: item.title }, index) : details(repository, item, index)) })))
     more.replaceChildren(feed.next ? button('Mostrar mais', async () => {
-      const following = await catalogo.openFeed(feed.next, login)
+      const following = await catalogo.openFeed(feed.next, login, repository.url)
       feed.entries.push(...following.entries)
       feed.next = following.next === feed.next ? '' : following.next
       list.replaceChildren()
@@ -173,7 +173,7 @@ async function details(repository, item, index) {
     const listening = await ponte.onProgress((step) => { if (step.id === id) status.textContent = step.percent < 0 ? 'Baixando…' : `Baixando, ${step.percent}%` })
     try {
       const name = `${item.title.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 120) || 'livro'}.${kind}`
-      const sha256 = await ponte.webDownload({ url, login, id, name, kind: 'book', title: item.title })
+      const sha256 = await ponte.webDownload({ url, login, home: repository.url, id, name, kind: 'book', title: item.title })
       await dados.set('saved', { ...dados.get('saved', {}), [mark(kind)]: sha256 })
       conexao.filesChanged()
       if (panel.dialog.open) read(sha256)

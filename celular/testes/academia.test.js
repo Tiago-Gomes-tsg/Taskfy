@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import { after, before, test } from 'node:test'
 import * as academia from '../src/academia.js'
 import * as conexao from '../src/conexao.js'
+import * as conquistas from '../src/conquistas.js'
+import * as corpo from '../src/corpo.js'
 import * as dados from '../src/dados.js'
 import * as voz from '../src/voz/voz.js'
 import { startBridge, startPc } from './pc.js'
@@ -109,4 +111,62 @@ test('a voz dela é a mesma nos dois aparelhos', async () => {
   await conexao.sync()
   assert.deepEqual(voz.settings(), { speed: 90, pitch: 70, robot: 40 })
   assert.equal(dados.list('voice').length, 1)
+})
+
+test('subir a carga dá conquista, e desfazer corrige o peso e a meta', async () => {
+  const uid = await academia.saveExercise({ name: 'Terra', muscle: 'Costas', notes: ' Pés juntos ' })
+  assert.equal(dados.find(uid).notes, 'Pés juntos')
+  await past(uid, 5, 10, 80)
+  await past(uid, 2, 10, 75)
+  await conquistas.create({ area: 'gym', title: 'Cem no terra', measure: 'gym.load', subject: 'terra', target: 100 })
+  await conquistas.fresh('gym')
+  await academia.setLoad(uid, 120)
+  assert.deepEqual((await conquistas.fresh('gym')).map((item) => item.title).sort(), ['Cem no terra', 'Terra: 120 kg'])
+  const [record] = conquistas.earned('gym').filter((item) => item.fix && item.title.startsWith('Terra'))
+  assert.deepEqual([record.detail, record.fix.value], ['40 kg acima do recorde anterior, de 80 kg', 75])
+  await conquistas.undo(record)
+  assert.deepEqual(academia.bests().get(uid).map((item) => item.value), [80, 75])
+  assert.deepEqual(conquistas.waiting('gym').map((item) => item.progressText), ['80 de 100 kg'])
+
+  await academia.log(uid, 5, 820)
+  await academia.log(uid, 5, 82.5)
+  await conquistas.undo(conquistas.earned('gym').find((item) => item.title === 'Terra: 820 kg'), 85)
+  assert.ok(conquistas.earned('gym').some((item) => item.title === 'Terra: 85 kg'))
+  await dados.erase(...academia.today().filter((item) => item.exercise_id === uid).map((item) => item.uid))
+})
+
+test('a sugestão sobe a carga só quando tudo foi feito', async () => {
+  const uid = await academia.saveExercise({ name: 'Rosca martelo', muscle: 'Bíceps' })
+  await past(uid, 3, 10, 12)
+  assert.equal(academia.suggestion({ exercise_id: uid, sets: 2, reps: 10 }), null)
+  await past(uid, 3, 10, 12)
+  assert.equal(academia.suggestion({ exercise_id: uid, sets: 2, reps: 10 }), 14.5)
+  await academia.setLoad(uid, 14)
+  assert.deepEqual(academia.guess(uid), { weight: 14, reps: 10 })
+  assert.equal(academia.suggestion({ exercise_id: uid, sets: 2, reps: 10 }), null)
+})
+
+test('medidas, foto, carga e metas chegam iguais ao computador', async () => {
+  const [exercise] = academia.exercises()
+  await academia.setPhoto(exercise.uid, 'data:image/jpeg;base64,/9j/AAAA')
+  assert.equal(academia.photoOf(exercise.uid), 'data:image/jpeg;base64,/9j/AAAA')
+  await assert.rejects(academia.setPhoto(exercise.uid, 'data:image/svg+xml;base64,PHN2Zz4='), /foto/)
+  await corpo.save({ height: 180, weight: 81 }, '2026-01-10')
+  await corpo.save({ weight: 80.5 }, '2026-01-10')
+  await assert.rejects(corpo.save({ weight: 80, height: 1.8 }), /Altura/)
+  assert.equal(corpo.massIndex(corpo.history()), 24.8)
+  await conexao.sync()
+  const [loads, photos, body, earned, waiting] = await pc.run('gym_more')
+  assert.deepEqual([loads.length, photos, body], [1, [6], { height: [180], weight: [80.5] }])
+  assert.deepEqual(earned, conquistas.earned('gym').map((item) => item.title).sort())
+  assert.deepEqual(waiting, conquistas.waiting('gym').map((item) => [item.title, item.progressText]))
+  await academia.setPhoto(exercise.uid, null)
+  await conexao.sync()
+  assert.deepEqual((await pc.run('gym_more'))[1], [])
+})
+
+test('as medidas do corpo são as mesmas do computador', () => {
+  const source = fs.readFileSync(new URL('../../taskfy/core/services/body_service.py', import.meta.url), 'utf8')
+  const there = [...source.matchAll(/Size\("(\w+)", "([^"]+)", "([^"]+)", (\d+), (\d+)\)/g)].map(([, ...item]) => item.join())
+  assert.deepEqual(corpo.SIZES.map((item) => Object.values(item).join()), there)
 })

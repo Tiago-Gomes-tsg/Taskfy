@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThreadPool, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QImage, QPixmap
+from PySide6.QtCore import Qt, QThreadPool, Signal
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -39,7 +39,9 @@ from taskfy.ui.components.widgets import (
     toast,
 )
 from taskfy.ui.icons.icon_loader import icon
+from taskfy.ui.image_utils import read_image
 from taskfy.ui.utils.file_picker import pick_folder
+from taskfy.ui.utils.outside import open_site
 from taskfy.ui.utils.worker import run_in_background
 
 COVER_SIZE = (96, 54)
@@ -196,7 +198,7 @@ class AnimePage(QWidget):
         ratio = self.devicePixelRatioF()
 
         def read() -> QImage:
-            image = QImage.fromData(self.service.cover(series))
+            image = read_image(self.service.cover(series))
             if image.isNull():
                 return image
             width, height = (round(side * ratio) for side in COVER_SIZE)
@@ -478,7 +480,7 @@ class AnimePage(QWidget):
             self.show_view("series")
 
     def _browse(self, url: str) -> None:
-        QDesktopServices.openUrl(QUrl(url))
+        open_site(url)
 
 
 def _progress(series: AnimeSeries) -> str:

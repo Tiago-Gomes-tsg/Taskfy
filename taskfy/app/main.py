@@ -9,6 +9,7 @@ if __package__ in {None, ""}:
 
 from dotenv import load_dotenv
 
+from taskfy import __version__
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig, project_root
 from taskfy.app.logging_config import log_unhandled
@@ -43,7 +44,12 @@ def main() -> int:
     config = AppConfig.load()
     instance = SingleInstance(config.data_dir)
     if not instance.acquire():
-        return 0
+        if startup.FLAG in sys.argv[1:] or not instance.running.should_give_way(__version__):
+            return 0
+        from taskfy.ui.old_version import OldVersion
+
+        if not OldVersion(instance.running, __version__, config.db_path).exec() or not instance.acquire():
+            return 0
 
     services = build_services(config)
     services.reading_service.add_ready_catalogs()

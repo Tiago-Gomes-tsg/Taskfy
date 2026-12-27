@@ -130,7 +130,8 @@ class Source:
         return True
 
     def changes(self) -> list[Change]:
-        self._git("add", "-A")
+        # Also what .gitignore hides: the tests would load it.
+        self._git("add", "-A", "-f")
         listing = self._git("diff", "--cached", "--no-renames", "--name-status", "-z").split("\0")
         found = []
         for status, path in zip(listing[::2], listing[1::2], strict=False):
@@ -139,6 +140,17 @@ class Source:
             after = None if status == "D" else file.read_bytes().decode("utf-8", "replace")
             found.append(Change(path, before, after))
         return found
+
+    def sweep(self) -> None:
+        """Remove what the tests left behind. The change itself is already in the index."""
+        self._git("clean", "-q", "-f", "-d", "-x")
+
+    def lines(self, commit: str, path: str) -> int:
+        """How many lines a file of the code has, or 0 when it does not exist."""
+        try:
+            return len(self._git("show", f"{commit}:{path}").splitlines())
+        except SourceError:
+            return 0
 
     def undo(self, paths: list[str]) -> None:
         for path in paths:

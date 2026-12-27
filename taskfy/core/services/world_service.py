@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
-from taskfy.core.errors import TaskfyError, ValidationError
+from taskfy.core.errors import IntegrationUnavailableError, TaskfyError, ValidationError
 from taskfy.core.services.settings_service import SettingsService
 from taskfy.core.time_utils import local_today
 from taskfy.integrations import forecast
@@ -61,9 +61,10 @@ class WorldService:
     def __init__(self, settings: SettingsService, folder: Path, get: Callable[..., bytes] | None = None):
         self.settings = settings
         self.folder = folder
-        self._get = get or (lambda *args: client.get(*args))
+        self._site = get or (lambda *args: client.get(*args))
         self._norway: tuple[str, float] = ("", 0.0)
         self._files = threading.Lock()
+        self._turns: dict[str, threading.Lock] = {}  # One request at a time for each thing.
         self._refused: dict[str, tuple[float, str]] = {}  # Until when each site is not asked again.
 
     @cached_property
@@ -72,6 +73,11 @@ class WorldService:
         from taskfy.integrations.world import sources
 
         return sources
+
+    def _get(self, *args) -> bytes:
+        if self.settings.get_bool("privacy.offline_mode") or self.settings.get_bool("privacy.block_external"):
+            raise IntegrationUnavailableError("O modo offline está ligado. Desligue em Configurações, Privacidade.")
+        return self._site(*args)
 
     # Choices of the user
 
@@ -106,10 +112,14 @@ class WorldService:
             raise ValidationError("Preencha os dois campos.")
         self._norway_token(client_id, secret)
         self.settings.set_secret(NORWAY_SECRET, json.dumps([client_id, secret]))
+        self._refused.pop("ships-norway", None)
 
     def remove_norway(self) -> None:
         self._norway = ("", 0.0)
         self.settings.delete_secret(NORWAY_SECRET)
+        self._refused.pop("ships-norway", None)
+        with suppress(OSError):
+            (self.folder / "ships-norway.dat").unlink()
 
     def forecast(self, place: dict) -> forecast.Forecast:
         """Today in one city, kept for an hour. A copy of another day is not today's weather."""
@@ -139,7 +149,8 @@ class WorldService:
         }[key]()
 
     def planes(self, place: tuple[float, float] | None) -> Points:
-        """Planes around a place, or the military ones of the whole world."""
+        """Planes around a place, or the military ones of the whole world. The place goes out only to the degree."""
+        place = (float(round(place[0])), float(round(place[1]))) if place else None
         url = self.sources.PLANES_NEAR.format(lon=place[0], lat=place[1]) if place else self.sources.PLANES_MILITARY
         return self.sources.planes(self._get(url), time.time())
 
@@ -154,6 +165,10 @@ class WorldService:
 
     def weather(self, hours: int = 0) -> Snapshot:
         """Forecast for `hours` from now."""
+        with self._turn(f"weather-{hours}"):
+            return self._weather(hours)
+
+    def _weather(self, hours: int) -> Snapshot:
         now = time.time()
         target = now + hours * HOUR
         name = f"weather-{hours}"
@@ -162,6 +177,7 @@ class WorldService:
         # A forecast is good while its hour is the nearest one published.
         if data is None or abs(valid - target) > 1.6 * HOUR:
             try:
+                self._check_refused(name)
                 for back in range(4):
                     url, moment = self.sources.weather_run(target, now, back)
                     try:
@@ -173,6 +189,7 @@ class WorldService:
                         continue
                 raise ValidationError("A NOAA ainda não publicou esta previsão.")
             except TaskfyError as exc:
+                self._refuse(name, exc)
                 if data is None:
                     raise
                 problem = str(exc)
@@ -237,10 +254,13 @@ class WorldService:
         return self.sources.Snapshot(points, taken, " ".join(problems), notes)
 
     def _ships_norway(self) -> Points:
-        value, until = self._norway
-        if time.time() > until:
-            value = self._norway_token(*json.loads(self.settings.get_secret(NORWAY_SECRET) or "[]"))
-        return self.sources.ships_norway(self._get(self.sources.SHIPS_NORWAY, {"Authorization": f"Bearer {value}"}))
+        def ask(url: str) -> bytes:
+            value, until = self._norway
+            if time.time() > until:
+                value = self._norway_token(*json.loads(self.settings.get_secret(NORWAY_SECRET) or "[]"))
+            return self._get(url, {"Authorization": f"Bearer {value}"})
+
+        return self.sources.ships_norway(self._fetch("ships-norway", self.sources.SHIPS_NORWAY, 2 * MINUTE, ask)[0])
 
     def _norway_token(self, client_id: str, secret: str) -> str:
         fields = {"client_id": client_id, "client_secret": secret, "scope": "ais", "grant_type": "client_credentials"}
@@ -250,22 +270,36 @@ class WorldService:
 
     # Copies on disk
 
-    def _fetch(self, name: str, url: str, every: float) -> tuple[bytes, float, str]:
+    def _turn(self, name: str) -> threading.Lock:
+        with self._files:
+            return self._turns.setdefault(name, threading.Lock())
+
+    def _check_refused(self, name: str) -> None:
+        until, message = self._refused.get(name, (0.0, ""))
+        if time.time() < until:
+            raise ValidationError(message)
+
+    def _refuse(self, name: str, exc: TaskfyError) -> None:
+        """A site that refuses is left alone for a while: CelesTrak blocks who insists."""
+        if isinstance(exc, ValidationError) and self._refused.get(name, (0.0, ""))[0] < time.time():
+            self._refused[name] = (time.time() + 15 * MINUTE, str(exc))
+
+    def _fetch(
+        self, name: str, url: str, every: float, ask: Callable[[str], bytes] | None = None
+    ) -> tuple[bytes, float, str]:
         """The answer of a site, its time, and the problem when it is an old copy."""
+        with self._turn(name):
+            return self._fetch_alone(name, url, every, ask or self._get)
+
+    def _fetch_alone(self, name: str, url: str, every: float, ask: Callable[[str], bytes]) -> tuple[bytes, float, str]:
         kept, at = self._kept(name)
         if kept is not None and 0 <= time.time() - at < every:
             return kept, at, ""
         try:
-            until, message = self._refused.get(name, (0.0, ""))
-            if time.time() < until:
-                raise ValidationError(message)
-            try:
-                data = self._get(url)
-            except ValidationError as exc:
-                # A site that refuses is left alone for a while: CelesTrak blocks who insists.
-                self._refused[name] = (time.time() + 15 * MINUTE, str(exc))
-                raise
+            self._check_refused(name)
+            data = ask(url)
         except TaskfyError as exc:
+            self._refuse(name, exc)
             if kept is None:
                 raise
             return kept, at, str(exc)

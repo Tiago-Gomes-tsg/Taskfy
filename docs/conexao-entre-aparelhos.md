@@ -34,22 +34,29 @@ with services.link.request(device_id, "POST", "/agente/mensagem", {"texto": "oi"
 
 ## Quem entra
 
-1. Um aparelho do grupo mostra um código de 12 letras e números, que vale 10 minutos, uma vez e no máximo 5 tentativas.
+1. Um aparelho do grupo mostra um código de 12 letras e números, que vale 10 minutos, uma vez e no máximo 50 tentativas.
 2. O aparelho novo prova que conhece o código, e o outro também. As provas incluem os certificados que cada um viu, então alguém no meio da conexão não consegue entrar.
-   Na mesma rede também dá para entrar sem código (`taskfy/link/knock.py`): o aparelho pede, o computador mostra o nome dele com o botão Permitir, e nada é entregue antes do clique. As duas telas mostram um número de 6 dígitos feito com os certificados que cada lado viu, e ele é diferente se houver alguém no meio. Só endereços da rede local podem pedir, um pedido por vez, e uma recusa fecha a porta por 1 minuto.
+   Na mesma rede também dá para entrar sem código (`taskfy/link/knock.py`): o aparelho pede, o computador mostra o nome dele com o botão Permitir, e nada é entregue antes do clique. As duas telas mostram um número de 6 dígitos feito com os certificados que cada lado viu, e ele é diferente se houver alguém no meio. Os dois lados esperam a pessoa confirmar que o número é igual. Só endereços da rede local podem pedir, um pedido por vez, e uma recusa fecha a porta por 1 minuto.
 3. Os dois guardam a impressão digital do certificado do outro e uma senha só deles. Toda conexão usa TLS, e nada é enviado antes de a impressão digital conferir.
 4. Quem já é do grupo apresenta o novo aparelho aos demais. Um aparelho removido é recusado na hora por quem o removeu, e pelos outros assim que eles sincronizarem.
+5. Cada aparelho guarda quem trouxe os outros (`brought`). Ao remover um, a página mostra os que entraram por ele, para saírem juntos. De quem já estava no grupo antes disso existir, a origem não é conhecida.
+6. Uma remoção contada por outro computador vale na hora, mas pode ser desfeita aqui por 30 dias (`taken_out` e `bring_back`; no celular, `takenOut` e `bringBack`). A volta tem data mais nova que a remoção, então os demais também a aceitam. Um celular não remove ninguém do grupo.
 
-A identidade e as senhas ficam em `secrets`, fora do backup. A porta é a 47810 (TCP), e a descoberta na rede local usa a 47811 (UDP). A conexão vem desligada.
+A identidade e as senhas ficam em `secrets`, fora do backup. No Windows, a chave que abre as senhas é protegida para o usuário do Windows, então uma cópia da pasta não abre em outra conta ou outro computador. Depois da atualização, só esta versão ou uma mais nova abre as senhas. Quem ainda não provou ser do grupo tem poucos lugares e 20 segundos para isso (`_Guests`, em `taskfy/link/http.py`), e as datas de entrada e de remoção contadas por outro aparelho não valem quando estão no futuro. A porta é a 47810 (TCP), e a descoberta na rede local usa a 47811 (UDP). A conexão vem desligada.
 
 ## Sincronização
 
 `SyncEngine` compara as tabelas com a última sincronização e transforma cada diferença em uma versão nova do registro. Entre duas versões, vale a mais recente. O programa não precisa avisar que gravou algo.
 
 - Para sincronizar uma tabela nova, acrescente um `Kind` em `KINDS`, em `taskfy/link/sync.py`. Colunas com caminhos ou estado de um só computador vão em `skip`.
-- Sincronizam: nome do perfil, categorias, prioridades, modelos, tarefas com subtarefas, foco concluído, baralhos, cartões, revisões, repositórios de leitura, séries e episódios de anime, progresso de leitura e cadernos com fontes e anotações, etapas da trilha de Segurança e títulos lidos direto do site, com a página.
+- Sincronizam: nome do perfil, categorias, prioridades, modelos, tarefas com subtarefas, foco concluído, baralhos, cartões, revisões, repositórios de leitura, séries e episódios de anime, progresso de leitura e cadernos com fontes e anotações, a lista de materiais de estudo com o que foi visto e a marca "só para mim", deveres de casa, etapas da trilha de Segurança e títulos lidos direto do site, com a página.
 - Também sincroniza a academia: exercícios, treinos com seus itens e cada série feita. Exercícios e treinos de mesmo nome viram um só. As contas ficam em `gym_service.py` e se repetem em `celular/src/academia.js`: mude nos dois.
+- Da academia também vão a carga anotada à mão (`gym_load`, uma por dia), a foto do exercício (`gym_photo`, um JPEG pequeno em base64) e as medidas do corpo (`body_measure`, uma por medida e dia). As medidas ficam em `body_service.py` e `celular/src/corpo.js`, e nenhuma ferramenta do agente lê essa tabela.
+- As metas viajam como `achievement`. Os recordes não: cada aparelho calcula os seus a partir das séries, então corrigir uma série corrige a conquista. Uma área nova registra o que sabe contar em `AchievementService` e em `celular/src/conquistas.js`.
+- Também sincroniza o cronograma: rotina, compromissos, matérias, semana, estudos de cada dia, sequências e pausas. Cada estudo tem uma marca feita do horário e do dia, então os dois aparelhos montam a mesma semana e criam cada tarefa uma vez só. As contas ficam em `planner.py` e `schedule_service.py` e se repetem em `celular/src/planejador.js` e `celular/src/cronograma.js`: mude nos dois. `celular/testes/cronograma.test.js` compara os resultados.
 - Também sincronizam as finanças: lançamentos, contas, metas e o que foi guardado nelas. Cada linha do extrato tem uma marca calculada do próprio conteúdo, então o mesmo extrato importado nos dois aparelhos conta uma vez, e uma conta paga nos dois também. As regras ficam em `money_service.py` e `statement.py` e se repetem em `celular/src/financas.js` e `celular/src/extrato.js`: mude nos dois. `celular/testes/financas.test.js` compara os dois lados.
+- O patrimônio também vai: os lugares e bens (`money_place`), o que entrou, saiu ou passou a valer (`money_move`) e a descrição e o lugar de cada valor das metas. As regras ficam em `worth_service.py` e se repetem em `celular/src/patrimonio.js`. Um aparelho com a versão anterior guarda o que não conhece e mostra depois de atualizar. As taxas do Banco Central não são sincronizadas: cada aparelho busca as suas.
+- Também sincronizam as notas (`note`). No computador, `taskfy/core/shared_notes.py` compara a pasta de notas com a tabela `notes` antes de cada troca e grava na pasta o que chegou depois dela. O `uid` vem do caminho em minúsculas. `hash` são 12 dígitos do SHA-256 do texto, e `before` guarda os das últimas 200 versões. Se uma nota chega e o `hash` da que está aqui não aparece no `before` dela, as duas foram mudadas sem se conhecer: a daqui vira outra nota, com um nome que todo aparelho calcula igual. Apagar só marca `deleted_at` e esvazia o texto, então escrever em um aparelho vale mais que apagar em outro. As contas se repetem em `celular/src/versoes.js`: mude nos dois. `celular/testes/notas.test.js` compara os dois lados. Imagens e outros anexos não sincronizam.
 - Um título lido no site espera o repositório dele chegar. As senhas dos repositórios não sincronizam.
 - Não sincronizam: configurações, senhas, imagens de tarefas, notas de livros, ligações entre tarefa e livro, fila de música e séries lidas de uma pasta.
 - O progresso de leitura pertence ao conteúdo do arquivo e espera o arquivo chegar.
@@ -71,14 +78,16 @@ O celular não atende pedidos, então ele mesmo envia os arquivos dele, com `POS
 
 O agente trabalha no computador, e os outros aparelhos usam os endereços de `taskfy/ui/agent_remote.py`. Todos respondem 403 até a pessoa liberar o uso em Agente, Conexões, naquele computador.
 
-- `GET /agente`: IAs, projetos, conversas com o estado (`waiting`, `busy` ou vazio) e tokens do mês.
+- `GET /agente`: IAs, projetos, conversas com o estado (`waiting`, `busy` ou vazio), tokens do mês, os modos (`modes`), o modo em que uma conversa começa (`mode`) e os limites do plano (`limits`). O modo `free` só pode ser ligado no próprio computador.
 - `GET /agente/conversa/<id>?desde=0`: mensagens a partir de `desde`, o texto sendo escrito (`writing`) e o pedido que espera resposta (`asked`). `next` é o `desde` da próxima consulta. Uma mensagem de ferramenta volta quando muda.
 - `POST /agente/mensagem`: `{"thread": 1, "text": "oi"}`, ou `project`, `engine`, `model`, `mode` e `agent` para começar uma conversa. Com o limite do mês atingido, só aceita com `over_limit`.
+- Um pedido pode mudar sem mudar de `id`. Compare o pedido inteiro antes de manter na tela o que a pessoa vai aceitar.
 - `POST /agente/resposta`: `{"thread": 1, "request": "id", "option": "allow"}`. `POST /agente/parar`: `{"thread": 1}`.
 - `POST` e `DELETE /agente/conversa/<id>`, `POST /agente/projeto`, `DELETE /agente/projeto/<id>`, `GET /agente/skills/<ia>`.
 - `POST /agente/conversa/<id>` muda `title`, `mode`, `model`, `project_id` e `agent`. `POST /agente/copia` com `{"thread": 1}` cria uma cópia.
 - `GET`, `POST` e `DELETE /agente/perfis`: os agentes que a pessoa criou. `POST /agente/anexo` com `name` e `data` (base64, até 20 MB) guarda um arquivo no computador e devolve o `path`, que vai no texto da mensagem.
-- `GET /agente/sessoes`: conversas do Claude Code feitas fora do Taskfy. `POST` com `{"id": "..."}` traz uma cópia.
+- `GET /agente/sessoes`: conversas do Claude Code feitas fora do Taskfy. `POST` com `{"ids": ["..."]}` traz uma cópia de cada e devolve `threads`.
+- `GET /agente/mcp`: servidores MCP e o estado de cada um. `POST` com `name` e `address` adiciona um pelo endereço, e `DELETE /agente/mcp/<nome>` remove. Os que são programas só são adicionados no computador.
 - `GET /agente/plugins?busca=texto` e `POST /agente/plugins` com `{"action": "install", "id": "nome@catalogo"}`.
 - `POST /agente/plugins/instalacao` com `{"ids": ["nome@catalogo"]}` instala vários, um depois do outro. `GET` no mesmo endereço mostra o andamento (`active` e `steps`, com o estado e o motivo de cada um). `DELETE` deixa de fora os que ainda estão na fila ou, com tudo terminado, limpa o resultado.
 
@@ -101,19 +110,23 @@ As funções das janelas ficam em `taskfy/integrations/system/desktop.py` e serv
 
 ## Tela ao vivo
 
-Ver e usar a tela de um computador a partir do celular ou de outro computador (`taskfy/ui/screen_remote.py`). Vem desligada. Pede a permissão de controlar o computador e uma escolha por aparelho, `Só ver` ou `Ver e controlar`, feita na página Tela remota do próprio computador. Um aparelho por vez. Enquanto alguém vê, um aviso com o botão Encerrar fica por cima das janelas, e quem foi encerrado espera 60 segundos para voltar. Nenhum agente de IA tem uma ferramenta para isto, de propósito.
+Ver e usar a tela de um computador a partir do celular ou de outro computador (`taskfy/ui/screen_remote.py`). Vem desligada. Quem entra precisa de uma escolha por aparelho, `Só ver` ou `Ver e controlar`, feita na página Tela remota do próprio computador, ou de alguém que aceite o pedido na hora. Aceitar uma vez não libera mais nada; marcar Deixar sempre guarda a escolha e liga o controle do computador. Um aparelho por vez. Enquanto alguém vê, um aviso com o botão Encerrar fica por cima das janelas, e quem foi encerrado espera 60 segundos para voltar. Nenhum agente de IA tem uma ferramenta para isto, de propósito.
 
-- `POST /controle/ao-vivo/abrir`: `{session, control, screens: [{width, height}], rate}`. Os outros pedidos levam `session`.
-- `GET /controle/ao-vivo/quadro?session=&screen=&kind=&seen=`: espera até 1 segundo por uma mudança depois da imagem `seen`. `kind` é `fast`, `even` ou `sharp`. A resposta é binária: 4 bytes com o tamanho do cabeçalho, o cabeçalho em JSON (`number`, `screen`, `screens`, `cursor`, `note`, `width`, `height`, `parts: [[x, y, largura, altura, bytes]]`) e os pedaços em JPEG, na ordem. Com `seen=0` vem a tela inteira. Quem vê pede a próxima imagem só depois de desenhar, então uma rede lenta recebe menos imagens, nunca imagens atrasadas. `note` é `locked`, `administrator`, `failed` ou vazio.
-- `POST /controle/ao-vivo/mao` com `{session, screen, events}`, até 200 por pedido: `move`, `down`, `up` e `click` (`x` e `y` de 0 a 1, `button`, `with`), `wheel` (`x`, `y`), `key` (`key`, `with`) e `text` (`text`). Quem envia nunca repete um pedido que talvez tenha chegado.
+- `POST /controle/ao-vivo/pedir` com `{}`: mostra o pedido no computador e responde `{state}`, `waiting` ou `allowed`. Espera até 1 segundo, e o aparelho repete. Sem repetição por 4 segundos, o pedido some. 403 quando recusado, ou quando os pedidos estão desligados.
+- `POST /controle/ao-vivo/abrir` com `{key}`, a chave pública do aparelho para o acesso completo, opcional: `{session, control, screens: [{width, height}], rate, can}`. `can` diz o que este computador entende: `hold`, `copy` e `files`. Um computador antigo não manda. Os outros pedidos levam `session`.
+- `GET /controle/ao-vivo/quadro?session=&screen=&kind=&seen=`: espera até 1 segundo por uma mudança depois da imagem `seen`. `kind` é `fast`, `even` ou `sharp`. A resposta é binária: 4 bytes com o tamanho do cabeçalho, o cabeçalho em JSON (`number`, `screen`, `screens`, `cursor`, `note`, `width`, `height`, `pointer`, `copied`, `spent`, `parts: [[x, y, largura, altura, bytes]]`) e os pedaços em JPEG, na ordem. Com `seen=0` vem a tela inteira. Quem vê pede a próxima imagem só depois de desenhar, então uma rede lenta recebe menos imagens, nunca imagens atrasadas. `note` é `locked`, `administrator`, `failed` ou vazio. `full` vem com um desafio quando o aparelho tem o acesso completo. `pointer` é a forma do cursor. `copied` muda quando algo é copiado lá, menos o que parece ser senha. `spent` são os milissegundos gastos no computador: o resto do tempo é da rede, e com ele quem vê escolhe a qualidade sozinho.
+- `POST /controle/ao-vivo/mao` com `{session, screen, events}`, até 200 por pedido: `move`, `down`, `up` e `click` (`x` e `y` de 0 a 1, `button`, `with`), `wheel` (`x`, `y`), `key` (`key`, `with`), `press` e `release` (`key`), `free` (solta tudo) e `text` (`text`). No máximo 12 teclas apertadas, e todas são soltas quando o acesso termina. `look` não faz nada: só avisa que o aparelho continua ali. Quem envia nunca repete um pedido que talvez tenha chegado. Com `full`, o pedido é `{session, signed: {count, text, sign}}`, em que `text` é o JSON `{screen, events}` e `sign` assina `taskfy-acesso-1`, o desafio, `count` e `text`, um por linha.
 - `GET /controle/ao-vivo/som?session=&seen=`: no mesmo formato, com `{last, failed}` e o som em 16 bits, estéreo, a `rate` amostras por segundo.
-- `POST /controle/ao-vivo/copiar` com `{session, text}` guarda um texto para colar. Sem `text`, responde o que está copiado.
-- `POST /controle/ao-vivo/fechar`. Sem pedidos por 12 segundos, o acesso também termina.
+- `POST /controle/ao-vivo/copiar` com `{session}` responde o que está copiado: `text`, `image` (PNG em base64) ou `files: [{name, size}]`. Com `text`, `image` ou `files: [sha256]`, deixa pronto para colar. Os arquivos precisam ter chegado antes por `POST /files/<sha256>`.
+- `GET /controle/ao-vivo/arquivo?session=&index=&name=`: um dos arquivos copiados no computador. Pastas não vão.
+- `POST /controle/ao-vivo/fechar`. Com `back`, um acesso aceito na hora ainda vale por 5 minutos, para quem só saiu do aplicativo. Sem pedidos por 12 segundos, o acesso também termina.
 - `POST /celular/tela`: um JPEG da tela do celular no corpo. Responde `{go}`, falso quando o computador parou de ver. Um corpo vazio avisa que o celular parou. O computador só vê.
 
 Erros: 403 sem permissão ou logo depois de Encerrar, 409 com outro aparelho usando, 410 quando o acesso terminou.
 
-O Windows não deixa um programa comum ver nem tocar na tela de bloqueio e nos pedidos de administrador, e ignora os toques nas janelas abertas como administrador.
+O Windows não deixa um programa comum ver nem tocar na tela de bloqueio e nos pedidos de administrador, e ignora os toques nas janelas abertas como administrador. Para isso existe o [acesso completo](acesso-completo.md), que vem desligado.
+
+No celular, a tela só é transmitida enquanto está aberta: sair da página, trocar de aplicativo ou apagar o celular encerra. O botão Encerrar fecha só a tela, e os aparelhos continuam conectados. Nos dados móveis, com a economia ligada, a qualidade automática fica no menor tamanho e vêm no máximo 6 imagens por segundo. O valor mostrado como gasto é aproximado.
 
 ## Continuar ligado, copiar e colar e achar o celular
 

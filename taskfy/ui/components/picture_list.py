@@ -4,13 +4,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt, QThreadPool
-from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPixmap
+from PySide6.QtCore import QSize, Qt, QThreadPool
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListView, QListWidget, QListWidgetItem
 
 from taskfy.integrations.catalogs import client
 from taskfy.ui.icons.icon_loader import icon
+from taskfy.ui.image_utils import read_image, read_picture
 from taskfy.ui.themes import theme
+from taskfy.ui.utils.outside import plain_tip
 from taskfy.ui.utils.worker import run_in_background
 
 KEY = Qt.ItemDataRole.UserRole
@@ -60,7 +62,7 @@ class PictureList(QListWidget):
         for entry in entries:
             item = QListWidgetItem(self._pictures.get(entry.picture, blank), entry.text)
             item.setData(KEY, entry.key)
-            item.setToolTip(entry.tip or entry.text)
+            item.setToolTip(plain_tip(entry.tip or entry.text))
             if self._grid:
                 item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
                 item.setSizeHint(self.gridSize())
@@ -133,18 +135,14 @@ def _plain(pixmap: QPixmap) -> QIcon:
 
 def _picture(source: Path | str, size: QSize) -> QImage:
     """Fills the size, cutting what is left over. Of an animation, only the first picture."""
+
+    def fit(full: QSize) -> QSize:
+        return full.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+
     if isinstance(source, Path):
-        reader = QImageReader(str(source))
+        image = read_picture(source, fit)
     else:
-        content = QByteArray(client.get(source, limit=MAX_PICTURE)[0])
-        buffer = QBuffer(content)
-        buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-        reader = QImageReader(buffer)
-    reader.setAutoTransform(True)
-    full = reader.size()
-    if full.isValid():
-        reader.setScaledSize(full.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding))
-    image = reader.read()
+        image = read_image(client.get(source, limit=MAX_PICTURE)[0], fit=fit)
     if image.isNull():
         return image
     image = image.scaled(

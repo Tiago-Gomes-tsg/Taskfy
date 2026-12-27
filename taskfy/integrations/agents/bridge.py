@@ -14,7 +14,13 @@ import threading
 from collections.abc import Callable
 from contextlib import suppress
 from multiprocessing import AuthenticationError
-from multiprocessing.connection import Client, Connection, Listener
+from multiprocessing.connection import (
+    Client,
+    Connection,
+    Listener,
+    answer_challenge,
+    deliver_challenge,
+)
 
 from taskfy.core.errors import TaskfyError
 
@@ -22,6 +28,21 @@ logger = logging.getLogger(__name__)
 WINDOW = "TASKFY_WINDOW"  # Does what was asked in the open window.
 QUESTIONS = "TASKFY_QUESTIONS"  # Asks the person first, for agents that do not ask by themselves.
 LIMIT = 256 * 1024
+KNOCK_SECONDS = 5  # To show that one has the secret.
+MOST_KNOCKING = 16
+
+
+class _Patient:
+    """A connection that gives up on the other side when it stays silent."""
+
+    def __init__(self, connection: Connection):
+        self._connection = connection
+        self.send_bytes = connection.send_bytes
+
+    def recv_bytes(self, limit: int | None = None) -> bytes:
+        if not self._connection.poll(KNOCK_SECONDS):
+            raise EOFError
+        return self._connection.recv_bytes(limit)
 
 
 class Bridge:
@@ -31,7 +52,8 @@ class Bridge:
         self._name = name
         self._act = act
         self._key = secrets.token_bytes(32)
-        self._listener = Listener(family="AF_PIPE" if sys.platform == "win32" else "AF_UNIX", authkey=self._key)
+        self._listener = Listener(family="AF_PIPE" if sys.platform == "win32" else "AF_UNIX")
+        self._knocking = threading.BoundedSemaphore(MOST_KNOCKING)
         self._closed = False
         threading.Thread(target=self._listen, name="agent-bridge", daemon=True).start()
 
@@ -47,8 +69,8 @@ class Bridge:
         while not self._closed:
             try:
                 connection = self._listener.accept()
-            except (AuthenticationError, EOFError, ConnectionError):
-                continue  # Someone without the secret, or who gave up.
+            except (EOFError, ConnectionError):
+                continue  # Someone who gave up.
             except OSError:
                 if not self._closed:
                     logger.warning("As ferramentas do agente pararam de responder.", exc_info=True)
@@ -56,7 +78,23 @@ class Bridge:
             if self._closed:  # On Windows, closing does not end a wait already started.
                 connection.close()
                 return
-            threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
+            if not self._knocking.acquire(blocking=False):
+                connection.close()
+                continue
+            threading.Thread(target=self._meet, args=(connection,), daemon=True).start()
+
+    def _meet(self, connection: Connection) -> None:
+        """Both sides show the secret. It is done here, so that a silent one does not hold the others back."""
+        try:
+            patient = _Patient(connection)
+            deliver_challenge(patient, self._key)
+            answer_challenge(patient, self._key)
+        except (AuthenticationError, EOFError, OSError):
+            connection.close()
+            return
+        finally:
+            self._knocking.release()
+        self._serve(connection)
 
     def _serve(self, connection: Connection) -> None:
         with connection, suppress(EOFError, OSError):

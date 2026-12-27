@@ -107,9 +107,11 @@ function problem(part, status, { error = {} }) {
 
 // Agenda
 
+// Letras que não mostram nada, ou só um espaço vazio. Um texto escondido nelas ainda seria lido pelo agente. Repete google/text.py.
+const BLANK = /[\u{34f}\u{115f}\u{1160}\u{17b4}\u{17b5}\u{180b}-\u{180f}\u{2065}\u{2800}\u{3164}\u{fe00}-\u{fe0f}\u{ffa0}\u{fff0}-\u{fff8}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu
 /** Texto de fora em uma linha, sem letras invisíveis nem as que trocam a ordem da escrita. */
 export const plain = (text, limit = 200) =>
-  short([...String(text ?? '').replace(/\s/g, ' ').replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu, '').replace(/ +/g, ' ').trim()], limit)
+  short([...String(text ?? '').replace(/\s/g, ' ').replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu, '').replace(BLANK, '').replace(/ +/g, ' ').trim()], limit)
 const short = (letters, limit) => (letters.length <= limit ? letters.join('') : `${letters.slice(0, limit).join('').trimEnd()}…`)
 
 const midnight = (text) => {

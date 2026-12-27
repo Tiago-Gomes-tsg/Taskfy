@@ -15,6 +15,8 @@ from taskfy.core.errors import ValidationError
 PAGE_WIDTH = 1600
 MAX_PAGE_HEIGHT = 12_000
 SAMPLES = 12
+MOST_PAGES = 20_000
+MOST_TEXT = 30_000_000
 # A page of a comic may still carry a number or a signature as text.
 TEXT_PER_PAGE = 40
 
@@ -44,8 +46,16 @@ def has_text(path: Path) -> bool:
 
 
 def texts(path: Path) -> list[str]:
+    found, size = [], 0
     with _document(path) as document:
-        return [document.getAllText(page).text() for page in range(document.pageCount())]
+        if document.pageCount() > MOST_PAGES:
+            raise ValidationError("Este PDF tem páginas demais para ser lido como texto.")
+        for page in range(document.pageCount()):
+            found.append(document.getAllText(page).text())
+            size += len(found[-1])
+            if size > MOST_TEXT:
+                raise ValidationError("Este PDF tem texto demais para ser lido.")
+    return found
 
 
 def render(path: Path, index: int) -> bytes:

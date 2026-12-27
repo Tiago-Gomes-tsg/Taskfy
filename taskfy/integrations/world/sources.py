@@ -22,7 +22,7 @@ from taskfy.integrations.world import grib
 
 __all__ = ["Points", "Snapshot"]  # Also used through this module.
 
-PLANES_NEAR = "https://opendata.adsb.fi/api/v3/lat/{lat:.3f}/lon/{lon:.3f}/dist/250"
+PLANES_NEAR = "https://opendata.adsb.fi/api/v3/lat/{lat:.1f}/lon/{lon:.1f}/dist/250"
 PLANES_MILITARY = "https://opendata.adsb.fi/api/v2/mil"
 ROUTE = "https://api.adsbdb.com/v0/callsign/"
 SHIPS_FINLAND = "https://meri.digitraffic.fi/api/ais/v1/locations"
@@ -214,6 +214,9 @@ def ships_norway(data: bytes) -> Points:
     return Points.build(rows)
 
 
+MOST_REPORT = 4_000_000
+
+
 @careful
 def ships_weather(data: bytes, now: float) -> Points:
     """Ships anywhere that report the weather. The report hides the name and rounds the place to 0.1°."""
@@ -221,7 +224,7 @@ def ships_weather(data: bytes, now: float) -> Points:
     if "Ship Observations Report" not in text:
         raise ValueError("another page")
     rows, seen = [], set()
-    for line in re.findall(r"<span[^>]*>\s*(SHIP\s[^<]*)</span>", text):
+    for line in re.findall(r"<span[^<>]*>\s{0,20}(SHIP\s[^<]{0,400})</span>", text[:MOST_REPORT]):
         parts = line.split()
         if len(parts) < 15:
             continue

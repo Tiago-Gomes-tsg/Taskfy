@@ -1,0 +1,24 @@
+/* Cronograma: os foguinhos, a semana em um desenho só e os últimos dias de cada sequência. */
+.foguinhos { display: flex; flex-wrap: wrap; gap: 8px 20px; width: 100%; color: var(--text); text-align: start; }
+.foguinho { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: .9375rem; }
+.foguinho strong { color: var(--text); font-size: 1.125rem; }
+.foguinho.aceso .icone { color: var(--secondary, var(--accent)); }
+.foguinho.espera .icone { color: var(--primary); }
+.dias-semana { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.dias-semana .opcao { min-width: 0; padding: 0; font-size: .875rem; }
+.linha-do-dia .linha { min-height: 52px; }
+.estudo { margin: 8px 0; border-inline-start: 5px solid var(--cor); }
+.estudo h2 { margin: 0; font-size: 1.0625rem; }
+.estudo .acoes { margin-top: 12px; }
+.estudo .acoes:empty { display: none; }
+.semana, .semana-nomes { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+.semana-nomes { margin-bottom: 4px; color: var(--muted); font-size: .8125rem; text-align: center; }
+.semana { position: relative; height: 260px; background: var(--surface); border-radius: 10px; overflow: hidden; }
+.semana i { position: absolute; inset-inline: 0; background: var(--surface-3); border-radius: 3px; }
+.ultimos { display: flex; gap: 3px; margin: 12px 0; }
+.ultimos span { display: grid; place-items: center; flex: 1; max-width: 22px; height: 22px; }
+.ultimos .done { color: var(--secondary, var(--accent)); }
+.ultimos :is(.missed, .saved, .due)::before { content: ''; width: 10px; height: 10px; border: 2px solid var(--danger); border-radius: 50%; }
+.ultimos .saved::before { border-color: var(--secondary, var(--accent)); }
+.ultimos .due::before { border-color: var(--primary); }
+.ultimos .free::before { content: ''; width: 4px; height: 4px; background: var(--muted); border-radius: 50%; }

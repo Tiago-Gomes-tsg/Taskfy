@@ -37,6 +37,10 @@ def lock(text: str) -> str:
     return MARK + base64.b64encode(_run("CryptProtectData", text.encode())).decode()
 
 
+def lock_needed(text: str) -> bool:
+    return sys.platform == "win32" and not text.startswith(MARK)
+
+
 def unlock(text: str) -> str:
     if not text.startswith(MARK):
         return text

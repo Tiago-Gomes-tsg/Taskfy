@@ -172,9 +172,9 @@ def test_a_bill_already_in_the_statement_is_not_counted_twice(money):
 
 def test_goals(money):
     trip = money.save_goal("save", 100000, "Viagem")
-    assert money.put_in_goal(trip, 30000) == 30000 and money.put_in_goal(trip, -10000) == 20000
+    assert money.put_in_goal(trip, 30000) == 30000 and money.put_in_goal(trip, -10000, "Conserto") == 20000
     with pytest.raises(ValidationError):
-        money.put_in_goal(trip, -20001)
+        money.put_in_goal(trip, -20001, "Conserto")
     with pytest.raises(ValidationError):
         money.save_goal("save", 1, "viagem")
     money.save_goal("limit", 50000, category="Mercado")
@@ -287,7 +287,13 @@ def test_nothing_is_cut_in_the_smallest_window(page, money):
         money.save_entry(long, -123456789, category=categories()[index % 13])
     money.save_bill(long, 123456789, "2026-01-31", "month", 400)
     money.save_goal("save", 123456789, "Uma meta com um nome bem grande para caber na tela dela")
-    for view in ("month", "bills", "goals"):
+    worth = page.services.worth_service
+    place = worth.add(long[:60], "cdb", long[:40], long, 12345678900)
+    worth.add("Um bem com nome comprido que não cabe em uma linha só", "good", detail=long, put=123456789)
+    money.put_in_goal(money.goals()[0].goal.id, 123456, long, place_id=place)
+    money.put_in_goal(money.goals()[0].goal.id, 12345678)
+    page.worth.toggle(place)
+    for view in ("month", "bills", "goals", "worth"):
         page.open_view(view)
         QApplication.processEvents()
         assert page.content.parentWidget().width() <= page.scroll.viewport().width()

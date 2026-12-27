@@ -142,7 +142,7 @@ test('as frases e as contas são as do computador', async () => {
     [whole('Feriado'), whole('Y'), at(15, ORDER)], [whole('Longe', '2026-12-20', '2026-12-24')], [whole('Viagem', '2026-12-20', '2026-12-25')], [at(15, 'x'.repeat(200))],
     [at(15, 'A', 1, { attendees: [{ self: true, responseStatus: 'declined' }] })], [at(15, 'A', 1, { eventType: 'workingLocation' })], [{ id: 'z', start: {}, end: {} }]]
   const mails = [[], [['Banco', 'Fatura']], [['Ana', 'x'.repeat(90)], ['B', 'C']]]
-  const plain = [ORDER, ' a\t b\u200b ', 'x'.repeat(30), `${'palavra '.repeat(5)}`, '🙂'.repeat(25)]
+  const plain = [ORDER, ' a\t b\u200b ', 'x'.repeat(30), `${'palavra '.repeat(5)}`, '🙂'.repeat(25), 'a\ufe0fb\u3164c\u2800d\u{e0041}e\u034ff']
   const mine = [
     days.map((day) => resumo.agendaText(day.map(google.readEvent).filter(Boolean), now)),
     mails.map((some) => resumo.mailText(some.map(([sender, subject]) => ({ sender, subject })))),

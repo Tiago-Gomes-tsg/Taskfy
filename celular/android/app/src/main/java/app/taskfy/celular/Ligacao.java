@@ -22,6 +22,9 @@ import com.getcapacitor.JSObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -92,15 +95,13 @@ final class Ligacao implements Linha.Casa {
         return escolhas.optBoolean(name);
     }
 
-    void escolher(JSONObject given) {
+    synchronized void escolher(JSONObject given) {
         String text = given.toString();
         if (!text.equals(escolhas.toString())) {
             guardado(context).edit().putString("escolhas", text).apply();
             ler(text);
             for (Vida vida : todas()) vida.parar();
-            synchronized (this) {
-                vidas.clear();
-            }
+            vidas.clear();
         }
         iniciar();
     }
@@ -113,6 +114,8 @@ final class Ligacao implements Linha.Casa {
     /** Liga o que falta. Pode ser chamado a qualquer hora, e não faz nada se já estiver tudo ligado. */
     synchronized void iniciar() {
         boolean wanted = precisa();
+        mostrarNoSistema(CompartilharActivity.class, wanted && escolheu("clip"));
+        // As versões de antes desligavam esta, e o Android guarda isso.
         mostrarNoSistema(CopiarActivity.class, wanted && escolheu("clip"));
         mostrarNoSistema(CopiarTile.class, wanted && escolheu("clip"));
         if (!wanted) {
@@ -225,8 +228,7 @@ final class Ligacao implements Linha.Casa {
             try {
                 for (JSObject device : Descoberta.procurar(context)) {
                     if (!linha.id.equals(device.getString("id"))) continue;
-                    linha.mudou(device.getString("address"), device.getInteger("port"));
-                    return true;
+                    if (linha.achou(device.getString("address"), device.getInteger("port"))) return true;
                 }
             } catch (IOException ignored) {
                 // Sem rede agora.
@@ -258,7 +260,7 @@ final class Ligacao implements Linha.Casa {
                 notifyAll();
             }
             // Fechar uma conexão fala com a rede, e quem pede pode ser a tela.
-            trabalho.execute(linha::cortar);
+            trabalho.execute(linha::encerrar);
         }
 
         void redeNova() {
@@ -298,6 +300,44 @@ final class Ligacao implements Linha.Casa {
         return new JSONObject()
             .put("clip", escolheu("clip"))
             .put("ring", escolheu("ring"));
+    }
+
+    /** Um computador removido em outro deixa de ser atendido já, sem esperar a página abrir. */
+    @Override
+    public synchronized void sairam(Linha linha, JSONObject removidos) {
+        JSONArray peers = escolhas.optJSONArray("peers");
+        if (peers == null || !vidas.containsKey(linha.id)) return;
+        JSONArray stay = new JSONArray();
+        for (int i = 0; i < peers.length(); i++) {
+            JSONObject peer = peers.optJSONObject(i);
+            if (peer == null) continue;
+            String id = peer.optString("id");
+            if (id.equals(linha.id) || !saiu(peer.optString("pairedAt"), removidos.optString(id))) {
+                stay.put(peer);
+                continue;
+            }
+            Vida vida = vidas.remove(id);
+            if (vida != null) vida.parar();
+        }
+        if (stay.length() == peers.length()) return;
+        try {
+            escolhas = new JSONObject(escolhas.toString()).put("peers", stay);
+        } catch (JSONException error) {
+            return;
+        }
+        guardado(context).edit().putString("escolhas", escolhas.toString()).apply();
+        LigacaoService.mostrar();
+    }
+
+    private static boolean saiu(String entrou, String removido) {
+        if (entrou.isEmpty() || removido.isEmpty()) return false;
+        try {
+            Instant moment = OffsetDateTime.parse(removido).toInstant();
+            // Um momento que ainda não chegou não vale, como em src/conexao.js.
+            return !moment.isAfter(Instant.now().plusSeconds(24 * 3600)) && !OffsetDateTime.parse(entrou).toInstant().isAfter(moment);
+        } catch (DateTimeException error) {
+            return false;
+        }
     }
 
     // O que o computador pede

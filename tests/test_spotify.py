@@ -67,7 +67,7 @@ def services(tmp_path):
 @pytest.fixture()
 def service(services, fake):
     services.settings_service.set(spotify_service.CLIENT_ID, CLIENT)
-    services.spotify_service._keep({"access": "velho", "refresh": "r1", "expires": time.time() + 1000})
+    services.settings_service.set_secret(spotify_service.TOKENS, json.dumps({"access": "velho", "refresh": "r1", "expires": time.time() + 1000}))
     return services.spotify_service
 
 

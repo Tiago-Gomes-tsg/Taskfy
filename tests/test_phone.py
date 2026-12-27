@@ -311,3 +311,34 @@ def test_the_door_answers_a_phone_even_with_everything_off(window):
     assert isinstance(window.phone_door, PhoneDoor)
     pair(window)
     assert poll(window, line="outra")["line"] == window.phone_door.phones.id
+
+
+def test_a_phone_speaks_only_of_what_was_asked(phones):
+    spoken = [{"ok": True, "text": f"aviso {number}"} for number in range(50)]
+    ask(phones, results=spoken)
+    assert not [news for news in phones.told if news[0] == "result"]
+    phones.push(PHONE, "ring")
+    ask(phones, results=spoken)
+    assert [value["text"] for subject, value in phones.told if subject == "result"] == ["aviso 0"]
+
+
+def test_what_waited_does_not_go_after_the_switch_is_off(window):
+    pair(window)
+    window.phone_door.turn(CLIP, True)
+    poll(window)
+    copy("mudei de ideia")
+    settle()
+    window.phone_door.turn(CLIP, False)
+    assert clips(window) == []
+
+
+def test_only_photos_of_the_phone_reach_the_clipboard(window):
+    pair(window)
+    window.phone_door.turn(CLIP, True)
+    request = type("Request", (), {"device_id": PHONE})()
+    request.body = b'<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>'
+    with pytest.raises(ValidationError, match="não reconheceu"):
+        window.phone_door._take_image(request)
+    window.services.link.store.save_peer(PHONE, kind="computer")
+    with pytest.raises(LinkError, match="celulares"):
+        window.phone_door._take_image(request)

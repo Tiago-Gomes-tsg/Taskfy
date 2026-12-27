@@ -18,6 +18,11 @@ export function render(place) {
   } else {
     place.append(empty('devices', 'Nenhum aparelho conectado', 'Abra o Taskfy no computador, ligue a conexão em Aparelhos e toque em Conectar.'))
   }
+  const gone = conexao.takenOut()
+  if (gone.length) {
+    place.append(h('h2', { class: 'secao' }, 'Removidos por outro aparelho'), h('div', { class: 'lista' }, gone.map((item) => row({
+      name: 'devices', title: item.peer.name, detail: `Removido por ${item.by}, ${formatMoment(item.at)}`, onclick: () => decide(item) }))))
+  }
   if (peers.some((peer) => peer.port)) {
     const ready = peers.some(conexao.awayAddress)
     place.append(h('div', { class: 'lista' }, row({ name: 'home', title: 'Usar fora de casa', detail: ready ? 'Pronto, pelo Tailscale' : 'Precisa do Tailscale, que é gratuito', onclick: () => away(peers) })))
@@ -55,9 +60,21 @@ function rename() {
   const panel = sheet('Nome deste celular', h('form', { onsubmit: save }, field('Nome', name), h('button', { class: 'btn btn-primary w-100' }, 'Salvar')))
 }
 
+function decide({ peer, by }) {
+  const panel = sheet(peer.name, h('p', {}, `${by} o removeu, e ele já não vale aqui. Se foi perdido ou não é seu, deixe fora. Se você não fez essa remoção, desconecte ${by} também.`),
+    h('div', { class: 'acoes' },
+      button('Manter fora', async () => { await conexao.keepOut(peer.id); panel.close() }, { kind: 'primary' }),
+      button('Trazer de volta', async () => { await conexao.bringBack(peer.id); panel.close() })))
+}
+
 function details(peer) {
   const remove = async () => {
-    if (!(await confirm(`Desconectar ${peer.name}?`, 'O que já está neste celular continua aqui. Para ele não entrar mais em nenhum aparelho, remova este celular também na página Aparelhos do computador.', 'Desconectar'))) return
+    const brought = conexao.broughtBy(peer.id)
+    const marks = brought.map((item) => [item.id, h('input', { type: 'checkbox', class: 'form-check-input' }), item.name])
+    const check = brought.length ? 'Os aparelhos abaixo entraram por meio dele. Marque os que você não reconhece, para saírem juntos. '
+      : conexao.peers().some((item) => item.via === undefined) ? 'Confira também a lista: um aparelho que ele trouxe para o grupo só sai se você o desconectar. ' : ''
+    if (!(await confirm(`Desconectar ${peer.name}?`, `O que já está neste celular continua aqui. ${check}Para ele não entrar mais em nenhum aparelho, remova este celular também na página Aparelhos do computador.`, 'Desconectar', marks.map(([, box, name]) => h('label', { class: 'escolha' }, box, name))))) return
+    for (const [id, box] of marks) if (box.checked) await conexao.forget(id)
     await conexao.forget(peer.id)
     panel.close()
   }
@@ -67,7 +84,8 @@ function details(peer) {
     location.hash = '#/controle'
   }
   const panel = sheet(peer.name, h('p', {}, describe(peer)), h('div', { class: 'acoes' },
-    peer.port > 0 && button('Controlar', control, { kind: 'primary', icon: 'settings' }),
+    peer.port > 0 && button('Ver e usar a tela', () => { panel.close(); location.hash = `#/aovivo/${peer.id}` }, { kind: 'primary', icon: 'tv' }),
+    peer.port > 0 && button('Controlar', control, { icon: 'settings' }),
     button('Desconectar', remove, { kind: 'danger', icon: 'close' })))
 }
 
@@ -100,7 +118,8 @@ function connect() {
   }
   const look = async () => {
     nearby.replaceChildren(h('p', { class: 'esperando dica' }, h('span', { class: 'girando' }), 'Procurando computadores nesta rede…'))
-    const found = (await ponte.find().catch(() => [])).filter((item) => !conexao.peers().some((peer) => peer.id === item.id))
+    const all = (await ponte.find().catch(() => [])).filter((item) => !conexao.peers().some((peer) => peer.id === item.id))
+    const found = all.filter((item, index) => all.findIndex((other) => other.id === item.id) === index)
     nearby.replaceChildren(found.length
       ? h('div', { class: 'lista' }, found.map((item) => row({ name: 'devices', title: item.name, detail: 'Toque para conectar', onclick: () => ask(item) })))
       : h('p', { class: 'dica' }, 'Nenhum computador novo respondeu. Confira se o Taskfy está aberto nele, com a conexão ligada em Aparelhos, e se os dois estão na mesma rede.'),
@@ -118,13 +137,24 @@ function connect() {
 async function waitPermission(item) {
   const giving = new AbortController()
   const number = h('p', { class: 'numero-igual', role: 'status' }, '··· ···')
+  let agreed = false
+  const same = button('O número é igual', () => {
+    agreed = true
+    same.disabled = true
+    same.textContent = 'Confirmado. Falta clicar em Permitir no computador.'
+  }, { icon: 'check', class: 'btn btn-primary w-100 mb-2' })
+  same.disabled = true
   const panel = sheet(`Conectar a ${item.name}`,
     h('p', { class: 'esperando' }, h('span', { class: 'girando' }), 'Clique em Permitir no computador.'), number,
-    h('p', { class: 'dica text-center' }, 'O número precisa ser o mesmo nas duas telas.'),
+    h('p', { class: 'dica text-center' }, 'Confira se o número é o mesmo nas duas telas e confirme aqui também. Se for diferente, cancele: outra pessoa da rede pode estar no meio da conexão.'),
+    same,
     button('Cancelar', () => panel.close(), { class: 'btn btn-secondary w-100' }))
   panel.dialog.addEventListener('close', () => giving.abort())
   try {
-    return await conexao.askToJoin(item, (text) => { number.textContent = `${text.slice(0, 3)} ${text.slice(3)}` }, giving.signal)
+    return await conexao.askToJoin(item, (text) => {
+      number.textContent = `${text.slice(0, 3)} ${text.slice(3)}`
+      same.disabled = false
+    }, giving.signal, () => agreed)
   } catch (error) {
     if (giving.signal.aborted) return null
     throw error

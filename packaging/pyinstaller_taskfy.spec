@@ -7,6 +7,7 @@ block_cipher = None
 root = Path.cwd()
 sys.path.insert(0, str(root))
 sys.path.insert(0, str(root / "packaging"))
+import acesso  # noqa: E402
 import sqlite  # noqa: E402
 from taskfy_evolution.runtime import pack_source  # noqa: E402
 
@@ -21,7 +22,7 @@ a = Analysis(
     [str(root / "taskfy_evolution" / "__main__.py")],
     pathex=[str(root)],
     binaries=[],
-    datas=[(str(root / "taskfy" / "resources"), "taskfy/resources"), (str(source), "taskfy_evolution")],
+    datas=[(str(root / "taskfy" / "resources"), "taskfy/resources"), (str(source), "taskfy_evolution"), (str(acesso.helper(root / "build" / "acesso")), "acesso")],
     hiddenimports=pages,
     hookspath=[],
     hooksconfig={},

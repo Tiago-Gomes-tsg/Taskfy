@@ -70,7 +70,7 @@ export function render(place) {
         asks && card(h('p', {}, about.alerts_text), link('Abrir a página do token', about.alerts_page), tokenForm('ghp_...', github.connectAlerts)),
         !asks && !problem && !items.length && h('p', { class: 'text-secondary' }, nothing),
         shown.length > 0 && h('div', { class: 'lista' }, shown.map((item) => row({
-          title: item.title, detail: joinDay(item), onclick: item.url ? () => { window.open(item.url, '_blank', 'noopener') } : undefined,
+          title: item.title, detail: joinDay(item), onclick: /^https:\/\//.test(item.url) ? () => { window.open(item.url, '_blank', 'noopener') } : undefined,
         }))),
         items.length > shown.length && button(`Mostrar mais ${items.length - shown.length}`, () => { opened.add(part); draw() }, { icon: 'down', class: 'btn btn-secondary w-100 mt-2' }))
     }))

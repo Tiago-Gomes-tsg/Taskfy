@@ -7,6 +7,7 @@ from taskfy.core.errors import TaskfyError, ValidationError
 from taskfy.core.time_utils import format_duration, format_moment
 from taskfy.ui.components.focus_ring import FocusRing
 from taskfy.ui.components.widgets import button, card, clear_layout, label, page_layout, row, toast
+from taskfy.ui.utils.outside import plain_tip
 
 ACTIVE = {"running", "paused"}
 
@@ -104,7 +105,7 @@ class FocusPage(QWidget):
             title = titles.get(session.task_id, "Tarefa removida") if session.task_id else "Foco livre"
             entry = label(title, "", wrap=False)
             entry.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            entry.setToolTip(title)
+            entry.setToolTip(plain_tip(title))
             self.history.addWidget(entry)
             detail = f"{format_duration(session.elapsed_seconds)}, {format_moment(session.started_at)}"
             self.history.addWidget(label(detail))

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { parseTask } from '../src/adicionar.js'
 import * as cadernos from '../src/cadernos.js'
+import * as estudos from '../src/estudos.js'
 import * as conexao from '../src/conexao.js'
 import * as dados from '../src/dados.js'
 import { store } from '../src/receber.js'
@@ -67,6 +68,21 @@ test('um arquivo do PC abre sem baixar, baixa e aparece nos dois', async () => {
   assert.deepEqual(conexao.places(await find()), ['Computador'])
 })
 
+test('desistir não deixa nada para trás, mesmo depois do Permitir', async () => {
+  const [{ port, id }] = conexao.peers()
+  await conexao.forget(id)
+  const giving = new AbortController()
+  const joining = conexao.askToJoin({ address: '127.0.0.1', port }, () => {}, giving.signal, () => false)
+  while (!(await pc.run('knock', true))) await new Promise((resolve) => setTimeout(resolve, 50))
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  giving.abort()
+  assert.equal(await joining, null)
+  assert.deepEqual(conexao.peers(), [])
+  const { addresses, code } = conexao.readInvitation((await pc.run('code')).text)
+  await conexao.join({ addresses, port, code })
+  await conexao.sync()
+})
+
 test('entra na rede com um clique no computador, sem código', async () => {
   const [{ port, id, fingerprint }] = conexao.peers()
   const until = async (value) => {
@@ -78,18 +94,22 @@ test('entra na rede com um clique no computador, sem código', async () => {
   }
   await conexao.forget(id)
   let shown
-  const joining = conexao.askToJoin({ address: '127.0.0.1', port }, (number) => { shown = number }, new AbortController().signal)
+  let agreed = false
+  const joining = conexao.askToJoin({ address: '127.0.0.1', port }, (number) => { shown = number }, new AbortController().signal, () => agreed)
   const [name, number] = await until(null)
   while (!shown) await new Promise((resolve) => setTimeout(resolve, 20))
   assert.deepEqual([name, number], [conexao.deviceName(), shown])
   assert.equal(conexao.peers().length, 0)
   await pc.run('knock', true)
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  assert.equal(conexao.peers().length, 0)
+  agreed = true
   const peer = await joining
   assert.deepEqual([peer.id, peer.fingerprint], [id, fingerprint])
   await conexao.sync()
   assert.equal(conexao.peers()[0].problem, '')
 
-  const refused = assert.rejects(conexao.askToJoin({ address: '127.0.0.1', port }, () => {}, new AbortController().signal), /recusado/)
+  const refused = assert.rejects(conexao.askToJoin({ address: '127.0.0.1', port }, () => {}, new AbortController().signal, () => true), /recusado/)
   await until(false)
   await refused
   await conexao.sync()
@@ -175,6 +195,34 @@ test('os cadernos têm o mesmo texto e a mesma busca nos dois', async () => {
   assert.deepEqual(await dados.textOf(source.uid), [])
 })
 
+test('as aulas, a marca de só meu e o dever de casa valem nos dois', async () => {
+  await pc.run('course', ['Redes', 'Aula 10.mp4', 'Aula 2.mp4'])
+  await conexao.sync()
+  await conexao.sync()
+  assert.deepEqual(estudos.lessonsOf('Redes').map(estudos.titleOf), ['Aula 2', 'Aula 10'])
+  const [second, tenth] = estudos.lessonsOf('Redes')
+  const file = (await conexao.library()).find((item) => item.sha256 === second.sha256)
+  assert.ok(file && conexao.reachable(file))
+
+  const notebook = await dados.save(null, 'notebook', { name: 'Redes' })
+  await cadernos.addSource(notebook, 'Aula 10', 'mp4', [['Um trecho só meu.', '0:05']], 1)
+  await cadernos.addSource(notebook, 'Resumo', 'text', [['Um trecho para a IA.', '']], 1)
+  const source = cadernos.sources(notebook).find((item) => item.title === 'Aula 10')
+  await dados.save(source.uid, 'source', { material: tenth.key })
+  await estudos.setForAi(tenth, false)
+  await estudos.keepPlace(second.uid, 12.7, 100)
+  await estudos.markSeen(tenth.uid, true)
+  await estudos.give(notebook, 'lesson', new Date(Date.now() + 86_400_000), { material: second })
+  await conexao.sync()
+  const there = await pc.run('study')
+  assert.deepEqual(there.materials, [['Aula 2', true, false, 12], ['Aula 10', false, true, 0]])
+  assert.deepEqual(there.kept, ['Aula 10.mp4'])
+  assert.deepEqual(there.for_ai, ['Um trecho para a IA.'])
+  assert.deepEqual(there.homework, [['Videoaula: Aula 2', 'todo']])
+  await cadernos.remove(notebook)
+  await conexao.sync()
+})
+
 test('os trechos são cortados como no PC', async () => {
   for (const text of ['Uma frase. Outra frase!\n\nOutro parágrafo; fim', `${'palavra '.repeat(400)}fim.`, 'x'.repeat(2000), 'a compu-\ntação avança', '', ' \n ']) {
     assert.deepEqual(cadernos.split(text, 'p. 1'), await pc.run('split', text))
@@ -191,9 +239,67 @@ test('a saúde do PC chega pronta e a do celular chega ao PC', async () => {
   assert.equal((await pc.run('health'))[0].name, 'Celular')
 })
 
+test('uma data que ainda não chegou não põe nem tira um aparelho do grupo', async () => {
+  const [pcId] = conexao.peers().map((peer) => peer.id)
+  const item = (letter, moment) => ({
+    id: letter.repeat(32), fingerprint: 'f'.repeat(64), token: 't'.repeat(43), paired_at: moment,
+    me: { name: letter, kind: 'computer', port: 1, addresses: ['127.0.0.1'] },
+  })
+  const original = globalThis.fetch
+  let told
+  globalThis.fetch = async (...given) => {
+    const reply = await original(...given)
+    const text = await reply.text()
+    if (!text.includes('introductions')) return new Response(text || null, reply)
+    // A ponte entrega a resposta do PC como texto, dentro da dela.
+    const outer = JSON.parse(text)
+    return new Response(JSON.stringify({ ...outer, body: JSON.stringify({ ...JSON.parse(outer.body), ...told }) }), reply)
+  }
+  const ids = () => conexao.peers().map((peer) => peer.id[0]).slice(1).join('')
+  try {
+    const now = new Date().toISOString()
+    told = { introductions: [item('a', '9999-01-01T00:00:00+00:00'), item('b', 'z'), item('c', now)], removed: {} }
+    await conexao.sync()
+    assert.equal(ids(), 'c')
+    assert.deepEqual(conexao.broughtBy(pcId).map((peer) => peer.id[0]), ['c'])
+    told = { introductions: [], removed: { ['c'.repeat(32)]: '9999-01-01T00:00:00+00:00' } }
+    await conexao.sync()
+    assert.equal(ids(), 'c')
+    told = { introductions: [item('c', now)], removed: { ['c'.repeat(32)]: new Date().toISOString() } }
+    await conexao.sync()
+    assert.equal(ids(), '')
+    // Foi o PC que removeu, então a pessoa pode desfazer aqui, e a remoção antiga não vale mais.
+    assert.deepEqual(conexao.takenOut().map(({ peer }) => peer.id[0]), ['c'])
+    await conexao.bringBack('c'.repeat(32))
+    await conexao.sync()
+    assert.equal(ids(), 'c')
+    assert.deepEqual(conexao.takenOut(), [])
+    await conexao.forget('c'.repeat(32))
+    assert.equal(ids(), '')
+    await assert.rejects(conexao.bringBack('c'.repeat(32)))
+  } finally {
+    globalThis.fetch = original
+  }
+  assert.equal(conexao.peers()[0].id, pcId)
+})
+
+test('depois da primeira troca, só os dois conhecem a senha', async () => {
+  // A senha do convite passou pelo código. A que fica foi feita aqui e enviada depois.
+  const [{ tokens, met }] = conexao.peers()
+  assert.deepEqual(met, {})
+  assert.ok(tokens.length === 1 && tokens[0].startsWith('p1.'))
+})
+
 test('um celular removido pelo PC não entra mais', async () => {
   await pc.run('remove')
   await conexao.sync()
   assert.match(conexao.peers()[0].problem, /./)
   await assert.rejects(conexao.ask(conexao.peers()[0].id, 'GET', '/library'), { status: 401 })
+})
+
+test('uma apresentação antiga não traz de volta quem saiu', async () => {
+  const [peer] = conexao.peers()
+  await conexao.forget(peer.id, new Date(Date.now() + 1000).toISOString())
+  assert.ok(Date.parse(dados.get('left')[peer.id]) > Date.now())
+  assert.deepEqual(conexao.peers(), [])
 })

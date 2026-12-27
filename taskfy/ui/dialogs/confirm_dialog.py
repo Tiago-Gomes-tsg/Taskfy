@@ -33,6 +33,8 @@ class ConfirmDialog(QWidget):
             line.setTextFormat(Qt.TextFormat.PlainText)
             line.setWordWrap(True)
             root.addWidget(line)
+        self.extra = QVBoxLayout()
+        root.addLayout(self.extra)
 
         actions = QHBoxLayout()
         actions.addStretch(1)

@@ -28,6 +28,39 @@ export function parseCents(value, exact = false) {
   return negative && cents ? -cents : cents
 }
 
+/** Como um valor aparece enquanto é digitado. É o typed_amount de taskfy/core/statement.py. Devolve o texto e o lugar do cursor. */
+export function typedAmount(text, cursor, before = '') {
+  if (text.length - before.length > 1 || !text.startsWith(REAIS)) {
+    try {
+      const cents = Math.abs(parseCents(text))
+      const shown = REAIS + dotted(String(Math.floor(cents / 100))) + (cents % 100 ? `,${String(cents % 100).padStart(2, '0')}` : '')
+      return [shown, shown.length]
+    } catch { /* Ainda não é um valor. */ }
+  } else if (cursor && text[cursor - 1] === '.' && text.slice(0, cursor - 1) + text.slice(cursor) === before) {
+    text = `${text.slice(0, cursor - 1)},${text.slice(cursor)}`
+  }
+  let kept = ''
+  let left = 0 // Quanto fica antes do cursor.
+  for (const [place, char] of [...text].entries()) {
+    if (!/[0-9]/.test(char) && !(char === ',' && !kept.includes(','))) continue
+    if (char === '0' && !kept && /^\.*[0-9]/.test(text.slice(place + 1))) continue
+    if (char === ',' && !kept) {
+      kept = '0'
+      if (place < cursor) left += 1
+    }
+    kept += char
+    if (place < cursor) left += 1
+  }
+  if (!kept) return ['', 0]
+  const [whole, part] = kept.split(',')
+  const shown = REAIS + dotted(String(Number(whole.slice(0, 9)))) + (part === undefined ? '' : `,${part.slice(0, 2)}`)
+  let place = REAIS.length
+  for (; left && place < shown.length; place += 1) if (shown[place] !== '.') left -= 1
+  return [shown, place]
+}
+const REAIS = 'R$ '
+const dotted = (digits) => digits.replace(/\B(?=(\d{3})+$)/g, '.')
+
 export function parseDay(value) {
   const text = value.trim()
   let found = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/.exec(text)

@@ -1,5 +1,6 @@
 // As regras da academia, iguais às de taskfy/core/services/gym_service.py.
 import { fold } from './adicionar.js'
+import * as conquistas from './conquistas.js'
 import * as dados from './dados.js'
 import { addDays, dayKey, parse } from './tempo.js'
 
@@ -8,6 +9,10 @@ export const KINDS = [['weight', 'Carga e repetições'], ['reps', 'Só repetiç
 export const WEEKDAYS = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo']
 const MAX_REPS = { weight: 1000, reps: 1000, time: 6 * 3600 }
 const RELIABLE_REPS = 12
+export const STEP = 2.5 // O próximo peso, em quilos.
+const TRAINED = [1, 10, 25, 50, 100, 200, 300, 500, 1000] // Dias.
+const LIFTED = [1, 10, 50, 100, 250, 500, 1000] // Toneladas.
+const [LOAD, PHOTO] = ['gym_load', 'gym_photo']
 const [EXERCISE, WORKOUT, ITEM, SET] = ['gym_exercise', 'gym_workout', 'gym_item', 'gym_set']
 
 const byName = (a, b) => a.name.localeCompare(b.name, 'pt-BR')
@@ -30,7 +35,7 @@ async function newUid(kind, name) {
 
 export const exercises = (archived = false) => dados.list(EXERCISE).filter((item) => Boolean(item.archived_at) === archived).sort(byName)
 
-export async function saveExercise({ name, muscle, kind = 'weight', rest_seconds = 90 }, uid = null) {
+export async function saveExercise({ name, muscle, kind = 'weight', rest_seconds = 90, notes }, uid = null) {
   name = cleanName(name)
   const other = dados.list(EXERCISE).find((item) => same(item.name, name))
   if (other && other.uid !== uid) {
@@ -38,8 +43,10 @@ export async function saveExercise({ name, muscle, kind = 'weight', rest_seconds
     uid = other.uid // Ele volta com o histórico.
   }
   const before = dados.find(uid)
-  if (before && before.kind !== kind && sets(uid).length) throw new Error('O tipo de medida não muda depois de registrar séries. Crie outro exercício.')
-  const values = { name, muscle, kind, rest_seconds: Math.max(0, Math.min(900, Math.round(rest_seconds) || 0)), archived_at: null }
+  if (before && before.kind !== kind && used(uid)) throw new Error('O tipo de medida não muda depois de registrar séries ou cargas. Crie outro exercício.')
+  if (notes?.length > 500) throw new Error('A anotação pode ter até 500 letras.')
+  if (before && before.name !== name) await conquistas.renameSubject('gym', before.name, name)
+  const values = { ...(notes !== undefined && { notes: notes.trim() }), name, muscle, kind, rest_seconds: Math.max(0, Math.min(900, Math.round(rest_seconds) || 0)), archived_at: null }
   return dados.save(uid ?? await newUid(EXERCISE, name), EXERCISE, values)
 }
 
@@ -47,11 +54,30 @@ export const missing = (ready) => ready.filter((item) => !exercises().some((mine
 
 /** Tira da lista e dos treinos. Verdadeiro quando ficou guardado, por ter histórico. */
 export async function removeExercise(uid) {
-  const used = sets(uid).length > 0
+  const kept = used(uid)
   await dados.erase(...dados.list(ITEM).filter((item) => item.exercise_id === uid).map((item) => item.uid))
-  if (used) await dados.save(uid, EXERCISE, { archived_at: dados.utcNow() })
-  else await dados.erase(uid)
-  return used
+  if (kept) await dados.save(uid, EXERCISE, { archived_at: dados.utcNow() })
+  else await dados.erase(...dados.list(PHOTO).filter((item) => item.exercise_id === uid).map((item) => item.uid), uid)
+  return kept
+}
+
+const used = (uid) => sets(uid).length > 0 || loads(uid).length > 0
+
+// Fotos. Ficam fora do exercício, em base64, para as listas não carregarem o peso delas.
+
+/** O endereço para mostrar a foto, ou nulo. O que veio estragado de outro aparelho não aparece. */
+export function photoOf(uid) {
+  const image = dados.list(PHOTO).find((item) => item.exercise_id === uid)?.image
+  return image && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(image) ? `data:image/jpeg;base64,${image}` : null
+}
+
+/** `picture` é um JPEG em data:, ou nulo para tirar a foto. */
+export async function setPhoto(uid, picture) {
+  const place = await dados.uidOf(PHOTO, '', uid)
+  if (!picture) return dados.erase(place)
+  const image = picture.replace(/^data:image\/jpeg;base64,/, '')
+  if (!image.startsWith('/9j/') || image.length > 400_000) throw new Error('Não foi possível usar esta foto.')
+  await dados.save(place, PHOTO, { exercise_id: uid, image })
 }
 
 // Treinos
@@ -150,6 +176,127 @@ export function week(all = sets()) {
   const done = all.filter((item) => dayOf(item) >= monday)
   return { days: new Set(done.map(dayOf)).size, sets: done.length }
 }
+
+// Carga
+
+const loads = (exercise) => dados.list(LOAD).filter((item) => !exercise || item.exercise_id === exercise).sort((a, b) => a.day.localeCompare(b.day))
+
+/** Anota a carga de hoje, sem uma série. */
+export async function setLoad(exercise, weight) {
+  if (dados.find(exercise).kind !== 'weight') throw new Error('Este exercício não usa carga.')
+  const value = result('weight', 1, weight).weight
+  if (!value) throw new Error('Informe a carga.')
+  const day = dayKey(new Date())
+  await dados.save(await dados.uidOf(LOAD, exercise, day), LOAD, { exercise_id: exercise, day, weight: value })
+}
+
+/** Carga e repetições para começar a próxima série. */
+export function guess(exercise, planReps = 0, all = sets()) {
+  const done = today(all).filter((item) => item.exercise_id === exercise).at(-1)
+  if (done) return { weight: done.weight, reps: done.reps }
+  const last = lastTime(exercise, all)
+  const load = loads(exercise).at(-1)
+  const { weight, reps } = last?.sets[0] ?? { weight: 0, reps: planReps }
+  return { weight: load && (!last || load.day > last.day) ? load.weight : weight, reps }
+}
+
+/** Uma carga maior, quando tudo o que foi planejado foi feito da última vez. */
+export function suggestion(item, all = sets()) {
+  const last = lastTime(item.exercise_id, all)
+  if (!last?.best || dados.find(item.exercise_id).kind !== 'weight') return null
+  const full = last.sets.filter((set) => set.weight === last.best && set.reps >= item.reps)
+  return full.length >= item.sets && last.best + STEP <= 1000 && guess(item.exercise_id, 0, all).weight <= last.best ? last.best + STEP : null
+}
+
+/** O melhor de cada dia por exercício, em uma série ou anotado à mão, do mais antigo para o mais novo. */
+export function bests() {
+  const found = new Map()
+  const see = (exercise, day, value, moment) => {
+    if (!found.has(exercise)) found.set(exercise, new Map())
+    const days = found.get(exercise)
+    if (!days.has(day) || value > days.get(day).value) days.set(day, { day, value, moment })
+  }
+  for (const item of sets()) {
+    const exercise = dados.find(item.exercise_id)
+    if (exercise) see(item.exercise_id, dayOf(item), exercise.kind === 'weight' ? item.weight : item.reps, item.done_at)
+  }
+  for (const item of loads()) {
+    const same = dayKey(parse(item.created_at)) === item.day
+    if (dados.has(item.exercise_id)) see(item.exercise_id, item.day, item.weight, same ? item.created_at : new Date(`${item.day}T00:00`).toISOString().slice(0, 19) + '+00:00')
+  }
+  return new Map([...found].map(([exercise, days]) => [exercise, [...days.values()].sort((a, b) => a.day.localeCompare(b.day))]))
+}
+
+// Conquistas
+
+const record = (name) => {
+  const found = dados.list(EXERCISE).find((item) => same(item.name, name))
+  return Math.max(0, ...(bests().get(found?.uid) ?? []).map((item) => item.value))
+}
+const lifted = (all) => all.reduce((sum, item) => sum + item.weight * item.reps, 0)
+const named = (kind) => () => exercises().filter((item) => item.kind === kind).map((item) => item.name)
+for (const [key, title, unit, value, kind] of [
+  ['gym.load', 'Carga', 'kg', record, 'weight'],
+  ['gym.reps', 'Repetições em uma série', '', record, 'reps'],
+  ['gym.days', 'Dias treinados', 'dias', () => new Set(sets().map(dayOf)).size],
+  ['gym.sets', 'Séries feitas', 'séries', () => sets().length],
+  ['gym.volume', 'Peso levantado, carga × repetições', 'kg', () => lifted(sets())],
+]) conquistas.addMeasure({ key, area: 'gym', title, unit, value, ...(kind && { subjects: named(kind) }) })
+
+/** Cada dia em que um exercício passou do recorde, e os números redondos de treino. */
+export function earned() {
+  const found = []
+  for (const [uid, days] of bests()) {
+    const exercise = dados.find(uid)
+    const text = (value) => bestText(exercise.kind, value)
+    let [top, before] = [days[0].value, days[0].value]
+    for (const { day, value, moment } of days.slice(1)) {
+      if (value > top) {
+        found.push({
+          mark: `gym.record.${uid}.${day}`, area: 'gym', title: `${exercise.name}: ${text(value)}`, earned_at: moment, progress: 1,
+          detail: `${text(value - top)} acima do recorde anterior, de ${text(top)}`,
+          undo: `O que foi anotado com ${text(value)} em ${day.slice(8)}/${day.slice(5, 7)} passa para o valor certo.`,
+          fix: { label: { weight: 'Carga certa, em kg', reps: 'Repetições certas', time: 'Tempo certo, em segundos' }[exercise.kind], value: before },
+        })
+        top = value
+      }
+      before = value
+    }
+  }
+  const days = new Set()
+  const [steps, tonnes] = [[...TRAINED], [...LIFTED]]
+  let weight = 0
+  const add = (mark, title, detail, earned_at) => found.push({ mark, area: 'gym', title, detail, earned_at, progress: 1, undo: '', fix: null })
+  for (const item of sets()) {
+    days.add(dayOf(item))
+    weight += item.weight * item.reps
+    if (steps.length && days.size >= steps[0]) {
+      const total = steps.shift()
+      add(`gym.days.${total}`, total === 1 ? 'Primeiro treino' : `${conquistas.numberText(total)} treinos`, 'Dias diferentes com séries feitas', item.done_at)
+    }
+    while (tonnes.length && weight >= tonnes[0] * 1000) {
+      const total = tonnes.shift()
+      add(`gym.lifted.${total}`, `${conquistas.numberText(total)} ${total === 1 ? 'tonelada' : 'toneladas'}`, 'Peso levantado, somando todas as séries', item.done_at)
+    }
+  }
+  return found
+}
+
+/** Corrige o que deu um recorde: tudo o que tem o valor errado naquele dia recebe o certo. */
+async function undo(item, value) {
+  const [, , uid, day] = item.mark.split('.')
+  const { kind } = dados.find(uid)
+  const wrong = bests().get(uid)?.find((best) => best.day === day)?.value
+  const weighs = kind === 'weight'
+  const right = result(kind, weighs ? 1 : value ?? item.fix.value, weighs ? value ?? item.fix.value : 0)
+  await dados.saveAll(sets(uid).filter((set) => dayOf(set) === day && (weighs ? set.weight : set.reps) === wrong)
+    .map((set) => [set.uid, SET, weighs ? { weight: right.weight } : { reps: right.reps }]))
+  for (const load of loads(uid).filter((load) => weighs && load.day === day && load.weight === wrong)) {
+    if (right.weight && right.weight !== item.fix.value) await dados.save(load.uid, LOAD, { weight: right.weight })
+    else await dados.erase(load.uid) // Volta ao que era, como se não tivesse sido anotada.
+  }
+}
+conquistas.addSource('gym', earned, undo)
 
 // Textos
 

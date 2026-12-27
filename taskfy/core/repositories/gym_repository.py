@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from taskfy.core.models.entities import GymExercise, GymItem, GymSet, GymWorkout
+from taskfy.core.models.entities import GymExercise, GymItem, GymLoad, GymSet, GymWorkout
 from taskfy.core.repositories.base import BaseRepository
 from taskfy.core.time_utils import utc_now_iso
 
@@ -99,3 +99,42 @@ class GymRepository(BaseRepository):
 
     def delete_set(self, set_id: int) -> None:
         self._delete("gym_sets", set_id)
+
+    # Loads written by hand
+
+    def loads(self, exercise_id: int | None = None) -> list[GymLoad]:
+        if exercise_id is None:
+            return self._all(GymLoad, "SELECT * FROM gym_loads ORDER BY day")
+        return self._all(GymLoad, "SELECT * FROM gym_loads WHERE exercise_id = ? ORDER BY day", exercise_id)
+
+    def save_load(self, load_id: int | None, **values) -> int:
+        if load_id is None:
+            return self._insert("gym_loads", values)
+        self._update("gym_loads", load_id, values)
+        return load_id
+
+    def delete_load(self, load_id: int) -> None:
+        self._delete("gym_loads", load_id)
+
+    # Photos
+
+    def photos(self, exercise_id: int | None = None) -> dict[int, str]:
+        """In base64, by exercise."""
+        with self.scope() as connection:
+            rows = connection.execute(
+                "SELECT exercise_id, image FROM gym_photos WHERE ? IN (0, exercise_id)", (exercise_id or 0,)
+            )
+            return {row["exercise_id"]: row["image"] for row in rows}
+
+    def save_photo(self, exercise_id: int, image: str) -> None:
+        now = utc_now_iso()
+        with self.scope() as connection:
+            connection.execute(
+                "INSERT INTO gym_photos (exercise_id, image, created_at, updated_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (exercise_id) DO UPDATE SET image = excluded.image, updated_at = excluded.updated_at",
+                (exercise_id, image, now, now),
+            )
+
+    def delete_photo(self, exercise_id: int) -> None:
+        with self.scope() as connection:
+            connection.execute("DELETE FROM gym_photos WHERE exercise_id = ?", (exercise_id,))

@@ -18,6 +18,7 @@ final class Direto extends InputStream {
     }
 
     static final int SEM_REDE = 599;
+    private static final int MAIOR = 64_000_000;
 
     private final Abrir abrir;
     private InputStream pronto;
@@ -37,7 +38,10 @@ final class Direto extends InputStream {
             try (InputStream input = Conexao.corpo(connection)) {
                 ByteArrayOutputStream output = new ByteArrayOutputStream();
                 byte[] buffer = new byte[64 * 1024];
-                for (int count; (count = input.read(buffer)) >= 0; ) output.write(buffer, 0, count);
+                for (int count; (count = input.read(buffer)) >= 0; ) {
+                    output.write(buffer, 0, count);
+                    if (output.size() > MAIOR) throw new IOException("A resposta é grande demais.");
+                }
                 body = output.toByteArray();
             }
             status = connection.getResponseCode();

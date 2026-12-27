@@ -3,7 +3,7 @@ import * as dados from '../dados.js'
 import * as ia from '../ia.js'
 import { bigEye } from '../olho/olho.js'
 import * as persona from '../persona.js'
-import { button, card, chips, confirm, empty, field, h, iconButton, input, row, select, sheet, textarea, toast, warn } from '../tela.js'
+import { button, card, chips, confirm, count, empty, field, h, iconButton, input, row, select, sheet, textarea, toast, warn } from '../tela.js'
 import { fold } from '../adicionar.js'
 import { formatMoment } from '../tempo.js'
 
@@ -19,7 +19,7 @@ export const overview = (id) => known.get(id)
 const PHONE = { id: 'aqui', name: 'Este celular' }
 const computers = () => conexao.peers().filter((peer) => peer.port)
 
-function computer() {
+export function computer() {
   const all = [PHONE, ...computers()]
   return all.find((peer) => peer.id === dados.get('agent')) ?? computers().find((peer) => conexao.isOnline(peer.id))
     ?? (ia.ready() ? PHONE : computers()[0]) ?? PHONE
@@ -103,11 +103,13 @@ function list(peer, answer) {
     answer.threads.length > 5 && h('div', { class: 'mt-3' }, search),
     threads,
     h('h2', { class: 'secao' }, 'Este mês'),
+    answer.limits?.length > 0 && planLimits(answer.limits),
     spending(answer, peer === PHONE),
     peer !== PHONE && h('div', { class: 'lista' },
       answer.agents && tool('profile', 'Seus agentes', answer.agents.map((agent) => agent.title).join(', ') || 'Crie um para cada tipo de trabalho', () => { location.hash = `#/agentes/${peer.id}` }),
-      answer.agents && tool('download', 'Trazer conversa', `Do Claude Code em ${peer.name}`, () => bring(peer)),
-      tool('list', 'Plugins e skills', `Do Claude Code em ${peer.name}`, () => { location.hash = `#/plugins/${peer.id}` })),
+      answer.agents && tool('download', 'Trazer conversas', `Do Claude Code em ${peer.name}`, () => bring(peer)),
+      tool('list', 'Plugins e skills', `Do Claude Code em ${peer.name}`, () => { location.hash = `#/plugins/${peer.id}` }),
+      answer.mode && tool('globe', 'Servidores MCP', 'Serviços que o Claude pode usar', () => { location.hash = `#/servidores/${peer.id}` })),
   ].filter(Boolean)
 }
 
@@ -136,19 +138,57 @@ async function bring(peer) {
   toast('Procurando conversas no computador…')
   const { sessions } = await conexao.ask(peer.id, 'GET', '/agente/sessoes')
   if (!sessions.length) return toast('Não há conversas do Claude Code fora do Taskfy.')
-  const take = (session) => async () => {
-    panel.close()
-    toast('Trazendo a conversa…')
-    const { thread } = await conexao.ask(peer.id, 'POST', '/agente/sessoes', { id: session.id })
-    await load(peer.id)
-    location.hash = `#/conversa/${peer.id}/${thread}`
+  const wanted = new Set()
+  const search = input({ type: 'search', placeholder: 'Buscar', 'aria-label': 'Buscar conversa para trazer' })
+  const all = h('input', { type: 'checkbox', class: 'form-check-input' })
+  const items = h('div', {})
+  const found = () => {
+    const words = fold(search.value).split(/\s+/).filter(Boolean)
+    return sessions.filter((session) => words.every((word) => fold(`${session.title} ${session.folder}`).includes(word)))
   }
-  const panel = sheet('Trazer uma conversa',
-    h('p', {}, 'Feitas no terminal ou no aplicativo do Claude do computador. O Taskfy continua em uma cópia, e a original fica como está.'),
-    h('div', { class: 'lista' }, sessions.map((session) => row({
-      title: session.title, detail: `${formatMoment(session.updated_at)} · ${session.folder.split(/[\\/]/).pop()}`, onclick: take(session),
-    }))))
+  const say = () => {
+    all.checked = found().length > 0 && found().every((session) => wanted.has(session.id))
+    take.textContent = wanted.size > 1 ? `Trazer ${wanted.size}` : 'Trazer'
+    take.disabled = !wanted.size
+  }
+  const fill = () => {
+    items.replaceChildren(...found().map((session) => {
+      const check = h('input', { type: 'checkbox', class: 'form-check-input', checked: wanted.has(session.id) })
+      check.addEventListener('change', () => { wanted[check.checked ? 'add' : 'delete'](session.id); say() })
+      return h('label', { class: 'escolha' }, check, h('span', { class: 'linha-texto' }, h('span', { class: 'linha-titulo' }, session.title),
+        h('span', { class: 'linha-detalhe' }, [formatMoment(session.updated_at), session.folder.split(/[\\/]/).pop()].filter(Boolean).join(' · '))))
+    }))
+    if (!items.childElementCount) items.append(h('p', { class: 'vazio' }, 'Nenhuma conversa encontrada.'))
+    say()
+  }
+  all.addEventListener('change', () => { found().forEach((session) => wanted[all.checked ? 'add' : 'delete'](session.id)); fill() })
+  search.addEventListener('input', fill)
+  const take = button('Trazer', async () => {
+    const ids = sessions.map((session) => session.id).filter((id) => wanted.has(id))
+    panel.close()
+    toast(ids.length > 1 ? `Trazendo ${ids.length} conversas…` : 'Trazendo a conversa…')
+    try {
+      // Um computador ainda sem atualizar só sabe trazer uma.
+      const { thread, threads = [thread] } = await conexao.ask(peer.id, 'POST', '/agente/sessoes', { id: ids[0], ids })
+      await load(peer.id)
+      if (threads.length === 1) location.hash = `#/conversa/${peer.id}/${thread}`
+      else {
+        toast(count(threads.length, 'conversa trazida.', 'conversas trazidas.'))
+        again()
+      }
+    } catch (error) { warn(error.message) }
+  }, { kind: 'primary', class: 'btn btn-primary w-100' })
+  fill()
+  const panel = sheet('Trazer conversas',
+    h('p', {}, 'Feitas no terminal ou no aplicativo do Claude do computador. O Taskfy continua em cópias, e as originais ficam como estão.'),
+    search, h('label', { class: 'escolha' }, all, 'Selecionar todas'), items, h('div', { class: 'acoes' }, take))
 }
+
+/** Quanto do plano do Claude já foi usado, como o computador leu do Claude Code. */
+const planLimits = (limits) => card(h('h3', { class: 'h6' }, 'Limites do seu plano do Claude'), limits.map((limit) => h('div', { class: 'mb-2' },
+  h('p', { class: 'mb-1' }, `${limit.name}: ${limit.state === 'over' ? 'acabou' : `${Math.round(limit.percent)}% usado`}.`,
+    limit.resets_at && h('span', { class: 'text-secondary' }, ` Renova ${formatMoment(limit.resets_at)}.`)),
+  h('div', { class: 'barra', role: 'img', 'aria-label': `${Math.round(limit.percent)}% usado` }, h('div', { style: `width:${Math.min(100, limit.percent)}%` })))))
 
 function spending({ tokens, limit }, dollars) {
   const percent = limit ? Math.min(100, Math.floor((tokens * 100) / limit)) : 0

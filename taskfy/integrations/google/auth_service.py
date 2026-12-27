@@ -180,6 +180,8 @@ class GoogleAuthService:
             raise ValidationError("Nenhum acesso foi marcado na página do Google. Conecte de novo e marque as caixas.")
         if not tokens["refresh"]:
             raise ValidationError("O Google não entregou um acesso que dure. Tente conectar de novo.")
+        # Changing the agenda without asking was said about the account of before.
+        self.settings.set("google.free", "false")
         with self._lock:
             self._keep(tokens | {"parts": allowed})
             self.settings.delete_secret(OLD)
@@ -208,6 +210,7 @@ class GoogleAuthService:
 
     def _forget(self) -> None:
         self.settings.set("google.parts", "")
+        self.settings.set("google.free", "false")
         self.settings.delete_secret(KEPT)
         self.settings.delete_secret(OLD)
 
@@ -248,6 +251,9 @@ class GoogleAuthService:
                     self._forget()
                     raise
                 fresh.pop("scope")
+                # The tools of an agent run in another process. The person may have disconnected while this one waited.
+                if self._load().get("refresh") != tokens["refresh"]:
+                    raise SignedOutError(SIGN_IN_AGAIN)
                 tokens |= fresh
                 self._keep(tokens)
             return tokens["access"]

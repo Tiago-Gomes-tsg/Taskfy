@@ -134,7 +134,7 @@ export const readBalticShips = careful((answer, names) => answer.features.map(({
 export const readFarShips = careful((page, at) => {
   if (!page.includes('Ship Observations Report')) throw new Error('outra página')
   const seen = new Map()
-  for (const [, line] of page.matchAll(/<span[^>]*>\s*(SHIP\s[^<]*)<\/span>/g)) {
+  for (const [, line] of page.slice(0, 4_000_000).matchAll(/<span[^<>]*>\s{0,20}(SHIP\s[^<]{0,400})<\/span>/g)) {
     const parts = line.trim().split(/\s+/)
     if (parts.length < 15 || seen.has(`${parts[2]}/${parts[3]}`)) continue
     const value = (index) => (parts[index] === '-' ? null : Number(parts[index]))
@@ -315,9 +315,10 @@ async function fresh(key, every, ask) {
 
 export const load = (key) => fresh(key, LAYERS.find((layer) => layer.key === key).every, ASK[key])
 
+// Um decimal são uns 10 km: basta para os aviões e não conta onde a pessoa mora.
 export async function planes(place) {
   const url = place
-    ? `https://opendata.adsb.fi/api/v3/lat/${place[1].toFixed(2)}/lon/${place[0].toFixed(2)}/dist/${place[2]}`
+    ? `https://opendata.adsb.fi/api/v3/lat/${place[1].toFixed(1)}/lon/${place[0].toFixed(1)}/dist/${place[2]}`
     : 'https://opendata.adsb.fi/api/v2/mil'
   return readPlanes(await json(url), now())
 }

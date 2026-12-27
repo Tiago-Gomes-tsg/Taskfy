@@ -26,6 +26,9 @@ def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     # The folder PyInstaller unpacks to must not leak into other Python programs.
     if getattr(sys, "frozen", False):
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    if sys.platform.startswith("win"):
+        # The launchers that npm writes look for "node" by name, and Windows would take one from the project folder.
+        env["NoDefaultCurrentDirectoryInExePath"] = "1"
     return env | (extra or {})
 
 

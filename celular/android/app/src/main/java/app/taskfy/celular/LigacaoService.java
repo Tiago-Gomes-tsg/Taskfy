@@ -76,7 +76,7 @@ public class LigacaoService extends Service {
         Notification.Builder builder = new Notification.Builder(this, ringing ? ACHAR : CANAL)
             .setSmallIcon(R.drawable.ic_ligacao)
             .setContentTitle(ringing ? "Seu celular está aqui" : ligacao.ligada() ? "Ligado ao computador" : "Esperando o computador")
-            .setContentText(ringing ? "Toque para parar o som" : null)
+            .setContentText(ringing ? "Toque para parar o som" : "Gasta quase nada. A tela do computador não fica aberta.")
             .setContentIntent(ringing ? servico(CALAR, 1) : PendingIntent.getActivity(this, 1, open, PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true)
             .setShowWhen(false);

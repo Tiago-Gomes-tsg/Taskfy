@@ -10,8 +10,10 @@ import http.client
 import json
 import logging
 import re
+import socket
 import ssl
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -26,7 +28,15 @@ from taskfy.link.identity import Identity, fingerprint_of
 logger = logging.getLogger(__name__)
 
 MAX_BODY = 32 * 1024 * 1024
+MAX_REPLY = 64 * 1024 * 1024  # Read at once. Files are read in pieces.
+READ_SECONDS = 120
 CHUNK = 256 * 1024
+MOST_CONNECTIONS = 48
+# Who has not proved to be of the group yet. Without these limits, one device of the network could hold every place.
+MOST_STRANGERS = 24
+MOST_STRANGERS_EACH = 12
+STRANGER_SECONDS = 20
+KNOWN_ADDRESSES = 64
 
 
 @dataclass
@@ -43,7 +53,7 @@ class Request:
     def json(self) -> dict:
         try:
             data = json.loads(self.body or b"{}")
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise LinkError("Pedido inválido.") from exc
         if not isinstance(data, dict):
             raise LinkError("Pedido inválido.")
@@ -88,6 +98,114 @@ class Routes:
         return None
 
 
+def _cut(connection: socket.socket) -> None:
+    with suppress(OSError):
+        # The thread that reads it wakes up and closes it.
+        socket.socket.shutdown(connection, socket.SHUT_RDWR)
+
+
+class _Guests:
+    """The open connections, and which of them have not proved to be of the group."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._open: set[tuple] = set()
+        self._strangers: dict[tuple, float] = {}  # Since when each one owes a whole request.
+        self._sockets: dict[tuple, socket.socket] = {}
+        self._devices: dict[tuple, str] = {}
+        self.closed = False
+        self._known: dict[str, None] = {}  # Addresses of who already proved it, the latest last.
+
+    def enter(self, client: tuple) -> bool:
+        with self._lock:
+            if self.closed:
+                return False
+            address = client[0]
+            each = sum(other[0] == address for other in self._strangers)
+            if address not in self._known and (
+                each >= MOST_STRANGERS_EACH or len(self._strangers) >= MOST_STRANGERS
+            ):
+                return False
+            if len(self._open) >= MOST_CONNECTIONS and not self._make_room(address):
+                return False
+            self._open.add(client)
+            self._strangers[client] = time.monotonic()
+            return True
+
+    def _make_room(self, address: str) -> bool:
+        """A device of the group takes the place of who has waited the longest without proving anything."""
+        if address not in self._known:
+            return False
+        oldest = next((client for client in self._strangers if client in self._sockets), None)
+        if oldest is None:
+            return False
+        del self._strangers[oldest]
+        self._open.discard(oldest)
+        _cut(self._sockets.pop(oldest))
+        return True
+
+    def follow(self, client: tuple, connection: socket.socket) -> None:
+        with self._lock:
+            self._sockets[client] = connection
+
+    def trust(self, client: tuple, device_id: str = "") -> None:
+        with self._lock:
+            self._strangers.pop(client, None)
+            self._devices[client] = device_id
+        self.expect([client[0]])
+
+    def expect(self, addresses: list[str]) -> None:
+        """Where the devices of the group are, which strangers cannot keep out."""
+        with self._lock:
+            for address in addresses:
+                self._known.pop(address, None)
+                self._known[address] = None
+            while len(self._known) > KNOWN_ADDRESSES:
+                del self._known[next(iter(self._known))]
+
+    def answered(self, client: tuple) -> None:
+        """A stranger that asks to enter keeps the connection while it finishes its requests."""
+        with self._lock:
+            if client in self._strangers:
+                self._strangers[client] = time.monotonic()
+
+    def leave(self, client: tuple) -> None:
+        with self._lock:
+            self._open.discard(client)
+            self._strangers.pop(client, None)
+            self._sockets.pop(client, None)
+            self._devices.pop(client, None)
+
+    def cut(self, device_id: str) -> None:
+        """End the open connections of a device that left the group."""
+        with self._lock:
+            open_now = [
+                self._sockets[client]
+                for client, known in self._devices.items()
+                if known == device_id and client in self._sockets
+            ]
+        for connection in open_now:
+            _cut(connection)
+
+    def close(self) -> None:
+        with self._lock:
+            self.closed = True
+            open_now = list(self._sockets.values())
+        for connection in open_now:
+            _cut(connection)
+
+    def send_away_the_slow(self) -> None:
+        limit = time.monotonic() - STRANGER_SECONDS
+        with self._lock:
+            slow = [
+                self._sockets[client]
+                for client, since in self._strangers.items()
+                if since < limit and client in self._sockets
+            ]
+        for connection in slow:
+            _cut(connection)
+
+
 class LinkServer:
     def __init__(
         self,
@@ -99,15 +217,15 @@ class LinkServer:
     ):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(identity.cert_path, identity.key_path)
+        context.load_cert_chain(identity.cert_path, identity.key_path, identity.key_password)
 
         class Server(ThreadingHTTPServer):
             daemon_threads = True
             allow_reuse_address = False
-            slots = threading.BoundedSemaphore(48)
+            guests = _Guests()
 
             def process_request(self, request, client_address):
-                if not self.slots.acquire(blocking=False):
+                if not self.guests.enter(client_address):
                     self.shutdown_request(request)
                     return
                 super().process_request(request, client_address)
@@ -116,15 +234,24 @@ class LinkServer:
                 # The handshake runs here, so a silent client holds its own thread only.
                 try:
                     request.settimeout(30)
-                    secure = context.wrap_socket(request, server_side=True)
+                    secure = context.wrap_socket(
+                        request, server_side=True, do_handshake_on_connect=False
+                    )
                 except (OSError, ValueError):
                     self.shutdown_request(request)
-                    self.slots.release()
+                    self.guests.leave(client_address)
                     return
+                self.guests.follow(client_address, secure)
                 try:
+                    secure.do_handshake()
                     super().process_request_thread(secure, client_address)
+                except (OSError, ValueError):
+                    secure.close()
                 finally:
-                    self.slots.release()
+                    self.guests.leave(client_address)
+
+            def service_actions(self):
+                self.guests.send_away_the_slow()
 
             def handle_error(self, request, client_address):
                 logger.debug("Conexão encerrada por %s", client_address, exc_info=True)
@@ -146,9 +273,17 @@ class LinkServer:
     def start(self) -> None:
         self._thread.start()
 
+    def expect(self, addresses: list[str]) -> None:
+        self._server.guests.expect(addresses)
+
+    def cut(self, device_id: str) -> None:
+        self._server.guests.cut(device_id)
+
     def stop(self) -> None:
+        self._server.guests.closed = True
         self._server.shutdown()
         self._server.server_close()
+        self._server.guests.close()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -176,6 +311,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._started = False
         try:
             self._dispatch()
+            self.server.guests.answered(self.client_address)
         except LinkError as exc:
             self._fail(exc.status, str(exc))
         except TaskfyError as exc:
@@ -193,11 +329,15 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(status, {"error": message})
 
     def _dispatch(self) -> None:
+        if self.server.guests.closed:
+            raise LinkError("A conexão foi desligada neste computador.", 503)
         url = urlsplit(self.path)
         found = self.routes.find(self.command, url.path)
         device_id = self.headers.get("X-Taskfy-Device", "")
         scheme, _space, token = self.headers.get("Authorization", "").partition(" ")
         trusted = scheme == "Bearer" and self.authorize(device_id, token)
+        if trusted:
+            self.server.guests.trust(self.client_address, device_id)
         # Strangers get the same answer for every address, known or not.
         if not trusted and not (found and found[2]):
             raise LinkError("Este aparelho não está autorizado.", 401)
@@ -212,13 +352,17 @@ class _Handler(BaseHTTPRequestHandler):
         if not 0 <= length <= (MAX_BODY if trusted else 16 * 1024):
             raise LinkError("Pedido grande demais.", 413)
         handler, params, _public = found
+        body = self.rfile.read(length) if length else b""
+        # The body can take long to arrive, and the device may have been removed while it did.
+        if body and trusted and (self.server.guests.closed or not self.authorize(device_id, token)):
+            raise LinkError("Este aparelho não está autorizado.", 401)
         request = Request(
             self.command,
             url.path,
             params,
             dict(parse_qsl(url.query)),
             self.headers,
-            self.rfile.read(length) if length else b"",
+            body,
             device_id if trusted else "",
             self.client_address[0],
         )
@@ -299,6 +443,20 @@ def parse_range(value: str, size: int) -> tuple[int, int] | None:
     return (start, end) if start < end else None
 
 
+def read_all(raw: http.client.HTTPResponse) -> bytes:
+    """A whole reply, unless it is too big or too slow."""
+    parts, size, until = [], 0, time.monotonic() + READ_SECONDS
+    while part := raw.read1(CHUNK):
+        parts.append(part)
+        size += len(part)
+        if size > MAX_REPLY:
+            raise LinkError("O outro aparelho enviou uma resposta grande demais.")
+        if time.monotonic() > until:
+            raise UnreachableError("O outro aparelho está demorando demais para responder.")
+    raw.read()  # Tells the connection that the reply ended, so it can be used again.
+    return b"".join(parts)
+
+
 class Response:
     """Open reply of another device. Close it, or use it in a `with`."""
 
@@ -328,7 +486,7 @@ class Response:
 
     def read(self, size: int | None = None) -> bytes:
         try:
-            return self._raw.read(size)
+            return self._raw.read(size) if size is not None else read_all(self._raw)
         except (OSError, http.client.HTTPException) as exc:
             raise UnreachableError("A conexão com o outro aparelho caiu.") from exc
 
@@ -377,6 +535,10 @@ def open_request(
     if seen != fingerprint:
         connection.close()
         raise UnreachableError("Outro aparelho respondeu neste endereço.")
+    # The limit of the socket starts again at each byte, so a device could hold this for hours.
+    limit = threading.Timer(timeout * 2, _cut, [connection.sock])
+    limit.daemon = True
+    limit.start()
     try:
         connection.sock.settimeout(timeout)
         connection.request(method, path, body=body, headers=headers or {})
@@ -384,6 +546,8 @@ def open_request(
     except (OSError, http.client.HTTPException) as exc:
         connection.close()
         raise UnreachableError() from exc
+    finally:
+        limit.cancel()
     if response.status >= 400:
         with response:
             try:

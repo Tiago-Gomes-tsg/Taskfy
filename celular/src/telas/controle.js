@@ -28,7 +28,7 @@ export function chosen() {
 export function render(place) {
   const peer = chosen()
   if (!peer) {
-    return void place.append(empty('devices', 'Nenhum computador conectado', 'Conecte um computador para controlar a música, o volume e os programas dele por aqui.',
+    return void place.append(empty('devices', 'Nenhum computador conectado', 'Conecte um computador para ver e usar a tela dele e controlar a música, o volume e os programas dele por aqui.',
       button('Conectar um computador', () => { location.hash = '#/aparelhos' }, { kind: 'primary' })))
   }
   if (computers().length > 1) {
@@ -37,6 +37,7 @@ export function render(place) {
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     }))
   }
+  place.append(button('Ver e usar a tela', () => { location.hash = `#/aovivo/${peer.id}` }, { icon: 'tv', kind: 'primary', class: 'btn btn-primary w-100 mb-3' }))
   let waiting
   let open = true
   let turn = 0
@@ -117,7 +118,6 @@ function build(peer, act) {
     h('p', { class: 'text-secondary mb-0 mt-2' }, 'Navegador, Spotify e outros programas'), keys)
   const programs = button('Abrir um programa', () => openProgram(peer, act), { icon: 'search', class: 'btn btn-secondary w-100 mb-3' })
   const windows = button('Janelas abertas', () => showWindows(peer), { icon: 'table', class: 'btn btn-secondary w-100 mb-2' })
-  const live = button('Usar a tela', () => { location.hash = `#/aovivo/${peer.id}` }, { icon: 'tv', kind: 'primary', class: 'btn btn-primary w-100 mb-2' })
   const mine = h('div', { class: 'mb-3' })
   watched = () => mine.replaceChildren(watcher
     ? button(`Parar de mostrar este celular a ${watcher}`, () => ponte.hideScreen(), { icon: 'stop', kind: 'danger', class: 'btn btn-danger w-100' })
@@ -134,7 +134,7 @@ function build(peer, act) {
   const warning = h('div', { role: 'alert' })
   const power = h('div', { class: 'lista' })
   const root = h('div', {}, h('p', { class: 'mb-0 fw-semibold' }, peer.name), facts, warning,
-    live, windows, view, mine, programs, shortcuts,
+    windows, view, mine, programs, shortcuts,
     card(h('h2', {}, 'Música do Taskfy'), song, h('div', { class: 'controles' }, controls), music.bar, queue),
     outside, h('h2', { class: 'secao' }, 'Energia'), power)
   let [drawn, warned] = ['', '']
@@ -159,7 +159,7 @@ function build(peer, act) {
       keys.hidden = programs.hidden = !state.keys
       // Até o 2.20.0 o computador não conhece as janelas nem a tela.
       windows.hidden = view.hidden = shortcuts.hidden = !state.windows
-      live.hidden = mine.hidden = !state.live
+      mine.hidden = !state.live
       // O aviso é lido em voz alta, então o texto não muda a cada segundo.
       const action = state.waiting?.action ?? ''
       if (action !== warned) {

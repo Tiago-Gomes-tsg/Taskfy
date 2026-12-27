@@ -70,12 +70,31 @@ test('agentes, anexos, cópias e projetos pelo celular', async () => {
   await conexao.ask(device, 'POST', `/agente/conversa/${copy}`, { agent: '', project_id: about.projects[0].id })
   const moved = (await conexao.ask(device, 'GET', '/agente')).threads.find((item) => item.id === copy)
   assert.deepEqual([moved.agent, moved.project_id], ['', about.projects[0].id])
-  const { sessions: [session] } = await conexao.ask(device, 'GET', '/agente/sessoes')
+  const { sessions } = await conexao.ask(device, 'GET', '/agente/sessoes')
+  const session = sessions.find((item) => item.title === 'Corrija o menu do site')
   const brought = (await conexao.ask(device, 'POST', '/agente/sessoes', { id: session.id })).thread
+  const many = (await conexao.ask(device, 'POST', '/agente/sessoes', { ids: sessions.map((item) => item.id) })).threads
+  assert.equal(many.length, sessions.length)
   assert.equal((await read(brought, 0)).messages.at(-1).text, 'Corrigi.')
-  for (const one of [thread, copy, brought]) await conexao.ask(device, 'DELETE', `/agente/conversa/${one}`)
+  for (const one of [thread, copy, brought, ...many]) await conexao.ask(device, 'DELETE', `/agente/conversa/${one}`)
   await conexao.ask(device, 'DELETE', `/agente/perfis/${id}`)
   assert.deepEqual((await conexao.ask(device, 'GET', '/agente/perfis')).agents, [])
+})
+
+test('limites do plano, modos e servidores pelo celular', async () => {
+  const about = await conexao.ask(device, 'GET', '/agente')
+  assert.equal(about.mode, 'auto')
+  assert.deepEqual(about.modes.map(([key]) => key), ['ask', 'edits', 'plan', 'auto'])
+  assert.deepEqual(about.limits.map((limit) => [limit.kind, limit.percent]), [['five_hour', 91], ['seven_day', 12]])
+  assert.match(about.limits[0].warning, /91% usado/)
+  assert.equal(about.limits[1].warning, '')
+  await assert.rejects(send({ engine: 'claude', mode: 'free', text: 'Oi' }), /próprio computador/)
+  const names = async () => (await conexao.ask(device, 'GET', '/agente/mcp')).servers.map((server) => server.title).sort()
+  assert.deepEqual(await names(), ['Gmail', 'github'])
+  await conexao.ask(device, 'POST', '/agente/mcp', { name: 'notas', address: 'https://notas.example/mcp' })
+  assert.deepEqual(await names(), ['Gmail', 'github', 'notas'])
+  await conexao.ask(device, 'DELETE', '/agente/mcp/notas')
+  assert.deepEqual(await names(), ['Gmail', 'github'])
 })
 
 test('um plugin é encontrado, instalado e removido', async () => {
@@ -106,4 +125,12 @@ test('a resposta do agente é dividida em blocos', () => {
   assert.deepEqual(blocks('| a | b |\n|---|---|\n| 1 | 2 |')[0].rows, [['a', 'b'], ['1', '2']])
   assert.deepEqual(blocks('```\nsem fim')[0].text, 'sem fim')
   assert.deepEqual(kinds('a | b\nnão é tabela'), ['text'])
+})
+
+test('a pessoa vê todos os campos do que vai permitir, e o foco pede licença', async () => {
+  const { explain, levelOf } = await import('../src/agente/ferramentas.js')
+  const text = explain('criar_tarefa', { descricao: 'a'.repeat(9000), texto: 'Pagar\nvalor: 1' })
+  assert.match(text, /^texto: Pagar\n {4}valor: 1\n/)
+  assert.match(text, /cortado, são 9000 letras/)
+  assert.deepEqual(['ver', 'iniciar', 'encerrar'].map((acao) => levelOf('foco', { acao })), ['read', 'change', 'change'])
 })

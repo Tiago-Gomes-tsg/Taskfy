@@ -21,6 +21,9 @@ class SettingsService:
             return default
         return value.lower() in {"1", "true", "yes", "on"}
 
+    def get_int(self, key: str, default: int) -> int:
+        return self.settings.get_int(key, default)
+
     def set_bool(self, key: str, value: bool) -> None:
         self.settings.set(key, "true" if value else "false")
 
@@ -29,6 +32,17 @@ class SettingsService:
 
     def get_secret(self, name: str) -> str | None:
         return self.secrets.get_secret(name)
+
+    def set_secret_of(self, name: str, address: str, value: str) -> None:
+        """Keep a password together with the only address that may receive it."""
+        self.set_secret(name, f"{address}\n{value}")
+
+    def get_secret_of(self, name: str, address: str) -> str:
+        """Empty when what is kept belongs to another address. What older versions kept has no address in it."""
+        owner, mark, value = (self.get_secret(name) or "").partition("\n")
+        if not mark:
+            return owner
+        return value if owner == address else ""
 
     def delete_secret(self, name: str) -> None:
         self.secrets.delete_secret(name)

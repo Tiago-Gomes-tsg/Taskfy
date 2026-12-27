@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import os
 import sqlite3
 import threading
 from collections.abc import Iterator
@@ -21,6 +22,8 @@ from taskfy.core.time_utils import utc_now_iso
 def connect(db_path: Path) -> sqlite3.Connection:
     if str(db_path) != ":memory:":
         db_path.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix" and not db_path.exists():
+            os.close(os.open(db_path, os.O_CREAT | os.O_WRONLY, 0o600))
     # Only one thread uses it at a time, but not always the same one.
     connection = sqlite3.connect(db_path, check_same_thread=False)
     connection.row_factory = sqlite3.Row

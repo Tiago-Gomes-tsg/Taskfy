@@ -10,6 +10,12 @@ class SettingsRepository(BaseRepository):
             row = connection.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else default
 
+    def get_int(self, key: str, default: int) -> int:
+        try:
+            return int(self.get(key) or default)
+        except ValueError:
+            return default
+
     def set(self, key: str, value: str) -> None:
         with self.scope() as connection:
             connection.execute(

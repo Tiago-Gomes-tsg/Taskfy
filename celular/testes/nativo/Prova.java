@@ -153,7 +153,7 @@ class Prova {
     private static String site(String[] args) throws IOException {
         Internet.Acesso access = args[2].isEmpty() ? null : new Internet.Acesso(args[2], "eu", "segredo");
         String range = args[4].isEmpty() ? null : args[4];
-        HttpURLConnection reply = Internet.abrir(args[1], access, args[3].isEmpty() ? null : args[3], null, range);
+        HttpURLConnection reply = Internet.abrir(args[1], access, args[3].isEmpty() ? null : args[3], null, range, false, args.length > 5 ? args[5] : args[1]);
         return Internet.tamanho(reply) + " " + new String(reply.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
     }
 

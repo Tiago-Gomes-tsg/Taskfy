@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import posixpath
 import re
 import shutil
+import time
 import zipfile
+import zlib
 from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from html.parser import HTMLParser
@@ -22,8 +25,24 @@ from taskfy.core.repositories.activity_repository import ActivityRepository
 from taskfy.core.repositories.book_repository import BookRepository
 
 # Kinds read as page images. "online" has no file: its path is the address of the pages.
+logger = logging.getLogger(__name__)
 PAGE_KINDS = ("cbz", "online")
 MAX_PAGE_BYTES = 60 * 1024 * 1024
+MAX_PART_BYTES = 50 * 1024 * 1024
+MAX_BOOK_BYTES = 400 * 1024 * 1024
+MAX_PDF_PAGES = 5000
+MAX_PDF_SECONDS = 60
+# Everything that a broken or malicious file makes the readers of the library raise.
+BROKEN = (
+    OSError, zipfile.BadZipFile, zlib.error, ElementTree.ParseError, RuntimeError, NotImplementedError, EOFError, KeyError,
+    ValueError, LookupError, TypeError,
+)  # fmt: skip
+
+
+def _read_part(archive: zipfile.ZipFile, name: str) -> bytes:
+    if archive.getinfo(name).file_size > MAX_PART_BYTES:
+        raise ValidationError("Este livro tem uma parte grande demais.")
+    return archive.read(name)
 
 
 class _TextExtractor(HTMLParser):
@@ -59,7 +78,12 @@ class BookService:
         existing = self.books.get_by_file_path(str(target))
         if existing:
             return existing
-        metadata = self._metadata(target, kind)
+        try:
+            metadata = self._metadata(target, kind)
+        except Exception:
+            if copy_file and target != source:
+                target.unlink(missing_ok=True)
+            raise
         book = self.books.create(
             {
                 "title": metadata.get("title") or source.stem,
@@ -153,7 +177,11 @@ class BookService:
             if str(path) in known:
                 continue
             kind = path.suffix.lower().removeprefix(".")
-            metadata = self._metadata(path, kind)
+            try:
+                metadata = self._metadata(path, kind)
+            except Exception:  # One bad file must not keep Taskfy from opening.
+                logger.warning("O livro %s não tem título legível.", path.name, exc_info=True)
+                metadata = {}
             book = self.books.create(
                 {
                     "title": metadata.get("title") or path.stem,
@@ -277,14 +305,19 @@ class BookService:
         """The text of each file of the book, in reading order."""
         try:
             return list(self._read_epub(path))
-        except (OSError, zipfile.BadZipFile) as exc:
+        except BROKEN as exc:
             raise ValidationError("Não foi possível ler este EPUB.") from exc
 
     def _read_epub(self, path: Path) -> Iterator[str]:
         with zipfile.ZipFile(path) as archive:
+            size = 0
             for name in self._epub_reading_order(archive):
+                part = _read_part(archive, name)
+                size += len(part)
+                if size > MAX_BOOK_BYTES:
+                    raise ValidationError("Este livro é grande demais.")
                 parser = _TextExtractor()
-                parser.feed(self._decode_text(archive.read(name)))
+                parser.feed(self._decode_text(part))
                 yield "\n".join(parser.parts)
 
     def _extract_epub_text(self, path: Path, limit: int) -> str:
@@ -294,7 +327,7 @@ class BookService:
                 parts.append(part)
                 if sum(len(part) for part in parts) >= limit:
                     break
-        except (OSError, zipfile.BadZipFile) as exc:
+        except BROKEN as exc:
             raise ValidationError("Não foi possível ler este EPUB.") from exc
         text = "\n\n".join(part for part in parts if part).strip()
         return text[:limit] or "EPUB importado, mas nenhum texto legivel foi extraido."
@@ -323,7 +356,10 @@ class BookService:
             reader = PdfReader(str(path))
             parts = []
             size = 0
-            for page in reader.pages:
+            until = time.monotonic() + MAX_PDF_SECONDS
+            for number, page in enumerate(reader.pages):
+                if number >= MAX_PDF_PAGES or time.monotonic() > until:
+                    break
                 parts.append(page.extract_text() or "")
                 size += len(parts[-1])
                 if size >= limit:
@@ -371,8 +407,8 @@ class BookService:
                 opf_name = self._epub_opf_name(archive)
                 if not opf_name:
                     return {}
-                root = ElementTree.fromstring(archive.read(opf_name))
-        except (OSError, zipfile.BadZipFile, ElementTree.ParseError):
+                root = ElementTree.fromstring(_read_part(archive, opf_name))
+        except (*BROKEN, ValidationError):
             return {}
         metadata = {}
         for element in root.iter():
@@ -391,12 +427,12 @@ class BookService:
             return {}
         try:
             metadata = PdfReader(str(path)).metadata or {}
+            return {
+                "title": str(metadata.get("/Title") or "").strip()[:200],
+                "author": str(metadata.get("/Author") or "").strip()[:200],
+            }
         except Exception:
             return {}
-        return {
-            "title": str(metadata.get("/Title") or "").strip(),
-            "author": str(metadata.get("/Author") or "").strip(),
-        }
 
     def _epub_reading_order(self, archive: zipfile.ZipFile) -> list[str]:
         opf_name = self._epub_opf_name(archive)
@@ -412,7 +448,7 @@ class BookService:
 
     def _epub_opf_name(self, archive: zipfile.ZipFile) -> str | None:
         try:
-            root = ElementTree.fromstring(archive.read("META-INF/container.xml"))
+            root = ElementTree.fromstring(_read_part(archive, "META-INF/container.xml"))
         except (KeyError, ElementTree.ParseError):
             return None
         for element in root.iter():
@@ -424,7 +460,7 @@ class BookService:
 
     def _epub_spine_items(self, archive: zipfile.ZipFile, opf_name: str) -> list[str]:
         try:
-            root = ElementTree.fromstring(archive.read(opf_name))
+            root = ElementTree.fromstring(_read_part(archive, opf_name))
         except (KeyError, ElementTree.ParseError):
             return []
         manifest: dict[str, str] = {}

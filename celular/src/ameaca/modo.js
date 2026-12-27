@@ -13,7 +13,7 @@ const LOOK = 2000
 const AWAY = 90_000
 // Telas em que um susto atrapalha.
 export const BUSY = {
-  foco: 'o Foco está aberto', revisar: 'você está revisando', cadernos: 'os Cadernos estão abertos', leitor: 'você está lendo',
+  foco: 'o Foco está aberto', revisar: 'você está revisando', cadernos: 'os Cadernos estão abertos', notas: 'as Notas estão abertas', leitor: 'você está lendo',
   conversa: 'a conversa com ela está aberta', agente: 'a conversa com ela está aberta', assistir: 'o vídeo está aberto',
   seguranca: 'a Segurança está aberta', camera: 'a Câmera está aberta', academia: 'a Academia está aberta', financas: 'Finanças está aberta', github: 'o GitHub está aberto',
   controle: 'você controla o computador', aparelhos: 'Aparelhos está aberto',

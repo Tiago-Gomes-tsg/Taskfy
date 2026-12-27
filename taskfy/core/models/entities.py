@@ -6,7 +6,10 @@ from sqlite3 import Row
 
 
 def _as_bool(value: object) -> bool:
-    return bool(int(value or 0))
+    try:
+        return bool(int(value or 0))
+    except (TypeError, ValueError):  # The database accepts any text in any column.
+        return False
 
 
 @dataclass(slots=True)
@@ -323,9 +326,64 @@ class NotebookSource:
     title: str
     kind: str
     created_at: str
+    for_ai: bool = True  # False keeps it from every AI: the person alone reads it.
+    material: str = ""  # Key of the study material it was read from.
 
     @classmethod
     def from_row(cls, row: Row) -> NotebookSource:
+        return cls(**dict(row) | {"for_ai": bool(row["for_ai"])})
+
+
+@dataclass(slots=True)
+class Material:
+    """A file of the folder of study materials: a class in video, a photo, a print or a document."""
+
+    id: int
+    key: str  # Path inside the folder, with "/", such as "Redes/Aula 1.mp4".
+    kind: str
+    size: int
+    sha256: str
+    notebook_id: int | None
+    for_ai: bool
+    position: int | None
+    stopped_at: int  # Where the video stopped, in seconds.
+    seen_at: str | None
+    created_at: str
+    updated_at: str
+
+    @property
+    def course(self) -> str:
+        return self.key.rpartition("/")[0]
+
+    @property
+    def title(self) -> str:
+        name = self.key.rpartition("/")[2]
+        return name.rpartition(".")[0] or name
+
+    @classmethod
+    def from_row(cls, row: Row) -> Material:
+        return cls(**dict(row) | {"for_ai": bool(row["for_ai"])})
+
+
+@dataclass(slots=True)
+class Homework:
+    """A task of study, tied to a notebook. The task holds the day, the time and whether it is done."""
+
+    id: int
+    task_id: int
+    notebook_id: int | None
+    kind: str  # cards, exercises, lesson or reading
+    material: str
+    created_at: str
+    title: str = ""
+    status: str = ""
+    start_datetime: str | None = None
+    due_datetime: str | None = None
+    completed_at: str | None = None
+    notebook: str | None = None
+
+    @classmethod
+    def from_row(cls, row: Row) -> Homework:
         return cls(**dict(row))
 
 
@@ -415,6 +473,7 @@ class GymExercise:
     muscle: str
     kind: str  # weight, reps or time
     rest_seconds: int
+    notes: str
     archived_at: str | None
     created_at: str
     updated_at: str
@@ -472,6 +531,55 @@ class GymSet:
 
     @classmethod
     def from_row(cls, row: Row) -> GymSet:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class GymLoad:
+    id: int
+    exercise_id: int
+    day: str
+    weight: float
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> GymLoad:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class BodyMeasure:
+    id: int
+    mark: str
+    measure: str
+    day: str
+    value: float
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> BodyMeasure:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class AchievementGoal:
+    id: int
+    area: str
+    title: str
+    detail: str
+    measure: str
+    subject: str
+    target: float
+    start: float
+    held: float | None
+    earned_at: str | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> AchievementGoal:
         return cls(**dict(row))
 
 
@@ -535,9 +643,200 @@ class MoneySaving:
     goal_id: int
     cents: int
     day: str
+    note: str
+    place_id: int | None  # The place it also adds to.
+    counted: int  # 1 when some place already includes it.
     created_at: str
     updated_at: str
 
     @classmethod
     def from_row(cls, row: Row) -> MoneySaving:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class MoneyPlace:
+    id: int
+    mark: str
+    name: str
+    kind: str
+    bank: str
+    detail: str
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> MoneyPlace:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class MoneyMove:
+    id: int
+    place_id: int
+    kind: str  # move or value
+    cents: int
+    day: str
+    note: str
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> MoneyMove:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class StudyRoutine:
+    """How the person likes to study. The limits and the usual values are in resources/cronograma.json."""
+
+    id: int
+    block_minutes: int
+    break_minutes: int
+    busy_max: int
+    free_max: int
+    leisure_minutes: int
+    per_day: int
+    light_minutes: int
+    days_ahead: int
+    best_time: str = "any"
+    rest_days: str = ""
+    make_tasks: int = 1
+    answered: str = ""  # The questions answered with a no.
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_row(cls, row: Row) -> StudyRoutine:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class RoutineItem:
+    """Something that takes time every week, or only in the date of `day`."""
+
+    id: int
+    mark: str
+    kind: str
+    title: str
+    weekdays: str
+    starts: int
+    ends: int
+    ready: int
+    going: int
+    coming: int
+    light: int
+    travel_light: int
+    day: str
+    replaces: str
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> RoutineItem:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class StudySubject:
+    id: int
+    name: str
+    mark: str
+    color: str
+    focus: int
+    weekly_minutes: int  # 0 lets the focus decide.
+    minutes: int  # Of each study. 0 is the usual one of the routine.
+    weekdays: str
+    notebook_id: int | None
+    deck_id: int | None
+    position: int
+    archived_at: str | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> StudySubject:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class StudyBlock:
+    """A study of every week."""
+
+    id: int
+    mark: str
+    weekday: int
+    start: int
+    minutes: int
+    subject_id: int | None
+    kind: str  # study, cards or free
+    fixed: int
+    gone: int
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> StudyBlock:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class StudySession:
+    """A block on one date, or something studied or trained out of the plan."""
+
+    id: int | None
+    mark: str
+    subject_id: int | None
+    task_id: int | None
+    kind: str  # study, cards or gym
+    title: str
+    planned_day: str
+    day: str
+    start: int
+    minutes: int
+    done_at: str | None = None
+    done_minutes: int = 0
+    skipped_at: str | None = None
+    tasked: int = 0
+    moved: int = 0  # Put there by hand, so a new week leaves it alone.
+    gone: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_row(cls, row: Row) -> StudySession:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class StreakRule:
+    id: int
+    mark: str
+    streak: str  # study, gym or subject:<mark>
+    since: str
+    weekdays: str
+    follows: int  # The days come from the schedule.
+    grace: int
+    minutes: int
+    active: int
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> StreakRule:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class StudyPause:
+    id: int
+    mark: str
+    first_day: str
+    last_day: str
+    reason: str
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> StudyPause:
         return cls(**dict(row))

@@ -28,11 +28,11 @@ export async function render(place, device) {
   // Instalar vários: uma pergunta só, e o andamento de cada um no alto da tela.
   const install = async () => {
     const plugins = chosen.size ? [...chosen.values()] : offered.filter((plugin) => !plugin.owned)
-    const names = plugins.slice(0, 12).map((plugin) => plugin.name).join(', ') + (plugins.length > 12 ? ` e mais ${plugins.length - 12}` : '')
-    const origin = plugins.length === 1 ? `Origem: ${plugins[0].source || `catálogo ${plugins[0].marketplace}`}.`
-      : `${names}. Catálogo: ${[...new Set(plugins.map((plugin) => plugin.marketplace))].join(', ')}.`
+    if (!plugins.length) return
+    // Todos aparecem, cada um com a sua origem: é o que a pessoa está aceitando.
+    const list = h('ul', {}, plugins.map((plugin) => h('li', { class: 'text-break' }, `${plugin.id}. Origem: ${plugin.source || `catálogo ${plugin.marketplace}`}`)))
     const title = plugins.length === 1 ? `Instalar ${plugins[0].name}?` : `Instalar ${plugins.length} plugins?`
-    if (!await confirm(title, `${origin} Um plugin pode executar programas no computador e ler o que o agente lê. Instale só o que você confia.`, 'Instalar')) return
+    if (!await confirm(title, 'Um plugin pode executar programas no computador e ler o que o agente lê. Instale só o que você confia.', 'Instalar', list)) return
     await start(plugins.map((plugin) => plugin.id))
   }
   const start = async (ids) => {

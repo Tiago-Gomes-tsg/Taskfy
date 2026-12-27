@@ -21,7 +21,7 @@ class ExportService:
                 return output_path
             writer = csv.DictWriter(file, fieldnames=list(rows[0]))
             writer.writeheader()
-            writer.writerows(rows)
+            writer.writerows({key: _plain(value) for key, value in row.items()} for row in rows)
         return output_path
 
     def export_json(self, output_path: Path, task_ids: list[int] | None = None) -> Path:
@@ -47,3 +47,8 @@ class ExportService:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text("\n".join(lines), encoding="utf-8")
         return output_path
+
+
+def _plain(value: object) -> object:
+    """A spreadsheet runs a cell that begins like this as a formula."""
+    return f"'{value}" if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")) else value

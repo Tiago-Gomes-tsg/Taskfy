@@ -24,6 +24,7 @@ ORDERS = {
     2: ("beto", "Pão na chapa e café"),
     3: ("ana", "Suco de laranja e misto quente"),
 }
+MOST_STEPS = 200  # Of 10 thousand instructions of the database. No exercise comes near it.
 READING = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ}
 SCRIPT = re.compile(r"<\s*script|<[^>]+\son\w+\s*=|javascript:", re.IGNORECASE)
 STYLE = """body{font:17px/1.5 system-ui;max-width:760px;margin:0 auto;padding:24px;background:#fffaf2;color:#2b2118}
@@ -40,6 +41,11 @@ def _database() -> sqlite3.Connection:
     )
     # An injection may read this pretend table and nothing else: no files, no changes.
     database.set_authorizer(lambda action, *_: sqlite3.SQLITE_OK if action in READING else sqlite3.SQLITE_DENY)
+    # Neither may it keep the processor busy or fill the memory.
+    steps = iter(range(MOST_STEPS))
+    database.set_progress_handler(lambda: int(next(steps, None) is None), 10_000)
+    database.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1_000_000)
+    database.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 20_000)
     return database
 
 
@@ -106,6 +112,10 @@ class _Page(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         # Another site could point its own name here. Only the local names are answered.
         if self.headers.get("Host", "") not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+            self.send_error(403)
+            return
+        # Nor may a page of another site send the person here with an attack already written.
+        if self.headers.get("Sec-Fetch-Site", "none") not in {"none", "same-origin"}:
             self.send_error(403)
             return
         address = urlsplit(self.path)

@@ -90,6 +90,8 @@ class LinkStore:
         with self.scope() as db:
             db.executescript(SCHEMA)
             db.execute("INSERT OR IGNORE INTO meta VALUES ('epoch', ?)", (uuid4().hex,))
+            # What was deleted for good keeps no content.
+            db.execute("UPDATE records SET data = '{}' WHERE deleted = 1 AND data != '{}'")
 
     @contextmanager
     def scope(self) -> Iterator[sqlite3.Connection]:
@@ -123,7 +125,7 @@ class LinkStore:
                 db.execute(
                     f"UPDATE peers SET {sets} WHERE device_id = ?", (*values.values(), device_id)
                 )
-            else:
+            elif "fingerprint" in values:  # News of a device that has just been removed do not bring it back.
                 db.execute(
                     f"INSERT INTO peers ({names}) VALUES ({marks}) "
                     f"ON CONFLICT(device_id) DO UPDATE SET {updates}",
@@ -137,6 +139,20 @@ class LinkStore:
             db.execute(
                 "INSERT OR REPLACE INTO removed_devices VALUES (?, ?)", (device_id, removed_at)
             )
+
+    def brought(self) -> dict[str, str]:
+        """Who brought each device to this computer. Empty is the person, here. One from before this was kept is absent."""
+        with self.scope() as db:
+            return json.loads(get_meta(db, "brought", "{}"))
+
+    def set_brought(self, device_id: str, teller: str | None) -> None:
+        """None forgets it."""
+        with self.scope() as db:
+            known = json.loads(get_meta(db, "brought", "{}"))
+            known.pop(device_id, None)
+            if teller is not None:
+                known[device_id] = teller
+            set_meta(db, "brought", json.dumps(known))
 
     def removed(self) -> dict[str, str]:
         with self.scope() as db:

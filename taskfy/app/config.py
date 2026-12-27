@@ -5,6 +5,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from taskfy.core.security.secrets import only_mine
+
 APP_NAME = "Taskfy"
 
 
@@ -98,6 +100,7 @@ class AppConfig:
             self.secrets_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
+        only_mine(self.data_dir)
 
 
 def project_root() -> Path:

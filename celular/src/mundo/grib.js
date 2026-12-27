@@ -63,11 +63,16 @@ function groups(info, bytes, bits, spatial, count) {
   return numbers
 }
 
+// O modelo usado tem 360 x 181 pontos e poucos mapas. Mais do que isso encheria a memória do celular.
+const MOST_POINTS = 100_000
+const MOST_MAPS = 40
+
 /** Cada mapa do arquivo: `code` é a categoria e o número da medida, e `values` tem linhas de 90° a -90°. */
 export function read(bytes) {
   const file = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const found = []
   for (let start = 0; start < bytes.length;) {
+    if (found.length === MOST_MAPS) throw new Error('mapas demais')
     if (file.getUint32(start) !== 0x47524942 || bytes[start + 7] !== 2) throw new Error('não é GRIB2')
     const end = start + Number(file.getBigUint64(start + 8))
     const parts = {}
@@ -81,7 +86,7 @@ export function read(bytes) {
     const [grid, product, info] = [view(3), view(4), view(5)]
     const [columns, rows] = [grid.getUint32(30), grid.getUint32(34)]
     const count = info.getUint32(5)
-    if (columns * rows > 2_000_000 || count !== columns * rows || view(6).getUint8(5) !== 255) throw new Error('grade desconhecida')
+    if (columns * rows > MOST_POINTS || count !== columns * rows || view(6).getUint8(5) !== 255) throw new Error('grade desconhecida')
     const packed = bytes.subarray(parts[7][0] + 5, parts[7][0] + parts[7][1])
     const template = info.getUint16(9)
     const bits = info.getUint8(19)

@@ -17,6 +17,8 @@ from taskfy.integrations.cyber.windows import NO_WINDOW
 
 # Taskfy may be older than the installation and not see the new PATH, so the folder of winget comes first.
 WINGET_FOLDER = r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\{}_Microsoft.Winget.Source_8wekyb3d8bbwe"
+# The folder being examined could bring settings that hide its own problems, so the tools get these instead.
+SETTINGS = {"gitleaks-taskfy.toml": "[extend]\nuseDefault = true\n", "osv-taskfy.toml": ""}
 DEFENDER = r"%ProgramFiles%\Windows Defender\MpCmdRun.exe"
 
 
@@ -37,14 +39,18 @@ def command(defense: Defense, path: str, folder: Path | None, rule: Path | None)
         "updates": [path, "upgrade", "--source", "winget", "--disable-interactivity"],
         "yara": [path, "scan", "--output-format", "json", "--disable-warnings", str(rule), target],
         "secrets": [path, "dir", "--report-format", "json", "--report-path", "-", "--redact", "--no-banner",
-                    "--exit-code", "0", target],
-        "packages": [path, "scan", "source", "--recursive", "--format", "json", target],
+                    "--exit-code", "0", "--config", "gitleaks-taskfy.toml", "--ignore-gitleaks-allow", target],
+        # Call analysis would build the project, which runs what it brings.
+        "packages": [path, "scan", "source", "--recursive", "--format", "json", "--config", "osv-taskfy.toml",
+                     "--data-source", "deps.dev", "--no-call-analysis", "go", "--no-call-analysis", "rust", target],
     }[defense.key]
 
 
 def run(arguments: list[str], stop: Event) -> tuple[int, str]:
     # The tools read settings from the folder they start in, so they start in one that is empty.
     with tempfile.TemporaryDirectory(prefix="taskfy-") as empty:
+        for name, content in SETTINGS.items():
+            Path(empty, name).write_text(content, "utf-8")
         process = subprocess.Popen(
             arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, cwd=empty,
             creationflags=NO_WINDOW,

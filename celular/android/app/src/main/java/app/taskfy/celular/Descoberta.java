@@ -29,6 +29,9 @@ final class Descoberta {
 
     private Descoberta() {}
 
+    private static final int MAIS = 64;
+
+    /** O mesmo aparelho pode aparecer mais de uma vez: qualquer um na rede pode responder com o número dele. */
     static Collection<JSObject> procurar(Context context) throws IOException {
         Map<String, JSObject> found = new LinkedHashMap<>();
         byte[] question = "taskfy-quem-esta-ai-1".getBytes(StandardCharsets.US_ASCII);
@@ -48,8 +51,9 @@ final class Descoberta {
                     JSONObject device = new JSONObject(new String(buffer, 0, answer.getLength(), StandardCharsets.UTF_8));
                     String id = device.getString("id");
                     if (!id.matches("[0-9a-f]{32}")) continue;
+                    if (found.size() >= MAIS) break;
                     found.put(
-                        id,
+                        id + "|" + answer.getAddress().getHostAddress() + "|" + device.getInt("port"),
                         new JSObject()
                             .put("id", id)
                             .put("name", device.getString("name"))

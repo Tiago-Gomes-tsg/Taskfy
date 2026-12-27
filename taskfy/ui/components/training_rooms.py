@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
+from taskfy.core.cyber import tools_guide
 from taskfy.core.cyber.rooms import ATTACK, DEFENSE, ROOMS, Room, Task
+from taskfy.ui.components.check_list import open_link
 from taskfy.ui.components.widgets import button, card, clear_layout, label, row, scroll_column
 
 
@@ -33,6 +36,7 @@ class RoomList(QWidget):
                 texts.setSpacing(2)
                 texts.addWidget(label(room.title, "TaskTitle"))
                 state = "Concluída" if done == total else f"{done} de {total} objetivos"
+                texts.addWidget(label(room.what, ""))
                 texts.addWidget(label(f"{room.level}, uns {room.minutes} minutos. {state}."))
                 enter = button("Rever" if done == total else "Continuar" if done else "Entrar", lambda item=room: self.chosen(item), "play")
                 enter.setAccessibleName(f"{enter.text()}: {room.title}")
@@ -56,7 +60,7 @@ class TaskCard(QWidget):
         root.addWidget(frame)
         self.title = label(f"{number}. {task.goal}", "TaskTitle")
         layout.addWidget(self.title)
-        self.guide = label(f"Como fazer: {task.guide}", "")
+        self.guide = label(f"Como fazer:\n{numbered(task.guide)}", "")
         layout.addWidget(self.guide)
         self.hints = [label(f"Dica {index}: {text}", "") for index, text in enumerate(task.hints, 1)]
         for hint in self.hints:
@@ -74,7 +78,7 @@ class TaskCard(QWidget):
             self.confirm.hide()
             line.addStretch(1)
         layout.addLayout(line)
-        self.verdict = label("O Site de treino avisa aqui quando você conseguir." if task.challenge else "")
+        self.verdict = label("Este objetivo é feito no navegador. Quando conseguir, volte aqui: ele vira Certo! sozinho." if task.challenge else "")
         layout.addWidget(self.verdict)
         self.explain = label(f"Explicação: {task.explain}", "")
         layout.addWidget(self.explain)
@@ -137,6 +141,11 @@ class RoomView(QWidget):
         area, column = scroll_column()
         root.addWidget(area, 1)
         column.addWidget(label(room.story, ""))
+        self.before, layout = card("Antes de começar")
+        for title, text in room.before:
+            layout.addWidget(label(title, "TaskTitle"))
+            layout.addWidget(label(text, ""))
+        column.addWidget(self.before)
         self.viewer = QPlainTextEdit()
         self.filter = QLineEdit()
         if room.text:
@@ -197,3 +206,66 @@ class RoomView(QWidget):
         for index in done:
             self.cards[index].set_done()
         self.defend.setVisible(len(done) == len(self.cards))
+
+
+class ToolsGuide(QWidget):
+    """How the person installs and starts to use the well-known tools."""
+
+    def __init__(self):
+        super().__init__()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(9)
+        area, column = scroll_column()
+        self.area = area
+        root.addWidget(area, 1)
+        column.addWidget(label(tools_guide.INTRO, ""))
+        for title, items in (("Antes de instalar qualquer uma", tools_guide.BEFORE), ("Ordem de estudo", tools_guide.ORDER)):
+            frame, _layout = card(title, label(numbered(items), ""))
+            column.addWidget(frame)
+        self.tools: dict[str, tuple[QWidget, QWidget, QPushButton]] = {}
+        self._add(column, "Para começar, nesta ordem", [tool for tool in tools_guide.TOOLS if tool.install])
+        self._add(column, "Para conhecer depois", [tool for tool in tools_guide.TOOLS if tool.later])
+        column.addStretch(1)
+
+    def _add(self, column: QVBoxLayout, title: str, tools: list[tools_guide.Tool]) -> None:
+        column.addWidget(label(title, "SectionTitle"))
+        for tool in tools:
+            frame, layout = card(name="TaskCard")
+            layout.setContentsMargins(14, 10, 12, 11)
+            layout.addWidget(label(tool.name, "TaskTitle"))
+            layout.addWidget(label(tool.about, ""))
+            layout.addWidget(label(f"{tool.system}." + (f" {tool.later}" if tool.later else "")))
+            controls = [button("Site oficial", lambda item=tool: open_link(item.page))]
+            if tool.manual:
+                controls.append(button("Manual", lambda item=tool: open_link(item.manual)))
+            if tool.install:
+                steps = QWidget()
+                inside = QVBoxLayout(steps)
+                inside.setContentsMargins(0, 4, 0, 0)
+                for name, text in (
+                    ("Como instalar", numbered(tool.install)), ("Primeiro uso", numbered(tool.first)), ("Para defender", tool.defense),
+                ):
+                    inside.addWidget(label(name, "TaskTitle"))
+                    text_label = label(text, "")
+                    text_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                    inside.addWidget(text_label)
+                steps.hide()
+                toggle = button("Passo a passo", lambda key=tool.key: self.toggle(key), "book", primary=True)
+                toggle.setAccessibleName(f"Passo a passo: {tool.name}")
+                self.tools[tool.key] = (frame, steps, toggle)
+                controls.insert(0, toggle)
+                layout.addLayout(row(*controls, 1))
+                layout.addWidget(steps)
+            else:
+                layout.addLayout(row(*controls, 1))
+            column.addWidget(frame)
+
+    def toggle(self, key: str) -> None:
+        _frame, steps, control = self.tools[key]
+        steps.setVisible(steps.isHidden())
+        control.setText("Passo a passo" if steps.isHidden() else "Fechar")
+
+
+def numbered(items: tuple[str, ...]) -> str:
+    return "\n".join(f"{number}. {item}" for number, item in enumerate(items, 1))

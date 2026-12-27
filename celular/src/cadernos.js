@@ -2,6 +2,7 @@
 import { fold } from './adicionar.js'
 import * as dados from './dados.js'
 import { answer } from './ia.js'
+import { dayKey, parse } from './tempo.js'
 
 const PASSAGE = 900
 const SHOWN = 6
@@ -82,9 +83,12 @@ export async function addSource(notebook, title, kind, passages, minimum = 40) {
   await dados.saveAll([touch(notebook), [null, 'source', { notebook_id: notebook, title, kind, passages }]])
 }
 
-export async function passagesOf(notebook) {
+/** O computador guarda 0 ou 1. Com 0, a fonte é só da pessoa, e nenhuma IA a recebe. */
+export const forAi = (source) => source.for_ai === undefined || Boolean(source.for_ai)
+
+export async function passagesOf(notebook, onlyForAi = false) {
   const passages = []
-  for (const source of sources(notebook)) {
+  for (const source of sources(notebook).filter((item) => !onlyForAi || forAi(item))) {
     for (const [text, place] of await dados.textOf(source.uid)) passages.push({ text, place, title: source.title })
   }
   return passages
@@ -101,8 +105,10 @@ function sample(all, limit) {
 /** Uma resposta da IA que cita os trechos, ou um resumo quando não há pergunta. Vale o mesmo que em notebook_service.py. */
 export async function askAi(notebook, question = '') {
   question = question.trim().split(/\s+/).join(' ')
-  const all = await passagesOf(notebook)
-  if (!all.length) throw new Error('Adicione uma fonte primeiro.')
+  const all = await passagesOf(notebook, true)
+  if (!all.length) {
+    throw new Error(sources(notebook).length ? 'Todas as fontes deste caderno estão marcadas como só suas. Libere uma para a IA, ou use a busca.' : 'Adicione uma fonte primeiro.')
+  }
   const found = question ? search(all, question, SENT) : []
   // Uma pergunta como "do que se trata?" não tem palavra para procurar.
   const passages = found.length ? found : sample(all, question ? MAX_PROMPT / 2 : MAX_PROMPT)
@@ -123,6 +129,33 @@ export function cite(text, passages) {
     }).join('')
   })
   return [body, used.map((number) => passages[number - 1])]
+}
+
+/** O que a IA pode ler do histórico: nada que cite uma fonte só da pessoa. */
+export function entriesForAi(notebook) {
+  const kept = new Set(sources(notebook).filter((item) => !forAi(item)).map((item) => item.title))
+  return entries(notebook).filter((entry) => !(entry.citations ?? []).some((item) => kept.has(item.title)))
+}
+
+/** Alguns trechos espalhados pelo que a IA pode ler. */
+export async function outline(notebook, limit) {
+  const all = await passagesOf(notebook, true)
+  const wanted = Math.min(limit, all.length)
+  return Array.from({ length: wanted }, (_, index) => all[Math.floor(index * all.length / wanted)])
+}
+
+/** O último resumo, enquanto ele ainda conta todas as fontes que a IA pode ler. */
+export function summary(notebook) {
+  const found = entriesForAi(notebook).find((entry) => entry.kind === 'summary')
+  const newest = sources(notebook).filter(forAi).reduce((last, item) => (item.created_at > last ? item.created_at : last), '')
+  return found && found.created_at >= newest ? found : null
+}
+
+/** Os dias em que uma aula deste caderno foi vista ou um dever de casa dele foi feito, como 2026-01-31. */
+export function studyDays(notebook) {
+  const moments = dados.list('material').filter((item) => item.notebook_id === notebook).map((item) => item.seen_at)
+  moments.push(...dados.list('homework').filter((item) => item.notebook_id === notebook).map((item) => dados.find(item.task_id)?.completed_at))
+  return [...new Set(moments.filter(Boolean).map((moment) => dayKey(parse(moment))))].sort()
 }
 
 export async function ask(notebook, question) {

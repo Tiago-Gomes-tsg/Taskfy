@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import re
 import zipfile
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree
+from xml.parsers import expat
 
 from taskfy.core.errors import ValidationError
 from taskfy.core.text import fold
 
 PASSAGE = 900
 MAX_FILE = 200 * 1024 * 1024
+MAX_ANSWER = 200_000
+# "P:", "**1. Pergunta:**", "- R:" at the start of a line.
+CARD_SIDE = re.compile(r"[^\w\n]{0,20}(?:\d{1,4}[.)]\s{0,5})?(P|R)(?:ergunta|esposta)?\s{0,5}:")
 MAX_XML = 50 * 1024 * 1024
 WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # Words that say nothing about the subject of a question.
@@ -35,12 +40,13 @@ def split(text: str, place: str = "") -> list[Passage]:
     pieces: list[str] = []
     for paragraph in filter(None, paragraphs):
         for sentence in re.split(r"(?<=[.!?…:;])\s+", paragraph):
-            while len(sentence) > PASSAGE:
-                cut = sentence.rfind(" ", 1, PASSAGE)
-                cut = cut if cut > 0 else PASSAGE
-                pieces.append(sentence[:cut])
-                sentence = sentence[cut:].lstrip()
-            pieces.append(sentence)
+            start = 0  # Only the passage is copied: copying what is left each time would take minutes in a long text.
+            while len(sentence) - start > PASSAGE:
+                cut = sentence.rfind(" ", start + 1, start + PASSAGE)
+                cut = cut if cut > 0 else start + PASSAGE
+                pieces.append(sentence[start:cut])
+                start = cut + (sentence[cut] == " ")
+            pieces.append(sentence[start:])
     found, current = [], ""
     for piece in filter(None, pieces):
         if current and len(current) + len(piece) >= PASSAGE:
@@ -79,13 +85,24 @@ def read_plain(path: Path) -> str:
     return data.decode("latin-1")
 
 
+def _refuse_doctype(data: bytes) -> None:
+    """A document type can make a small file grow without end, and Word never writes one."""
+
+    def found(*_about) -> None:
+        raise ValidationError("Este documento do Word não é válido.")
+
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = found
+    with suppress(expat.ExpatError):  # The reading after this says what is wrong.
+        parser.Parse(data, True)
+
+
 def _read_word(path: Path) -> str:
     with zipfile.ZipFile(path) as archive:
         if archive.getinfo("word/document.xml").file_size > MAX_XML:
             raise ValidationError("O documento é grande demais.")
         data = archive.read("word/document.xml")
-    if b"<!DOCTYPE" in data[:2000]:
-        raise ValidationError(f"Não foi possível ler {path.name}.")
+    _refuse_doctype(data)
     paragraphs = ElementTree.fromstring(data).iter(f"{WORD}p")
     return "\n\n".join("".join(node.text or "" for node in item.iter(f"{WORD}t")) for item in paragraphs)
 
@@ -98,9 +115,21 @@ def cited(answer: str, count: int) -> list[int]:
 
 def read_generated_cards(answer: str) -> list[tuple[str, str]]:
     """Cards written as 'P: question' and 'R: answer'."""
-    clean = re.sub(r"\*\*|__", "", answer)
-    pattern = r"^\W*(?:\d+[.)]\s*)?P(?:ergunta)?\s*:\s*(.+?)\n+\W*R(?:esposta)?\s*:\s*(.+?)(?=\n+\W*(?:\d+[.)]\s*)?P(?:ergunta)?\s*:|\Z)"
-    found = re.findall(pattern, clean, re.MULTILINE | re.DOTALL)
+    clean = re.sub(r"\*\*|__", "", answer[:MAX_ANSWER])
+    found, side = [], ""
+    for line in clean.splitlines():
+        start = CARD_SIDE.match(line)
+        if start and start[1].upper() == "P":
+            found.append(["", ""])
+            side = "P"
+        elif start and found and side == "P":
+            side = "R"
+        elif not start and not side:
+            continue
+        else:
+            start = None
+        if found:
+            found[-1][side == "R"] += "\n" + (line[start.end() :] if start else line)
     # The numbers of the passages mean nothing outside the notebook.
     tidy = [tuple(" ".join(re.sub(r"\s*\[[\d,;\s]+\]", "", side).split()) for side in pair) for pair in found]
     return [(front, back) for front, back in dict.fromkeys(tidy) if front and back]

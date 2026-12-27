@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+PART = 12_000  # Characters of a book, a notebook or a note given at a time.
+
+
+def part(text: str, start: int) -> str:
+    start = max(0, int(start))
+    end = start + PART
+    more = f"\n\n[Continua. Para a próxima parte, use inicio={end}.]" if len(text) > end else ""
+    return (text[start:end] or "Não há mais texto.") + more
+
 
 def tool(
     name: str,

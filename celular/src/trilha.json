@@ -6,7 +6,7 @@
    "title": "1. Como a rede funciona",
    "about": "Endereços, portas, TCP, UDP e DNS. Quase tudo em segurança é entender uma conversa entre dois computadores e achar onde ela confia demais.",
    "practice": [
-    "Em Pentest, use Descobrir aparelhos na sua rede e ache cada aparelho da sua casa.",
+    "Em Segurança, Pentest, use Descobrir aparelhos na sua rede e ache cada aparelho da sua casa.",
     "Veja Conexões deste PC e escolha três programas para descobrir com quem conversam."
    ],
    "links": [
@@ -264,8 +264,8 @@
    "title": "7. Defesa e registros",
    "about": "Quem defende reduz o que está exposto, registra o que acontece e percebe o que foge do normal.",
    "practice": [
-    "Resolva um ponto de atenção da aba Proteção e analise de novo.",
-    "Faça os exercícios da aba Defesa: ache um segredo no código, uma biblioteca com falha e uma mensagem falsa.",
+    "Resolva um ponto de atenção em Segurança, Proteção, e analise de novo.",
+    "Faça os exercícios de Segurança, Defesa: ache um segredo no código, uma biblioteca com falha e uma mensagem falsa.",
     "Rode o script logons_falhos.ps1 como administrador e explique cada tentativa."
    ],
    "links": [

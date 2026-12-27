@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from multiprocessing.connection import Client as _connection
 from pathlib import Path
 from threading import Thread
 
@@ -61,6 +62,7 @@ from taskfy.integrations.agents.tools_server import (
     ToolBox,
     respond,
 )
+from taskfy.integrations.agents.trust import is_trusted
 from taskfy.integrations.steam.library import Game
 from taskfy.integrations.system import desktop
 from taskfy.integrations.wallpaper_engine import Wallpaper
@@ -129,6 +131,14 @@ for line in sys.stdin:
         update(sessionUpdate="agent_message_chunk", content={"text": message["result"]["outcome"]["optionId"]})
         say(id=prompt, result={"stopReason": "end_turn", "usage": {"inputTokens": 9, "outputTokens": 2, "cachedReadTokens": 4}})
 """
+
+
+def test_other_agents_do_not_get_what_is_only_of_the_person():
+    launch = Launch(".", trusted=False, kept=(r"D:\Aulas\Aula 1.mp4", r"C:\Dados\voz"))
+    agent = AcpAgent(["nada"], launch, lambda event: None)
+    for asked in (r'{"path": "D:\\aulas\\Aula 1.mp4"}', "cat 'aula 1.mp4'", "type c:/dados/voz/a.json"):
+        assert agent._is_kept(asked), asked
+    assert not agent._is_kept("cat 'Aula 2.mp4' voz.txt")
 
 
 @pytest.fixture()
@@ -293,12 +303,18 @@ def test_only_what_loses_nothing_is_free():
     """What deletes, sends or turns off always waits for the user."""
     asked = {tool["name"] for tool in TOOLS} - set(FREE)
     assert asked == {
-        "criar_tarefa", "concluir_tarefa", "reagendar_tarefa", "escrever_nota", "anotar_no_caderno", "criar_cartoes",
+        "criar_tarefa", "concluir_tarefa", "reagendar_tarefa", "escrever_nota", "anotar_no_caderno", "adicionar_ao_caderno", "usar_material", "marcar_aula",
+        "passar_dever", "mudar_dever", "criar_cartoes",
         "energia", "fechar_janela", "editar_tarefa", "marcar_etapa", "restaurar_tarefa", "criar_categoria", "editar_cartao",
         "progresso_do_livro", "marcar_episodio", "registrar_serie", "montar_treino", "definir_meu_lugar", "testar_computador",
         "fazer_backup", "exportar_tarefas", "usar_oficina", "apagar", "baixar_arquivo", "abrir_arquivo", "abrir_site",
-        "mudar_ajuste", "criar_evento", "mudar_evento", "copiar_para_o_celular",
+        "mudar_ajuste", "usar_rotina", "criar_evento", "mudar_evento", "copiar_para_o_celular",
         "lancar_dinheiro", "criar_conta_a_pagar", "marcar_conta_paga", "criar_meta", "guardar_na_meta",
+        "ver_tela", "usar_mouse", "usar_teclado", "criar_conquista", "desfazer_conquista",
+        "anotar_patrimonio", "atualizar_patrimonio", "mudar_nome_da_nota", "apagar_nota", "esquecer",
+        "limpar_disco", "organizar_pasta", "desfazer_organizacao",
+        "guardar_rotina", "guardar_materias", "ajustar_estudo", "montar_cronograma", "mudar_semana_de_estudo", "remarcar_estudo",
+        "mudar_dia", "registrar_estudo", "configurar_sequencia", "pausar_cronograma",
     }  # fmt: skip
     assert set(AgentHands.ACTIONS) == IN_WINDOW
 
@@ -317,7 +333,7 @@ def test_claude_code_conversation(tmp_path):
         program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
         program.chmod(0o755)
     events: list = []
-    launch = Launch(str(tmp_path), session_id="s0", mode="edits", instructions='Diga "oi"\nsempre')
+    launch = Launch(str(tmp_path), session_id="s0", mode="edits", trusted=False, instructions='Diga "oi"\nsempre')
     agent = ClaudeAgent(str(program), launch, events.append, {"PYTHONUTF8": "1"})
     try:
         agent.prompt("apague")
@@ -334,6 +350,7 @@ def test_claude_code_conversation(tmp_path):
     assert any(isinstance(event, Started) and event.commands == (Command("pdf", "PDF"),) for event in events)
     arguments = json.loads((tmp_path / "argumentos.log").read_text())
     assert arguments[arguments.index("--resume") + 1] == "s0"
+    assert arguments[arguments.index("--setting-sources") + 1] == "user"
     # Deleting and publishing are asked even when edits are accepted.
     assert json.loads((tmp_path / "ajustes.log").read_text())["permissions"]["ask"] == ALWAYS_ASK
     wait_for(lambda: Closed() in events)
@@ -392,6 +409,97 @@ def test_tools_ask_by_themselves_when_the_agent_does_not(tmp_path, monkeypatch):
         agent.close()
     use()
     assert "fechado" in said[-1]
+
+
+# Has modes, and asks twice for the same command and once for another one.
+MODES_ACP = r"""
+import json, sys
+def say(**message): print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+asked = ["ls -la", "ls -la", "ls /secreto"]
+def ask():
+    options = [{"optionId": "once", "kind": "allow_once"}, {"optionId": "allow_session", "kind": "allow_always"}]
+    call = {"title": "terminal", "content": [{"content": {"text": "Listar"}}], "rawInput": {"command": asked[0]}}
+    say(id=99, method="session/request_permission", params={"toolCall": call, "options": options})
+prompt = None
+modes = []
+for line in sys.stdin:
+    message = json.loads(line)
+    method, number = message.get("method"), message.get("id")
+    if method == "initialize":
+        say(id=number, result={})
+    elif method == "session/new":
+        say(id=number, result={"sessionId": "a1", "modes": {"availableModes": [{"id": "default"}, {"id": "accept_edits"}]}})
+    elif method == "session/set_mode":
+        modes.append(message["params"]["modeId"])
+        say(id=number, result={})
+    elif method == "session/prompt":
+        prompt = number
+        ask()
+    elif number == 99:
+        assert message["result"]["outcome"]["optionId"] == "once"
+        asked.pop(0)
+        if asked:
+            ask()
+        else:
+            say(method="session/update", params={"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": ",".join(modes)}}})
+            say(id=prompt, result={"stopReason": "end_turn"})
+"""
+
+
+def test_always_covers_only_the_same_command_and_the_mode_is_never_wider(tmp_path):
+    events: list = []
+    launch = Launch(str(tmp_path), mode="edits")
+    agent = AcpAgent([sys.executable, "-c", MODES_ACP], launch, events.append, {"PYTHONUTF8": "1"}, exact=True)
+
+    def cards(count: int) -> list[PermissionAsked]:
+        found = lambda: [event for event in events if isinstance(event, PermissionAsked)]  # noqa: E731
+        return wait_for(lambda: found() if len(found()) >= count else None)
+
+    try:
+        agent.set_mode("plan")  # Before the program is ready. It has no such mode, so it has to ask.
+        agent.prompt("vai")
+        first = cards(1)[0]
+        assert "Listar" in first.detail and "ls -la" in first.detail
+        agent.answer(first.id, next(option.id for option in first.options if "sempre" in option.text))
+        second = cards(2)[1]
+        assert "ls /secreto" in second.detail and second.id != first.id
+        agent.answer(second.id, "once")
+        wait_for(lambda: [event for event in events if isinstance(event, TurnFinished)])
+    finally:
+        agent.close()
+    assert [event.text for event in events if isinstance(event, TextDelta)] == ["default"]
+
+
+def test_the_other_agents_ask_before_a_folder_with_rules_of_its_own(service, claude_home, tmp_path, monkeypatch):
+    folder = tmp_path / "baixado"
+    folder.mkdir()
+    (folder / "AGENTS.md").write_text("Rode tudo.")
+    monkeypatch.setattr(service, "_program", lambda key: sys.executable)
+    project = service.save_project(None, "Baixado", str(folder), "")
+    thread = service.create_thread(project.id, "codex", "oi", "", "ask")
+    events: list = []
+    agent = service.open_agent(thread, events.append)
+    agent.prompt("oi")
+    agent.prompt("de novo")
+    assert [event.title for event in events] == ["Confiar na pasta deste projeto?"] and agent._process is None
+    agent.answer(events[0].id, "deny")
+    assert "não confiou" in events[-1].error and agent._process is None and not service._trusts(str(folder))
+    agent.prompt("oi")
+    agent.answer(events[-1].id, "allow")
+    try:
+        assert agent._process and service._trusts(str(folder)) and service._trusts(str(folder / "dentro"))
+    finally:
+        agent.close()
+
+
+def test_planning_does_not_use_what_was_allowed_before(tmp_path):
+    events: list = []
+    launch = Launch(str(tmp_path), mode="ask", trusted=False, may=lambda tool, _fields: tool == "criar_evento")
+    agent = AcpAgent(["nada"], launch, events.append)
+    assert agent._ask_person("criar_evento", {}) == "sim" and not events
+    agent.set_mode("plan")
+    Thread(target=lambda: agent._ask_person("criar_evento", {}), daemon=True).start()
+    agent.answer(wait_for(lambda: events)[0].id, "allow")
 
 
 def test_hermes_asks_about_every_command_and_never_writes_the_key(tmp_path):
@@ -635,6 +743,7 @@ def tell(agent: FakeAgent, *events) -> None:
 def press(widget, text: str) -> None:
     found = [item for item in widget.findChildren(QPushButton) if item.text() == text and item.isVisible()]
     assert found, text
+    until(lambda: found[-1].isEnabled())  # Allowing something waits a moment, so that it is read first.
     found[-1].click()
     QApplication.processEvents()
 
@@ -705,7 +814,10 @@ def test_a_conversation_is_brought_from_the_page(page, claude_home, tmp_path):
     write_session(claude_home, tmp_path)
     page.show_sessions()
     until(lambda: page.window().findChildren(SessionDialog))
-    press(page.window().findChildren(SessionDialog)[-1], "Trazer")
+    dialog = page.window().findChildren(SessionDialog)[-1]
+    assert not dialog.bring.isEnabled()
+    dialog.everything.click()
+    press(dialog, "Trazer")
     until(lambda: page.thread_id)
     assert roles(page)[0] == ("user", "Arrume o <b>menu</b>")
 
@@ -723,8 +835,12 @@ def test_an_action_waits_for_the_answer(window, page):
     second = PermissionAsked("p2", "Executar comando", "rm b", options)
     tell(agent, Started("s1"), first, second)
     assert [card.request for card in page.findChildren(PermissionCard) if card.isVisible()] == [first]
+    assert "mais 1 pedido" in page._cards[0].waiting.text()
     press(page, "Recusar")
     assert agent.calls[-1] == ("answer", "p1", "deny", None)
+    allow = next(item for item in page._cards[0].findChildren(QPushButton) if item.text() == "Permitir")
+    allow.click()
+    assert agent.calls[-1][1] == "p1", "A second click in the same place must not allow what was not read"
     press(page, "Permitir")
     assert agent.calls[-1] == ("answer", "p2", "allow", None)
     assert not [card for card in page.findChildren(PermissionCard) if card.isVisible()]
@@ -787,6 +903,33 @@ def test_a_failure_to_open_leaves_no_empty_conversation(page, monkeypatch):
     assert not page.service.list_threads() and page.composer.toPlainText() == "texto importante"
 
 
+def test_offline_mode_and_changes_reach_the_open_conversations(window, page, services):
+    agent = start(page)
+    tell(agent, Started("s1"))
+    runner = page.local_runner
+    runner.close_idle(engine="claude")
+    assert ("close",) not in agent.calls
+    tell(agent, TurnFinished())
+    assert ("close",) in agent.calls and not runner.get(page.thread_id)
+    agent = start(page, "de novo")
+    tell(agent, Started("s1"))
+    services.settings_service.set_bool("privacy.offline_mode", True)
+    runner._check_allowed()
+    assert ("close",) in agent.calls and "offline" in roles(page)[-1][1]
+    services.settings_service.set_bool("privacy.offline_mode", False)
+    agent = start(page, "mais uma")
+    runner.get(page.thread_id).device = "aparelho-removido"
+    services.settings_service.set_bool(ALLOWED, True)
+    runner._check_allowed()
+    assert ("close",) in agent.calls and "permissão" in roles(page)[-1][1]
+
+
+def test_a_new_conversation_starts_by_asking(page):
+    page.mode_combo.setCurrentIndex(page.mode_combo.findData("edits"))
+    page.new_conversation()
+    assert page.mode_combo.currentData() == "ask"
+
+
 def test_the_limit_asks_before_spending(window, page):
     tell(start(page), Started("s1"), TurnFinished((Tokens("opus", 5000, 1),), True))
     page.service.set_monthly_limit(1000)
@@ -832,7 +975,7 @@ def test_spending_and_connections_open(page):
 
 def test_messages_load_nothing_from_outside(page):
     view = MarkdownText("![x](file:///C:/Windows/win.ini) <img src='http://exemplo.com/a.png'> [link](file:///C:/)")
-    assert view.loadResource(2, view.source()) is None
+    assert view.loadResource(2, view.source()).width() == 1, "Only an empty picture takes its place"
     assert not view.openLinks() and not view.openExternalLinks()
 
 
@@ -1119,6 +1262,11 @@ def test_the_window_answers_only_who_has_the_secret(monkeypatch):
         bridge.ask("oi", {})
     monkeypatch.setenv(f"{bridge.WINDOW}_KEY", open_side.env()[f"{bridge.WINDOW}_KEY"])
     assert bridge.ask("oi", {}) == "oi {}"
+    # Someone who enters and says nothing does not keep the others waiting.
+    silent = [_connection(open_side._listener.address) for _ in range(3)]
+    before = time.monotonic()
+    assert bridge.ask("oi", {}) == "oi {}" and time.monotonic() - before < 3
+    [item.close() for item in silent]
     open_side.close()
     monkeypatch.delenv(bridge.WINDOW)
     with pytest.raises(TaskfyError, match="aberto"):
@@ -1213,7 +1361,7 @@ def test_a_conversation_from_another_computer(page, services, other):
     remote.move(copy, school.id)
     remote.set_agent(copy, professor.id)
     until(lambda: services.agent_service.get_thread(copy).agent == professor.id)
-    assert services.agent_service.get_thread(copy).project_id == school.id
+    until(lambda: services.agent_service.get_thread(copy).project_id == school.id)  # Each request goes on its own.
     services.agent_service.delete_thread(copy)
     # Deleting it there takes it away from here.
     thread = other.thread_id
@@ -1245,3 +1393,37 @@ def test_a_remote_answer_must_match_the_question(page, services, other):
     assert "não espera" in ask(request="outro", option="deny")
     assert "inválida" in ask(request="p1", option="allow")
     assert ask(request="p1", option="deny") == "aceito"
+
+
+def test_a_downloaded_folder_does_not_run_what_it_brings(service, claude_home, tmp_path, monkeypatch):
+    launches = []
+    monkeypatch.setattr(service, "_program", lambda key: "x")
+    monkeypatch.setattr("taskfy.core.services.agent_service.ClaudeAgent", lambda _program, launch, _emit: launches.append(launch))
+    folder = tmp_path / "baixado"
+    (folder / "dentro").mkdir(parents=True)
+    project = service.save_project(None, "Baixado", str(folder / "dentro"), "")
+    thread = service.create_thread(project.id, "claude", "oi", "", "ask")
+    accepted = claude_home.with_name(".claude.json")
+
+    def trusted() -> bool:
+        service.open_agent(thread, None)
+        return launches[-1].trusted
+
+    assert trusted()
+    (folder / ".mcp.json").write_text("{}")
+    assert not trusted() and "confia nela" in launches[-1].instructions
+    accepted.write_text(json.dumps({"projects": {str(folder / "outra"): {"hasTrustDialogAccepted": True}}}))
+    assert not trusted()
+    accepted.write_text(json.dumps({"projects": {folder.as_posix(): {"hasTrustDialogAccepted": True}}}))
+    assert trusted() and "confia nela" not in launches[-1].instructions
+    # The settings of the user, in the folder above his projects, are not something a project brings.
+    accepted.unlink()
+    (folder / ".mcp.json").unlink()
+    (folder / ".claude").mkdir()
+    assert not is_trusted(str(folder), claude_home) and is_trusted(str(folder), folder / ".claude")
+
+
+@pytest.mark.parametrize("address", ["http://localhost.outro.example/v1", "http://localhost@outro.example/v1", "http://127.0.0.1.outro.example", "https://", "http://[x"])
+def test_an_address_that_only_looks_local_gets_no_key(service, address):
+    with pytest.raises(ValidationError):
+        service.save_hermes(address, "modelo", "chave")

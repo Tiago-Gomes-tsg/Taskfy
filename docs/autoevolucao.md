@@ -25,7 +25,7 @@ As duas opções vêm desligadas e são independentes.
 - **Procurar e fazer melhorias sozinho**: uma por vez, com no mínimo uma hora entre elas, na tomada e com memória livre. Para quando há três esperando aprovação.
 - **Modo livre**: instala sem perguntar. Com o computador parado há 10 minutos, o Taskfy se reabre sozinho na versão nova.
 
-Mesmo no modo livre ele pergunta quando a mudança apaga algo, usa a internet, abre programas, mexe em permissões, contas, backups ou no formato dos dados, muda um teste que já existia ou passa de 400 linhas. Nesses casos os testes só rodam depois da aprovação, porque testar já é executar.
+Mesmo no modo livre ele pergunta quando a mudança apaga algo, usa a internet, abre programas, mexe em permissões, contas, backups ou no formato dos dados, muda um teste que já existia, vem do repositório ou passa de 400 linhas. Nesses casos os testes só rodam depois da aprovação, porque testar já é executar.
 
 ## O que ele nunca muda
 

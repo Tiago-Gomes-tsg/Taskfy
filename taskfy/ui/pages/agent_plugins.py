@@ -26,6 +26,7 @@ from taskfy.ui.components.widgets import (
     toast,
 )
 from taskfy.ui.utils.file_picker import pick_folder
+from taskfy.ui.utils.outside import plain_tip
 from taskfy.ui.utils.worker import run_in_background
 
 FOUND = 20
@@ -245,7 +246,7 @@ class PluginsPanel(QWidget):
         choose = QCheckBox()
         choose.setChecked(plugin.id in self._chosen)
         choose.setAccessibleName(f"Selecionar {plugin.name}")
-        choose.setToolTip(f"Selecionar {plugin.name}")
+        choose.setToolTip(plain_tip(f"Selecionar {plugin.name}"))
         choose.toggled.connect(lambda chosen: self._choose(plugin, chosen))
         return self._line(
             plugin.name,

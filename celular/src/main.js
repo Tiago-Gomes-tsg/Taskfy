@@ -3,6 +3,7 @@ import * as ameaca from './ameaca/modo.js'
 import * as aparencia from './aparencia.js'
 import * as companhia from './companhia.js'
 import * as conexao from './conexao.js'
+import * as cronograma from './cronograma.js'
 import * as dados from './dados.js'
 import * as guardar from './guardar.js'
 import * as ligacao from './ligacao.js'
@@ -13,15 +14,21 @@ import * as agente from './telas/agente.js'
 import * as agentes from './telas/agentes.js'
 import * as mundo from './telas/mundo.js'
 import * as musica from './telas/musica.js'
+import * as notas from './telas/notas.js'
 import * as anime from './telas/anime.js'
 import * as assistir from './telas/assistir.js'
 import * as aparelhos from './telas/aparelhos.js'
 import * as arquivos from './telas/arquivos.js'
+import * as aula from './telas/aula.js'
 import * as cadernos from './telas/cadernos.js'
+import * as deveres from './telas/deveres.js'
+import * as materiais from './telas/materiais.js'
+import * as premios from './telas/premios.js'
 import * as camera from './telas/camera.js'
 import * as calendario from './telas/calendario.js'
 import * as categorias from './telas/categorias.js'
 import * as controle from './telas/controle.js'
+import * as cronogramaTela from './telas/cronograma.js'
 import * as conversa from './telas/conversa.js'
 import * as estudar from './telas/estudar.js'
 import * as ferramentas from './telas/ferramentas.js'
@@ -42,6 +49,7 @@ import * as revisar from './telas/revisar.js'
 import * as rotinas from './telas/rotinas.js'
 import * as transmissao from './telas/transmissao.js'
 import * as seguranca from './telas/seguranca.js'
+import * as servidores from './telas/servidores.js'
 import * as spotify from './telas/spotify.js'
 import * as tarefas from './telas/tarefas.js'
 import * as academia from './telas/academia.js'
@@ -51,8 +59,8 @@ import * as github from './telas/github.js'
 // Cada tela tem title, tab (aba acesa), render(lugar, ...partes do endereço) e, se quiser,
 // parent (para onde o voltar vai), actions, full (sem a barra de baixo) e still (não se redesenha sozinha).
 const views = {
-  academia, agenda, financas, github, hoje, tarefas, estudar, arquivos, mais, mundo, musica, anime, assistir, aparelhos, cadernos, calendario, categorias, ferramentas, foco, leitor, ler, lixeira,
-  ligacao: ligacaoTela, relatorio, revisar, agente, agentes, conversa, plugins, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify, aovivo,
+  academia, agenda, financas, github, hoje, tarefas, estudar, arquivos, mais, mundo, musica, notas, anime, assistir, aparelhos, aula, cadernos, deveres, materiais, premios, calendario, categorias, ferramentas, foco, leitor, ler, lixeira,
+  cronograma: cronogramaTela, ligacao: ligacaoTela, relatorio, revisar, agente, agentes, conversa, plugins, servidores, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify, aovivo,
 }
 const tabs = [['hoje', 'Hoje', 'home'], ['tarefas', 'Tarefas', 'tasks'], ['estudar', 'Estudar', 'copy'], ['arquivos', 'Arquivos', 'folder'], ['mais', 'Mais', 'more']]
 
@@ -151,6 +159,15 @@ async function start() {
     clearTimeout(waiting)
     waiting = setTimeout(conexao.sync, 1500)
   })
+  // O que muda em uma tarefa, aqui ou no computador, também é do cronograma.
+  let following
+  const follow = () => cronograma.follow().catch((error) => console.warn(error))
+  dados.onChange(() => {
+    clearTimeout(following)
+    following = setTimeout(follow, 400)
+  })
+  setInterval(() => document.hidden || follow(), 60_000)
+  follow()
   let status = conexao.summary()
   conexao.onStatus((files) => {
     const before = status
@@ -168,7 +185,7 @@ async function start() {
   })
   document.addEventListener('visibilitychange', () => {
     // Ao sair também: o que acabou de mudar chega ao computador antes de o Android parar a página.
-    if (!document.hidden) refresh()
+    if (!document.hidden) follow().then(refresh)
     conexao.sync()
   })
   setInterval(() => document.hidden || conexao.sync().then(guardar.run), 30_000)

@@ -8,6 +8,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 
 from taskfy.core.backup.backup_service import SAFETY_PREFIX, UPDATE_PREFIX
+from taskfy.core.file_validation import is_far
 from taskfy.core.time_utils import format_absolute
 from taskfy.ui.components.widgets import (
     ElidedLabel,
@@ -41,7 +42,7 @@ class BackupPage(QWidget):
         create, _layout = card(
             "Guardar uma cópia",
             label(
-                "O backup é um arquivo .zip com tarefas, livros, flashcards, músicas e fotos. "
+                "O backup é um arquivo .zip com tarefas, livros, flashcards, músicas, fotos e notas. "
                 "Senhas e chaves não entram nele."
             ),
             self.folder_label,
@@ -99,7 +100,7 @@ class BackupPage(QWidget):
         clear_layout(self.history)
         for record in records:
             path = Path(record.file_path)
-            exists = path.exists()
+            exists = not is_far(record.file_path) and path.exists()
             info = f"{format_absolute(record.created_at)}, {_size(record.size_bytes)}"
             entry = ElidedLabel(path.name if exists else f"{path.name} (arquivo não encontrado)", "")
             restore = button("Restaurar", lambda p=path: self.confirm_restore(p))
@@ -113,7 +114,7 @@ class BackupPage(QWidget):
 
     def _last_backup(self) -> Path | None:
         records = self.services.backup_service.list_history()
-        return next((Path(r.file_path) for r in records if Path(r.file_path).exists()), None)
+        return next((Path(r.file_path) for r in records if not is_far(r.file_path) and Path(r.file_path).exists()), None)
 
     def choose_folder(self) -> None:
         if folder := pick_folder(self, "Pasta dos backups", self.folder):

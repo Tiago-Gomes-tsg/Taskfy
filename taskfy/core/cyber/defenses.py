@@ -174,7 +174,18 @@ def _limited(checks: list[Check]) -> list[Check]:
     return [*checks[:LARGEST_LIST], more]
 
 
+IGNORES = Check(
+    "secrets", "A pasta pede para esconder resultados", "warn", ".gitleaksignore",
+    "Este arquivo diz ao Gitleaks quais segredos não mostrar. Pode ser um engano já conferido, ou algo escondido.",
+    "Se a pasta não é sua, abra esse arquivo e veja o que ele esconde.",
+)
+
+
 def read_defender(code: int, text: str) -> list[Check]:
+    if code == 0 and re.search(r"\bskipped\b|\bignorad[oa]s?\b", text, re.IGNORECASE):
+        return [Check("defender", "O exame pode não ter sido completo", "unknown", "o Defender pulou uma parte",
+                      "A pasta, ou algo nela, está na lista de exclusões do Windows, e o que está nessa lista não é olhado.",
+                      "Veja as exclusões na Segurança do Windows e rode de novo.")]
     if code == 0:
         return [Check("defender", "Nenhuma ameaça encontrada", "ok", "o Defender examinou a pasta toda",
                       "Ele comparou os arquivos com o que conhece como ruim. Um malware novo pode passar.")]

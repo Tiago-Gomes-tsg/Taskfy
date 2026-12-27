@@ -25,12 +25,16 @@ final class Segredos {
     );
     private static final Pattern CHAVES = Pattern.compile(
         "-----BEGIN [A-Z ]*PRIVATE KEY|\\bsk-[\\w-]{16,}|\\bgh[pousr]_\\w{20,}|\\bgithub_pat_\\w{20,}|\\bAKIA[0-9A-Z]{16}\\b" +
-            "|\\bxox[a-z]-[\\w-]{10,}|\\bAIza[\\w-]{30,}|\\beyJ[\\w-]{10,}\\.[\\w-]{10,}\\.[\\w-]+"
+            "|\\bxox[a-z]-[\\w-]{10,}|\\bAIza[\\w-]{30,}|\\beyJ[\\w-]{10,400}\\.[\\w-]{10,4000}\\.[\\w-]"
     );
     private static final Pattern CARTAO = Pattern.compile("(?<!\\d)\\d(?:[ -]?\\d){12,18}(?!\\d)");
     private static final Pattern ENDERECO = Pattern.compile(
-        "[\\w.+-]+@[\\w-]+\\.[\\w.-]+|(?:[\\w-]+\\.)+[A-Za-z]{2,}(?:[/:?#]\\S*)?|[a-z][\\w+.-]*:\\S+|[A-Za-z]:\\\\.*|[/~.]\\S*"
+        "[\\w.+-]+@[\\w-]+\\.[\\w.-]+|(?:[\\w-]+\\.)+[A-Za-z]{2,}(?:[/:?#]\\S*)?|[a-z][\\w+.-]*:\\S+|[A-Za-z]:\\\\.*" +
+            "|~?(?:/[\\w.@+-]*)+|\\.{1,2}(?:/[\\w.@+-]*)+|\\.\\w[\\w.-]*"
     );
+    /** Um endereço com uma senha dentro, como o de um banco de dados. */
+    private static final Pattern ENTRADA = Pattern.compile("://[^/\\s@]{0,500}:[^/\\s@]{1,500}@");
+    private static final int MAIOR_TEXTO = 100_000;
     private static final Pattern[] TIPOS = {
         Pattern.compile("[a-z]"), Pattern.compile("[A-Z]"), Pattern.compile("\\d"), Pattern.compile("[^A-Za-z0-9]"),
     };
@@ -45,8 +49,8 @@ final class Segredos {
 
     /** Um texto copiado que parece ser uma senha, um código, um cartão ou uma chave. */
     static boolean reservado(String given) {
-        String text = given.strip();
-        if (CHAVES.matcher(text).find()) return true;
+        String text = given.substring(0, Math.min(given.length(), MAIOR_TEXTO)).strip();
+        if (ENTRADA.matcher(text).find() || CHAVES.matcher(text).find()) return true;
         for (Matcher card = CARTAO.matcher(text); card.find(); ) if (cartao(card.group())) return true;
         if (text.length() <= 600 && temCodigo(text)) return true;
         if (text.matches("\\d{4,8}|\\d{3}[ -]\\d{3}")) return true;

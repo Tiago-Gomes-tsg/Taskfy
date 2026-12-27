@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -109,7 +110,7 @@ class AnimeService:
         if not found:
             raise ValidationError("Este servidor não tem séries nem filmes para este usuário.")
         self.settings.set_secret(
-            _secret_name(server), json.dumps({"user_id": session.user_id, "token": session.token})
+            _secret_name(server), json.dumps({"user_id": session.user_id, "token": session.token, "server": server})
         )
         added = []
         for title in found:
@@ -166,12 +167,14 @@ class AnimeService:
         self.anime.delete(series_id)
         if series.kind == "jellyfin":
             server = series.url.split("#")[0]
-            if not any(item.url.startswith(f"{server}#") for item in self.anime.list_all()):
+            if server not in self._servers():
                 self.settings.delete_secret(_secret_name(server))
+                if not any(_old_secret_name(other) == _old_secret_name(server) for other in self._servers()):
+                    self.settings.delete_secret(_old_secret_name(server))
 
     def cover(self, series: AnimeSeries) -> bytes:
         self._check_online()
-        return client.get(series.cover_url, limit=client.MAX_IMAGE_BYTES)[0]
+        return client.get(series.cover_url, limit=client.MAX_IMAGE_BYTES, home=series.url if series.kind == "jellyfin" else "https://")[0]
 
     # Episodes
 
@@ -271,10 +274,17 @@ class AnimeService:
         return episode
 
     def _session(self, server: str) -> jellyfin.Session:
-        saved = self.settings.get_secret(_secret_name(server))
-        if not saved:
+        saved = json.loads(self.settings.get_secret(_secret_name(server)) or "{}")
+        if not saved and not any(
+            other != server and _old_secret_name(other) == _old_secret_name(server) for other in self._servers()
+        ):
+            saved = json.loads(self.settings.get_secret(_old_secret_name(server)) or "{}")
+        if not saved or saved.get("server", server) != server:
             raise ValidationError("Entre de novo no servidor: cole o endereço dele com o usuário e a senha.")
-        return jellyfin.Session(server, **json.loads(saved))
+        return jellyfin.Session(server, user_id=saved["user_id"], token=saved["token"])
+
+    def _servers(self) -> set[str]:
+        return {item.url.split("#")[0] for item in self.anime.list_all() if item.kind == "jellyfin"}
 
     def _device(self) -> str:
         """A random name for this installation, which Jellyfin asks for."""
@@ -296,6 +306,11 @@ def _youtube_key(kind: str, value: str) -> str:
 
 
 def _secret_name(server: str) -> str:
+    return "jellyfin:" + hashlib.sha256(server.encode()).hexdigest()
+
+
+def _old_secret_name(server: str) -> str:
+    """Two servers could have the same one, so it is only read when a single server has it."""
     return "jellyfin:" + re.sub(r"[^a-z0-9]+", "-", server.lower())
 
 

@@ -15,9 +15,10 @@ import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
-from threading import Event
-from urllib.parse import urljoin, urlsplit
+from threading import Event, Thread
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import psutil
 from cryptography import x509
@@ -26,6 +27,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from taskfy.core.errors import ValidationError
 
 Progress = Callable[[int, int], None]
+SITE_SECONDS = 40
 AGENT = "Taskfy (estudo de seguranca)"
 
 
@@ -147,16 +149,58 @@ def scan_ports(
     return {"states": states, "ports": found}
 
 
-def check_site(url: str, address: str) -> dict:
+def _masked(url: str) -> str:
+    """An address without its passwords, which are kept in the history and in the backups otherwise."""
+    try:
+        parts = urlsplit(url)
+        host = parts.netloc.rpartition("@")[2]
+    except ValueError:
+        return ""
+    query = "&".join(name + ("=***" if mark else "") for name, mark, _value in (item.partition("=") for item in parts.query.split("&")))
+    return urlunsplit((parts.scheme, host, parts.path, query, ""))
+
+
+@contextmanager
+def _cut_after(seconds: float, stop: Event | None):
+    """Ends the connections in the list when the time is over or the person stops. A site can send a byte a minute."""
+    connections: list[socket.socket] = []
+    done, limit = Event(), time.monotonic() + seconds
+
+    def watch() -> None:
+        while not done.wait(0.2):
+            if time.monotonic() > limit or (stop and stop.is_set()):
+                for connection in connections[:]:
+                    with suppress(OSError, ValueError):
+                        socket.socket.shutdown(connection, socket.SHUT_RDWR)
+
+    Thread(target=watch, name="limite-do-site", daemon=True).start()
+    try:
+        yield connections
+    finally:
+        done.set()
+
+
+def check_site(url: str, address: str, stop: Event | None = None) -> dict:
+    with _cut_after(SITE_SECONDS, stop) as connections:
+        try:
+            return _check_site(url, address, connections)
+        except ValidationError:
+            if stop:
+                _check_stop(stop)
+            raise
+
+
+def _check_site(url: str, address: str, connections: list[socket.socket]) -> dict:
     """Open one page the way a browser does and keep what matters for security."""
     parts = urlsplit(url)
     secure = parts.scheme == "https"
     port = parts.port or (443 if secure else 80)
-    facts: dict = {"url": url, "secure": secure}
+    facts: dict = {"url": _masked(url), "secure": secure}
     connection = _connect(address, port)
+    connections.append(connection)
     try:
         if secure:
-            connection, facts["certificate"] = _encrypt(connection, address, port, parts.hostname or "")
+            connection, facts["certificate"] = _encrypt(connection, address, port, parts.hostname or "", connections)
             facts["tls"] = connection.version() or ""
         client = http.client.HTTPConnection(parts.hostname or address, port, timeout=10)
         client.sock = connection
@@ -169,8 +213,9 @@ def check_site(url: str, address: str) -> dict:
         }
         facts["cookies"] = [_cookie(value) for value in response.headers.get_all("Set-Cookie") or []]
         if 300 <= response.status < 400 and (target := response.headers.get("Location")):
-            facts["redirect"] = urljoin(url, target)
-    except (OSError, http.client.HTTPException) as exc:
+            facts["redirect"] = _masked(urljoin(url, target))
+            facts["headers"]["location"] = facts["redirect"]
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         raise ValidationError("O site não respondeu como esperado.") from exc
     finally:
         connection.close()
@@ -184,17 +229,26 @@ def _connect(address: str, port: int) -> socket.socket:
         raise ValidationError(f"Nada respondeu na porta {port} de {address}.") from exc
 
 
-def _encrypt(connection: socket.socket, address: str, port: int, host: str) -> tuple[ssl.SSLSocket, dict]:
+def _encrypt(
+    connection: socket.socket, address: str, port: int, host: str, connections: list[socket.socket]
+) -> tuple[ssl.SSLSocket, dict]:
     problem = ""
+
+    def greet(context: ssl.SSLContext, plain: socket.socket) -> ssl.SSLSocket:
+        found = context.wrap_socket(plain, server_hostname=host, do_handshake_on_connect=False)
+        connections.append(found)
+        found.do_handshake()
+        return found
+
     try:
-        wrapped = ssl.create_default_context().wrap_socket(connection, server_hostname=host)
+        wrapped = greet(ssl.create_default_context(), connection)
     except ssl.SSLCertVerificationError as exc:
         # Routers and labs sign their own certificate. Say so and go on: nothing secret is sent.
         problem = exc.verify_message or "certificado recusado"
         context = ssl.create_default_context()
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
-        wrapped = context.wrap_socket(_connect(address, port), server_hostname=host)
+        wrapped = greet(context, _connect(address, port))
     raw = wrapped.getpeercert(binary_form=True)
     return wrapped, {"problem": problem, **(_certificate(raw) if raw else {})}
 

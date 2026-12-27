@@ -10,6 +10,7 @@ import platform
 import struct
 import subprocess
 import sys
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import psutil
@@ -111,18 +112,32 @@ def _windows_facts() -> dict:
         return {}
 
 
+@dataclass(frozen=True)
+class Process:
+    pid: int
+    name: str
+    memory: int
+    seconds: float = 0.0  # Of processor, since it opened.
+    moved: int = 0  # Bytes read and written, since it opened.
+
+
 def program_memory() -> list[tuple[str, int]]:
     """Name and memory of every program that is open."""
+    return [(process.name, process.memory) for process in processes()]
+
+
+def processes() -> list[Process]:
     if sys.platform == "win32" and sys.maxsize > 2**32 and (found := _windows_programs()):
         return found
-    return [
-        (process.info["name"], process.info["memory_info"].rss)
-        for process in psutil.process_iter(["name", "memory_info"])
-        if process.info["name"] and process.info["memory_info"]
-    ]
+    found = []
+    for process in psutil.process_iter(["name", "memory_info", "cpu_times"]):
+        name, memory, times = (process.info[key] for key in ("name", "memory_info", "cpu_times"))
+        if name and memory:
+            found.append(Process(process.pid, name, memory.rss, times.user + times.system if times else 0.0))
+    return found
 
 
-def _windows_programs() -> list[tuple[str, int]]:
+def _windows_programs() -> list[Process]:
     """Ask Windows for all the programs at once.
 
     For each program it may not open, psutil asks for this same whole list again. With more than a hundred of
@@ -143,10 +158,14 @@ def _windows_programs() -> list[tuple[str, int]]:
         return []
     found, start = [], 0
     while True:
-        # The positions are of SYSTEM_PROCESS_INFORMATION in 64 bits: name at 56, memory at 144.
+        # The positions are of SYSTEM_PROCESS_INFORMATION in 64 bits: processor times at 40, name at 56, pid at 80,
+        # memory at 144, bytes read and written at 232.
         length, address = struct.unpack_from("<H6xQ", buffer, start + 56)
         if length and address:
-            found.append((ctypes.wstring_at(address, length // 2), struct.unpack_from("<Q", buffer, start + 144)[0]))
+            used = sum(struct.unpack_from("<2q", buffer, start + 40)) / 10_000_000
+            pid, memory = (struct.unpack_from("<Q", buffer, start + place)[0] for place in (80, 144))
+            moved = sum(struct.unpack_from("<2q", buffer, start + 232))
+            found.append(Process(pid, ctypes.wstring_at(address, length // 2), memory, used, moved))
         following = struct.unpack_from("<I", buffer, start)[0]
         if not following:
             return found

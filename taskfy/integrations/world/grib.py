@@ -9,6 +9,8 @@ import numpy as np
 
 from taskfy.core.errors import ValidationError
 
+MOST_MAPS = 40
+
 
 @dataclass
 class Field:
@@ -25,10 +27,13 @@ def read(data: bytes) -> list[Field]:
 
 
 def _fields(data: bytes):
-    start = 0
+    start = messages = 0
     while start < len(data):
         if data[start : start + 4] != b"GRIB" or data[start + 7] != 2:
             raise ValueError("not GRIB2")
+        messages += 1
+        if messages > MOST_MAPS:
+            raise ValueError("too many maps")
         end = start + struct.unpack(">Q", data[start + 8 : start + 16])[0]
         at, sections = start + 16, {}
         while at < end - 4:
@@ -39,24 +44,26 @@ def _fields(data: bytes):
             at += size
         grid, product = sections[3], sections[4]
         columns, rows = struct.unpack(">II", grid[30:38])
-        if columns * rows > 2_000_000 or sections[6][5] != 255:
+        if not 0 < columns * rows <= 2_000_000 or sections[6][5] != 255:
             raise ValueError("unknown grid")
-        values = _unpack(sections[5], sections[7][5:]).reshape(rows, columns)
+        values = _unpack(sections[5], sections[7][5:], columns * rows).reshape(rows, columns)
         if grid[71] & 0x40:  # Rows from the south, as in the cuts of a region.
             values = values[::-1]
         yield Field((product[9], product[10]), struct.unpack(">H", product[7:9])[0] == 0, values)
         start = end
 
 
-def _unpack(info: bytes, packed: bytes) -> np.ndarray:
+def _unpack(info: bytes, packed: bytes, points: int) -> np.ndarray:
     count, template = struct.unpack(">IH", info[5:11])
+    if count != points:
+        raise ValueError("missing points")
     reference = struct.unpack(">f", info[11:15])[0]
     binary, decimal = _signed(info[15:17]), _signed(info[17:19])
     bits = info[19]
     if template == 0:
         numbers = _bits(packed, 0, bits, count)[0] if bits else np.zeros(count)
     elif template in (2, 3):
-        numbers = _complex(info, packed, bits, template == 3)
+        numbers = _complex(info, packed, bits, template == 3, count)
     else:
         raise ValueError("unknown packing")
     if len(numbers) != count:
@@ -64,11 +71,13 @@ def _unpack(info: bytes, packed: bytes) -> np.ndarray:
     return ((reference + numbers * 2.0**binary) / 10.0**decimal).astype(np.float32)
 
 
-def _complex(info: bytes, packed: bytes, bits: int, spatial: bool) -> np.ndarray:
+def _complex(info: bytes, packed: bytes, bits: int, spatial: bool, count: int) -> np.ndarray:
     """Groups of points, each with its own reference and width, with the differences between neighbours."""
     if info[22]:
         raise ValueError("missing values")
     groups = struct.unpack(">I", info[31:35])[0]
+    if not 0 < groups <= count:
+        raise ValueError("unknown groups")
     width_reference, width_bits = info[35], info[36]
     length_reference, length_step, last_length, length_bits = struct.unpack(">IBIB", info[37:47])
     order, extra = (info[47], info[48]) if spatial else (0, 0)
@@ -83,9 +92,8 @@ def _complex(info: bytes, packed: bytes, bits: int, spatial: bool) -> np.ndarray
     lengths = lengths * length_step + length_reference
     lengths[-1] = last_length
 
-    size = int(lengths.sum())
-    if size > 2_000_000:
-        raise ValueError("too many points")
+    if lengths.min() < 0 or lengths.max() > count or int(lengths.sum()) != count:
+        raise ValueError("missing points")
     point_width = np.repeat(widths, lengths)
     offsets = np.concatenate([[0], np.cumsum(point_width)[:-1]]) + at * 8
     numbers = _pick(packed, offsets, point_width) + np.repeat(references, lengths)

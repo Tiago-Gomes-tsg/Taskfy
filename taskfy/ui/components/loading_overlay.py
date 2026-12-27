@@ -17,6 +17,7 @@ class LoadingOverlay(ModalOverlay):
         layout.setContentsMargins(24, 20, 24, 22)
         layout.setSpacing(12)
         text = QLabel(message)
+        text.setTextFormat(Qt.TextFormat.PlainText)
         text.setObjectName("SectionTitle")
         text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         progress = QProgressBar()

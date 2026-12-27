@@ -1,31 +1,79 @@
 import { fold } from '../adicionar.js'
 import * as cadernos from '../cadernos.js'
 import * as conexao from '../conexao.js'
+import * as conquistas from '../conquistas.js'
 import * as dados from '../dados.js'
+import * as estudos from '../estudos.js'
 import * as ia from '../ia.js'
 import { readTexts } from '../livro.js'
 import { button, card, confirm, count, empty, field, h, icon, iconButton, input, row, sheet, textarea, toast, warn } from '../tela.js'
 import { formatMoment } from '../tempo.js'
-import { setup } from './agente.js'
+import * as persona from '../persona.js'
+import { computer, setup } from './agente.js'
+import { ask as askHomework } from './deveres.js'
+import { prepare } from './conversa.js'
 
 export const tab = 'estudar'
 export const parent = (uid) => (dados.find(uid) ? 'cadernos' : 'estudar')
 export const title = (uid) => dados.find(uid)?.name ?? 'Cadernos'
 export const actions = (uid) => {
   const notebook = dados.find(uid)
-  return notebook ? iconButton('Editar caderno', 'edit', () => edit(notebook)) : iconButton('Novo caderno', 'plus', () => edit())
+  return h('div', { class: 'd-flex' }, iconButton('Como usar os Cadernos', 'help', guide),
+    notebook ? iconButton('Editar caderno', 'edit', () => edit(notebook)) : iconButton('Novo caderno', 'plus', () => edit()))
 }
 const KINDS = { answer: 'Resposta da IA', search: 'Trechos encontrados', summary: 'Resumo da IA', note: 'Anotação' }
+const GUIDE = [
+  ['1. Crie um caderno', 'Um caderno guarda um assunto, como uma matéria ou uma prova. Toque no + e dê um nome.'],
+  ['2. Adicione as fontes', 'Fontes são o que você quer estudar: PDF, EPUB, Word ou um texto colado. Páginas escaneadas são só imagens e não funcionam.'],
+  ['3. Pergunte', 'A lupa mostra os trechos que combinam. Perguntar à IA escreve uma resposta, usando só as suas fontes.'],
+  ['4. Confira', 'Os números como [1] mostram de onde veio cada parte. Toque no trecho, abaixo da resposta, para ler o original.'],
+  ['5. Guarde o que importa', 'Resumir mostra os pontos principais. Anotar guarda as suas ideias.'],
+  ['6. Use as suas aulas', 'Em Materiais ficam os vídeos, fotos e documentos da pasta escolhida no computador, com as aulas em ordem. O computador transcreve cada aula uma vez só.'],
+  ['7. Escolha o que a IA vê', 'O cadeado deixa um material ou uma fonte só para você: aparece na sua busca, e nunca vai para a IA. Do resto, ela recebe só os trechos ligados à pergunta, para gastar pouco.'],
+  ['8. Marque o dever de casa', 'É uma tarefa com dia e hora: exercícios, cartões, uma aula ou leitura. Atrasou? Mude o horário.'],
+  ['9. Estude com a IA', (name) => `Abre uma conversa em que a ${name} explica a matéria, faz perguntas ou revisa os cartões com você. Também dá para pedir direto a ela, escrevendo ou falando.`],
+]
+// Os mesmos pedidos de notebooks_page.py.
+const STUDY = [
+  ['book', 'Explicar a matéria', (name) => `Me explique a matéria do Caderno “${name}”, do básico ao mais difícil, com exemplos simples. Pare de tempos em tempos para ver se eu entendi.`],
+  ['help', 'Me fazer perguntas', (name) => `Me faça perguntas sobre o Caderno “${name}”, uma de cada vez. Espere a minha resposta, corrija com base nas fontes e, no fim, diga o que preciso rever.`],
+  ['cards', 'Revisar meus cartões', (name) => `Revise comigo os cartões de hoje do baralho “${name}”, um de cada vez: mostre só a pergunta, espere a minha resposta, corrija e registre como me saí. Se o baralho não existir, ofereça criar cartões a partir do Caderno.`],
+  ['calendar', 'Me passar um dever de casa', (name) => `Me passe um dever de casa do Caderno “${name}”, como um professor: monte os exercícios a partir das fontes, veja meus horários livres e combine o dia e a hora comigo antes de marcar.`],
+  ['star', 'Criar conquistas para mim', (name) => `Veja como vão os meus estudos e crie até três conquistas possíveis para o Caderno “${name}”.`],
+]
+
+function guide() {
+  sheet('Como usar os Cadernos', h('p', {}, 'Você junta o material de um assunto, e a IA ajuda a estudar só com ele. É a mesma ideia do NotebookLM, do Google.'),
+    GUIDE.map(([title, text]) => card(h('h2', {}, title), h('p', { class: 'mb-0' }, typeof text === 'function' ? text(persona.name()) : text))))
+}
+
+function study(notebook) {
+  const panel = sheet('Estudar com a IA', h('div', { class: 'lista' }, STUDY.map(([name, title, ask]) => row({ name, title, onclick: () => {
+    panel.close()
+    const { id } = computer()
+    if (id === 'aqui' && !ia.ready()) return void (location.hash = '#/agente')
+    prepare(ask(notebook.name))
+    location.hash = `#/conversa/${id}/nova`
+  } }))))
+}
 
 export function render(place, uid) {
   const notebook = dados.find(uid)
   if (notebook) return renderNotebook(place, notebook)
+  const [aulas, open] = [dados.list('material').filter((item) => item.kind === 'video').length, estudos.homework().filter((item) => !estudos.isDone(item))]
+  const late = open.filter(estudos.isLate).length
+  place.append(h('div', { class: 'lista' },
+    row({ name: 'folder', title: 'Materiais', detail: aulas ? count(aulas, 'aula em vídeo', 'aulas em vídeo') : 'Aulas, fotos, prints e documentos', onclick: () => { location.hash = '#/materiais' }, end: icon('right', 20) }),
+    row({ name: 'calendar', title: 'Dever de casa', detail: open.length ? [count(open.length, 'aberto', 'abertos'), late && count(late, 'atrasado', 'atrasados')].filter(Boolean).join(' · ') : 'Nenhum aberto',
+      onclick: () => { location.hash = '#/deveres' }, end: icon('right', 20) }),
+    row({ name: 'star', title: 'Conquistas', detail: `${count(conquistas.earned('study').length, 'ganha', 'ganhas')} · ${count(conquistas.waiting('study').length, 'meta aberta', 'metas abertas')}`,
+      onclick: () => { location.hash = '#/premios' }, end: icon('right', 20) })))
   const all = dados.list('notebook').sort((a, b) => b.updated_at.localeCompare(a.updated_at))
   if (!all.length) {
     return void place.append(empty('book', 'Um caderno para cada assunto', 'Junte PDFs, livros e anotações, busque neles e veja de qual trecho veio cada resposta.',
       button('Novo caderno', () => edit(), { kind: 'primary', icon: 'plus' })))
   }
-  place.append(h('div', { class: 'lista' }, all.map((item) => row({
+  place.append(h('h2', { class: 'secao' }, 'Cadernos'), h('div', { class: 'lista' }, all.map((item) => row({
     name: 'book', title: item.name, detail: `${count(cadernos.sources(item.uid).length, 'fonte', 'fontes')} · ${formatMoment(item.updated_at)}`,
     onclick: () => { location.hash = `#/cadernos/${item.uid}` } }))))
 }
@@ -81,7 +129,8 @@ function renderNotebook(place, notebook) {
       detail: sources.length ? sources.map((item) => item.title).join(', ').slice(0, 90) : 'Adicione um PDF, um livro ou um texto', onclick: () => showSources(notebook), end: icon('right', 20) }),
     sources.length > 0 && h('form', { class: 'rapida', onsubmit: ask }, question, h('button', { class: 'btn btn-primary btn-icone', 'aria-label': 'Buscar' }, icon('search'))),
     sources.length > 0 && h('div', { class: 'acoes mt-0' }, button('Perguntar à IA', askAi, { icon: 'agent' }), button('Resumir', () => think(''), { icon: 'list' })), status,
-    button('Anotar', () => editNote(notebook), { icon: 'edit', class: 'btn btn-secondary w-100 my-2' }),
+    sources.length > 0 && button('Estudar com a IA', () => study(notebook), { icon: 'agent', class: 'btn btn-secondary w-100' }),
+    h('div', { class: 'acoes my-2' }, button('Anotar', () => editNote(notebook), { icon: 'edit' }), button('Dever de casa', () => askHomework({ notebook: notebook.uid }), { icon: 'calendar' })),
     ...cadernos.entries(notebook.uid).slice(0, 100).map((entry) => entryCard(notebook, entry)))
 }
 
@@ -101,7 +150,12 @@ function entryCard(notebook, entry) {
 
 async function showPassage(notebook, citation) {
   const parts = await cadernos.around(notebook.uid, citation)
-  sheet([citation.title, citation.place].filter(Boolean).join(' · '), parts.map((text) => h('p', {}, text === citation.text ? h('strong', {}, text) : text)))
+  const second = estudos.momentOf(citation.place)
+  const lesson = second === null ? null : estudos.byKey(cadernos.sources(notebook.uid).find((item) => item.title === citation.title && item.material)?.material)
+  const panel = sheet([citation.title, citation.place].filter(Boolean).join(' · '), lesson && button('Assistir neste ponto', () => {
+    panel.close()
+    location.hash = `#/aula/${lesson.uid}/${second}`
+  }, { kind: 'primary', icon: 'play', class: 'btn btn-primary w-100 mb-3' }), parts.map((text) => h('p', {}, text === citation.text ? h('strong', {}, text) : text)))
 }
 
 function editNote(notebook, entry) {
@@ -122,7 +176,13 @@ function showSources(notebook) {
   const draw = () => {
     const sources = cadernos.sources(notebook.uid)
     list.replaceChildren(sources.length ? h('div', { class: 'lista' }, sources.map((source) => h('div', { class: 'd-flex align-items-center' },
-      row({ title: source.title, detail: source.kind === 'text' ? 'Texto' : source.kind.toUpperCase() }),
+      row({ title: source.title, detail: [source.kind === 'text' ? 'Texto' : source.kind.toUpperCase(), !cadernos.forAi(source) && 'Só para mim'].filter(Boolean).join(' · ') }),
+      iconButton(cadernos.forAi(source) ? `Deixar ${source.title} só para mim` : `Liberar ${source.title} para a IA`, 'lock', async () => {
+        const allowed = !cadernos.forAi(source)
+        await estudos.setSourceForAi(source, allowed)
+        toast(allowed ? 'A IA já pode usar esta fonte.' : 'Agora só você usa esta fonte.')
+        draw()
+      }, { 'aria-pressed': String(!cadernos.forAi(source)) }),
       iconButton(`Remover ${source.title}`, 'delete', async () => {
         if (!(await confirm('Remover fonte?', `“${source.title}” sai deste caderno. O arquivo original fica onde está.`, 'Remover'))) return
         await dados.erase(source.uid)

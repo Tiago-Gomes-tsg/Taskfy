@@ -37,6 +37,7 @@ from taskfy.ui.components.widgets import (
     tab_bar,
     toast,
 )
+from taskfy.ui.utils.outside import open_site
 from taskfy.ui.utils.worker import run_in_background
 from taskfy.ui.world import details, paint
 from taskfy.ui.world.atlas import atlas
@@ -512,7 +513,7 @@ class WorldPage(QWidget):
         name, kind, lines, url = self._describe()
         actions = [button("Seguir", self._follow)] if self.globe.selected[0] not in ("quakes", "events", "launches") else []
         if url.startswith("https://"):
-            actions.append(button("Página oficial", lambda: QDesktopServices.openUrl(QUrl(url)), "right"))
+            actions.append(button("Página oficial", lambda: open_site(url), "right"))
         self._fill_info(name, kind, lines, actions)
 
     def _fill_info(self, name: str, kind: str, lines: list[tuple[str, str]], actions: list) -> None:

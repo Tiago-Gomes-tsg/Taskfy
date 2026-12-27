@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 HOLD_SECONDS = 50  # Below what the network equipment waits before it forgets a silent connection.
 KEEP = {"ring": 120, "quiet": 120, "clip": 600}
 MAX_IMAGES = 3
+MOST_RESULTS = 10
 SWITCHES = ("clip", "ring")
 
 
@@ -28,6 +29,7 @@ class _Line:
     count: int = 0
     turn: int = 0
     waiting: bool = False
+    owed: int = 0  # How many results of what was asked did not come yet.
     allows: dict[str, bool] = field(default_factory=dict)
 
 
@@ -57,9 +59,15 @@ class Phones:
             line.allows = {name: allows.get(name) is True for name in SWITCHES}
             if known:
                 done = data.get("done") if isinstance(data.get("done"), int) else 0
+                # The result can come some questions later, so only the ones that came are taken away.
+                results = data["results"][: line.owed] if isinstance(data.get("results"), list) else []
+                line.owed -= len(results)
                 line.events = [event for event in line.events if event["n"] > done]
+            else:
+                results = []
         self._tell("line", phone)
-        for result in data.get("results") or [] if isinstance(data.get("results"), list) else []:
+        # A result is a message on this screen, so only of what this computer asked, and one for each.
+        for result in results:
             if isinstance(result, dict):
                 self._tell("result", {"phone": phone, "ok": result.get("ok") is True, "text": str(result.get("text") or "")[:200]})
         if not known:
@@ -97,8 +105,16 @@ class Phones:
             elif kind in ("ring", "quiet"):
                 line.events = [event for event in line.events if event["kind"] not in ("ring", "quiet")]
             line.count += 1
+            line.owed = min(line.owed + 1, MOST_RESULTS)
             line.events.append({"n": line.count, "kind": kind, "until": time.monotonic() + KEEP[kind], **values})
             self._change.notify_all()
+
+    def drop_copied(self) -> None:
+        """The person turned the copies off, so what still waits does not go."""
+        with self._change:
+            self._images.clear()
+            for line in self._lines.values():
+                line.events = [event for event in line.events if event["kind"] != "clip"]
 
     def add_image(self, data: bytes, kind: str) -> str:
         name = secrets.token_hex(16)

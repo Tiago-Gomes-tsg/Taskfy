@@ -32,6 +32,7 @@ from taskfy.ui.components.widgets import (
     toast,
 )
 from taskfy.ui.control_remote import ALLOWED, SCREEN
+from taskfy.ui.dialogs.confirm_dialog import ConfirmDialog
 from taskfy.ui.dialogs.knock_dialog import show_number
 from taskfy.ui.utils.file_picker import pick_folder
 from taskfy.ui.utils.worker import run_in_background
@@ -102,6 +103,7 @@ class WaitDialog(QWidget):
         self.setObjectName("InlineModal")
         self.setFixedWidth(440)
         self._given_up = given_up
+        self.agreed = threading.Event()
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 20)
         root.setSpacing(12)
@@ -110,12 +112,23 @@ class WaitDialog(QWidget):
         root.addWidget(self.about)
         self.number = label("", "PageTitle", wrap=False)
         root.addWidget(self.number, 0, Qt.AlignmentFlag.AlignCenter)
-        root.addLayout(row(1, button("Cancelar", self.closed.emit)))
+        self.same = button("O número é igual", self._agree, "check", primary=True)
+        self.same.setEnabled(False)
+        root.addLayout(row(1, button("Cancelar", self.closed.emit), self.same))
         self.numbered.connect(self._show_number)
 
     def _show_number(self, number: str) -> None:
-        self.about.setText("Confira se o número é o mesmo nas duas telas.")
+        self.about.setText(
+            "Confira se o número é o mesmo nas duas telas e confirme aqui também. Se for diferente, cancele: outra "
+            "pessoa da rede pode estar no meio da conexão."
+        )
         self.number.setText(show_number(number))
+        self.same.setEnabled(True)
+
+    def _agree(self) -> None:
+        self.agreed.set()
+        self.same.setEnabled(False)
+        self.about.setText("Confirmado aqui. Falta clicar em Permitir no outro computador.")
 
     def hideEvent(self, event) -> None:  # noqa: N802
         super().hideEvent(event)
@@ -126,6 +139,7 @@ class WaitDialog(QWidget):
 class DevicesPage(QWidget):
     data_changed = Signal()
     navigate_requested = Signal(str)
+    connect_requested = Signal(str, str)  # The computer whose screen the person wants, and its name.
 
     def __init__(self, services, parent=None):
         super().__init__(parent)
@@ -168,7 +182,7 @@ class DevicesPage(QWidget):
                 self.control,
                 self.screen,
                 row(
-                    label("Usar a tela ao vivo, com mouse e teclado, é liberado aparelho por aparelho na página Tela remota."),
+                    label("Usar a tela ao vivo, com mouse e teclado, é liberado aparelho por aparelho na página Tela remota, ou aceito na hora."),
                     button("Abrir Tela remota", lambda: self.navigate_requested.emit("remote"), "tv"),
                 ),
             )[0]
@@ -245,7 +259,7 @@ class DevicesPage(QWidget):
             texts.addWidget(label(f"{kind}. {state}", wrap=False))
             line = row(
                 texts,
-                *([button("Controlar", lambda d=device: self.open_control(d), "settings")] if device.port else []),
+                *self._computer_buttons(device),
                 button("Remover", lambda d=device: self.confirm_remove(d), "delete", danger=True),
             )
             line.setStretch(0, 1)
@@ -255,12 +269,32 @@ class DevicesPage(QWidget):
                 label("Nenhum aparelho conectado ainda. Só entra quem você permitir aqui ou quem usar um código gerado aqui.")
             )
 
+        for gone in self.link.taken_out():
+            texts = QVBoxLayout()
+            texts.setSpacing(1)
+            texts.addWidget(ElidedLabel(gone["name"], "TaskTitle"))
+            texts.addWidget(label(f"Removido por {gone['by']}, {format_moment(gone['at'])}. Já não entra aqui."))
+            line = row(
+                texts,
+                button("Manter fora", lambda g=gone: self.link.keep_out(g["id"])),
+                button("Trazer de volta", lambda g=gone: self.confirm_return(g)),
+            )
+            line.setStretch(0, 1)
+            self.list.addLayout(line)
+
         clear_layout(self.folders)
         for folder in self.link.chosen_folders():
             remove = button("Parar de mostrar", lambda f=folder: self.remove_folder(f))
             line = row(ElidedLabel(str(folder), ""), remove)
             line.setStretch(0, 1)
             self.folders.addLayout(line)
+
+    def _computer_buttons(self, device) -> list[QWidget]:
+        if not device.port:
+            return []
+        start = button("Conectar", lambda: self.connect_requested.emit(device.device_id, device.name), "tv", primary=True)
+        start.setAccessibleName(f"Ver e usar a tela de {device.name}")
+        return [start, button("Som e programas", lambda: self.open_control(device), "settings")]
 
     def save_name(self) -> None:
         try:
@@ -280,6 +314,9 @@ class DevicesPage(QWidget):
     def allow_control(self, on: bool) -> None:
         if not on:
             self.settings.set_bool(ALLOWED, False)
+            # Otherwise the next permission, given to one device, would show the screen to all of them again.
+            self.settings.set_bool(SCREEN, False)
+            self.screen.setChecked(False)
             self.screen.setEnabled(False)
             return
         self.control.setChecked(False)  # Until it is confirmed.
@@ -352,7 +389,9 @@ class DevicesPage(QWidget):
     def join(self) -> None:
         run_busy(self, "Procurando aparelhos na rede...", self.link.nearby, self.ask_code)
 
-    def ask_code(self, found: list[dict]) -> None:
+    def ask_code(self, answers: list[dict]) -> None:
+        # The same device can answer through more than one network.
+        found = list({device["id"]: device for device in reversed(answers)}.values())[::-1]
         options = [(f"{device['name']} ({device['address']})", device["id"]) for device in found]
         options.append(("Digitar o endereço", MANUAL))
         by_id = {device["id"]: device for device in found}
@@ -402,24 +441,53 @@ class DevicesPage(QWidget):
 
         run_in_background(
             self,
-            lambda: self.link.ask_to_join(address, port, dialog.numbered.emit, given_up),
+            lambda: self.link.ask_to_join(address, port, dialog.numbered.emit, given_up, dialog.agreed),
             done,
             failed,
         )
 
-    def confirm_remove(self, device) -> None:
-        def remove() -> None:
-            self.link.remove_device(device.device_id)
+    def confirm_return(self, gone: dict) -> None:
+        def back() -> None:
+            try:
+                self.link.bring_back(gone["id"])
+            except TaskfyError as exc:
+                toast(self, str(exc))
             self.refresh()
 
         confirm(
             self,
-            f"Remover {device.name}?",
-            "Ele deixa de entrar neste computador agora, e nos outros assim que eles sincronizarem. "
-            "O que já foi copiado para ele continua lá.",
-            "Remover",
-            remove,
+            f"Trazer {gone['name']} de volta?",
+            f"{gone['by']} o removeu. Se ele foi perdido ou não é seu, deixe fora. Se você não fez essa remoção, "
+            f"remova {gone['by']} da lista também.",
+            "Trazer de volta",
+            back,
         )
+
+    def confirm_remove(self, device) -> None:
+        brought = self.link.brought_by(device.device_id)
+        text = (
+            "Ele deixa de entrar neste computador agora, e nos outros assim que eles sincronizarem. "
+            "O que já foi copiado para ele continua lá."
+        )
+        if brought:
+            text += " Os aparelhos abaixo entraram no grupo por meio dele. Marque os que você não reconhece, para saírem juntos."
+        elif self.link.has_unknown_origin():
+            text += " Confira também a lista: um aparelho que ele trouxe para o grupo só sai se você o remover."
+        dialog = ConfirmDialog(f"Remover {device.name}?", text, confirm_text="Remover", destructive=True)
+        marks = [(QCheckBox(peer.name.replace("&", "&&")), peer.device_id) for peer in brought]
+        for mark, _id in marks:
+            dialog.extra.addWidget(mark)
+        overlay = open_modal(self, dialog)
+        dialog.cancelled.connect(overlay.close)
+
+        def remove() -> None:
+            chosen = [key for mark, key in marks if mark.isChecked()]
+            overlay.close()
+            for key in (*chosen, device.device_id):
+                self.link.remove_device(key)
+            self.refresh()
+
+        dialog.confirmed.connect(remove)
 
     def add_folder(self) -> None:
         if folder := pick_folder(self, "Mostrar esta pasta nos meus aparelhos", Path.home()):

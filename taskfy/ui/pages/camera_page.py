@@ -10,7 +10,6 @@ from PySide6.QtGui import (
     QDesktopServices,
     QIcon,
     QImage,
-    QImageReader,
     QPainter,
     QPainterPath,
     QPen,
@@ -46,6 +45,7 @@ from taskfy.ui.components.widgets import (
     toast,
 )
 from taskfy.ui.icons.icon_loader import icon
+from taskfy.ui.image_utils import read_picture
 from taskfy.ui.themes import theme
 from taskfy.ui.utils.file_picker import pick_task_image
 from taskfy.ui.utils.worker import run_in_background
@@ -398,9 +398,7 @@ class CameraPage(QWidget):
         path = pick_task_image(self)
         if path is None:
             return
-        reader = QImageReader(str(path))
-        reader.setAutoTransform(True)
-        image = reader.read()
+        image = read_picture(path)
         if image.isNull():
             toast(self, "Não foi possível abrir essa imagem.")
             return
@@ -506,9 +504,8 @@ class CameraPage(QWidget):
         if video:
             picture.setPixmap(icon("play").pixmap(26, 26))
         else:
-            reader = QImageReader(str(path))
-            reader.setScaledSize(reader.size().scaled(80, 45, Qt.AspectRatioMode.KeepAspectRatio))
-            picture.setPixmap(QPixmap.fromImage(reader.read()))
+            small = read_picture(path, lambda size: size.scaled(80, 45, Qt.AspectRatioMode.KeepAspectRatio))
+            picture.setPixmap(QPixmap.fromImage(small))
         day, clock = path.stem.split("-", 1)[-1][:10], path.stem.split("-")[-1]
         if len(day) == 10 and clock.isdigit() and len(clock) == 6:
             when = f"{day[8:]}/{day[5:7]} às {clock[:2]}:{clock[2:4]}"

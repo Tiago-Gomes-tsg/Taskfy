@@ -41,6 +41,14 @@ export function formatMoment(value, today = new Date()) {
   return wholeDay ? formatDay(date, today) : `${formatDay(date, today)}, ${two(date.getHours())}:${two(date.getMinutes())}`
 }
 
+/** O prazo de uma tarefa. A que vale o dia inteiro e tem hora para começar mostra essa hora, como format_due no PC. */
+export function formatDue(task, today = new Date()) {
+  const due = parse(task.due_datetime || task.end_datetime)
+  const begin = parse(task.start_datetime)
+  const whole = due && due.getHours() === 23 && due.getMinutes() === 59
+  return formatMoment(whole && begin && dayKey(begin) === dayKey(due) ? begin : due, today)
+}
+
 export function formatDuration(seconds) {
   const minutes = Math.floor(Math.max(0, seconds) / 60)
   const hours = Math.floor(minutes / 60)
@@ -69,9 +77,10 @@ function advance(base, rule, step) {
 }
 
 export function nextOccurrence(due, rule, now) {
-  if (!(rule in RECURRENCE)) return null
+  if (!Object.hasOwn(RECURRENCE, rule)) return null
   for (let step = 1; ; step += 1) {
     const candidate = advance(due, rule, step)
+    if (Number.isNaN(candidate.getTime())) return null
     const weekend = rule === 'dias_uteis' && [0, 6].includes(candidate.getDay())
     if (candidate > now && candidate > due && !weekend) return candidate
   }

@@ -374,18 +374,24 @@ def test_tools_create_and_change(connected, google):
 
 
 def test_free_mode_only_covers_the_calendar(services):
-    settings = services.settings_service
-    assert all(needs_yes(name, settings) for name in CHANGES)
-    settings.set_bool(FREE_SETTING, True)
-    assert not any(needs_yes(name, settings) for name in CHANGES)
-    assert needs_yes("apagar", settings)
-    assert needs_yes("abrir_site", settings)
-    assert not needs_yes("ver_agenda", settings)
+    agent = services.agent_service
+    assert not any(agent._may(name, {}) for name in CHANGES)
+    services.settings_service.set_bool(FREE_SETTING, True)
+    assert all(agent._may(name, {}) for name in CHANGES)
+    assert not agent._may("apagar", {}) and not agent._may("abrir_site", {})
+    assert needs_yes("apagar") and needs_yes("criar_evento") and not needs_yes("ver_agenda")
+
+
+def test_a_routine_that_listens_or_records_asks(services):
+    agent = services.agent_service
+    assert not agent._may("usar_rotina", {"nome": "jogo"}), "Nobody can tell what it does without the window"
+    agent.routine_is_quiet = lambda name: name == "jogo"
+    assert agent._may("usar_rotina", {"nome": "jogo"}) and not agent._may("usar_rotina", {"nome": "live"})
 
 
 def test_claude_asks_until_the_person_turns_free_mode_on(tmp_path):
     free, told, answers = [], [], []
-    agent = ClaudeAgent("claude", Launch(str(tmp_path), may=lambda name: name in free), told.append)
+    agent = ClaudeAgent("claude", Launch(str(tmp_path), may=lambda name, _fields: name in free), told.append)
     agent._respond = lambda request_id, response: answers.append(response["behavior"])
 
     def ask(name: str) -> tuple[int, int]:

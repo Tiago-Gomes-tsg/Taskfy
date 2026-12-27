@@ -2,7 +2,7 @@ import { parseTask } from '../adicionar.js'
 import * as dados from '../dados.js'
 import * as regras from '../regras.js'
 import { button, chips, empty, field, h, icon, iconButton, input, longList, row, select, sheet, textarea, toast } from '../tela.js'
-import { RECURRENCE, dayKey, endOfDay, formatMoment, localIso } from '../tempo.js'
+import { RECURRENCE, dayKey, endOfDay, formatDue, formatMoment, localIso } from '../tempo.js'
 
 export const title = 'Tarefas'
 export const STATUS = { todo: 'A fazer', in_progress: 'Em andamento', paused: 'Pausada', done: 'Concluída', archived: 'Arquivada' }
@@ -68,7 +68,7 @@ function taskRow(task) {
   const late = !done && due && due < new Date()
   const steps = task.subtasks ?? []
   const details = [
-    due && h('span', { class: late ? 'atrasada' : '' }, `${late ? 'Atrasada, ' : ''}${formatMoment(due)}`),
+    due && h('span', { class: late ? 'atrasada' : '' }, `${late ? 'Atrasada, ' : ''}${formatDue(task)}`),
     task.recurrence_rule && RECURRENCE[task.recurrence_rule],
     steps.length > 0 && `${steps.filter(([, finished]) => finished).length} de ${steps.length} etapas`,
     dados.find(task.category_id)?.name,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from taskfy.ui.themes.palettes import palette_for
@@ -29,7 +30,7 @@ def use(preference: str, *, system_is_light: bool = False, accent: str | None = 
     """Select the theme that `color()` answers for and return its stylesheet."""
     palette = palette_for(preference, system_is_light=system_is_light)
     tokens = palette.tokens()
-    if accent:
+    if accent and re.fullmatch(r"#[0-9A-Fa-f]{6}", accent):
         tokens["primary"] = accent
         tokens["on_primary"] = _readable_on(accent)
         if palette.hologram:  # The lines are light of the same colour.
@@ -225,6 +226,10 @@ def qss(t: dict[str, str]) -> str:
     }}
     QPushButton#IconButton:hover, QPushButton#IconButton:focus {{ background: {t['surface_3']}; }}
     QPushButton#IconButton::menu-indicator {{ image: none; width: 0; }}
+    QPushButton#PhotoButton, QPushButton#PhotoButton:pressed {{
+        background: transparent; border: 2px solid transparent; border-radius: 11px; padding: 0; margin: 0; min-height: 0;
+    }}
+    QPushButton#PhotoButton:hover, QPushButton#PhotoButton:focus {{ border-color: {t['primary']}; }}
     QPushButton#CheckButton {{
         background: transparent;
         border: 2px solid {t['muted']};
@@ -304,16 +309,16 @@ def qss(t: dict[str, str]) -> str:
     QMenu::separator {{ height: 1px; background: {t['line']}; margin: 4px 8px; }}
     QMenu::icon {{ padding-left: 8px; }}
     QCheckBox {{ spacing: 9px; background: transparent; }}
-    QCheckBox::indicator, QListWidget::indicator {{
+    QCheckBox::indicator, QListWidget::indicator, QTreeWidget::indicator {{
         width: 17px;
         height: 17px;
         border-radius: 6px;
         border: 2px solid {t['input_border']};
         background: {t['input']};
     }}
-    QCheckBox::indicator:hover, QListWidget::indicator:hover {{ border-color: {t['primary']}; }}
+    QCheckBox::indicator:hover, QListWidget::indicator:hover, QTreeWidget::indicator:hover {{ border-color: {t['primary']}; }}
     QCheckBox:focus {{ color: {t['primary']}; }}
-    QCheckBox::indicator:checked, QListWidget::indicator:checked {{
+    QCheckBox::indicator:checked, QListWidget::indicator:checked, QTreeWidget::indicator:checked {{
         background: {t['accent']};
         border-color: {t['border']};
         image: url("{svg}/qss_check.svg");
@@ -349,6 +354,7 @@ def qss(t: dict[str, str]) -> str:
     }}
     QTableWidget::item, QListWidget::item {{ padding: 6px 8px; }}
     QListWidget::item {{ border-radius: 7px; }}
+    QTreeWidget::item {{ padding: 5px 6px; }}
     QListWidget::item:hover, QTableWidget::item:hover {{ background: {t['surface_3']}; }}
     QTableWidget::item:selected, QListWidget::item:selected {{
         background: {t['primary']};

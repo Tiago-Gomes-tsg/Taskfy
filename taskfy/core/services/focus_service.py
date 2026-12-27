@@ -111,8 +111,11 @@ class FocusService:
         session = self.focus.active()
         if not session or session.state != FocusState.RUNNING.value:
             return
-        started = parse_iso(session.started_at)
-        paused_at = started + timedelta(seconds=session.pause_seconds + session.elapsed_seconds)
+        try:
+            paused_at = parse_iso(session.started_at) + timedelta(seconds=session.pause_seconds + session.elapsed_seconds)
+        except (TypeError, ValueError, OverflowError):  # Without a date, nobody knows for how long it ran.
+            self.focus.update(session.id, {"state": FocusState.STOPPED.value})
+            return
         self.focus.update(
             session.id,
             {

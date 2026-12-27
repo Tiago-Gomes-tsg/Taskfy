@@ -27,6 +27,7 @@ from taskfy.ui.dialogs.confirm_dialog import ConfirmDialog
 from taskfy.ui.icons.icon_loader import icon
 from taskfy.ui.motion import Button, open_dialog, picture_of
 from taskfy.ui.themes import theme
+from taskfy.ui.utils.outside import plain_tip
 from taskfy.ui.utils.worker import run_in_background
 
 PAGE_MARGINS = (26, 18, 26, 18)
@@ -52,7 +53,7 @@ class ElidedLabel(QLabel):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         clipped = self.fontMetrics().horizontalAdvance(self.text()) > self.width()
-        self.setToolTip(self.text() if clipped else "")
+        self.setToolTip(plain_tip(self.text()) if clipped else "")
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -112,7 +113,7 @@ def button(
         widget.setIcon(icon(icon_name, "on_primary" if primary else "danger" if danger else "text"))
         widget.setIconSize(QSize(17, 17))
     if tooltip:
-        widget.setToolTip(tooltip)
+        widget.setToolTip(plain_tip(tooltip))
         widget.setAccessibleName(tooltip)
     widget.clicked.connect(lambda _checked=False: widget.answer(callback))
     return widget

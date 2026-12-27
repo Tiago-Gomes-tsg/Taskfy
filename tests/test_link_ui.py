@@ -8,11 +8,12 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel
 
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
 from taskfy.link import discovery
+from taskfy.ui.dialogs.confirm_dialog import ConfirmDialog
 from taskfy.ui.dialogs.knock_dialog import KnockDialog, show_number
 from taskfy.ui.pages.devices_page import CodeDialog, WaitDialog
 from taskfy.ui.pages.files_page import format_size
@@ -82,10 +83,10 @@ def test_connect_share_and_download_through_the_screens(pair_of, tmp_path):
 def test_a_device_of_the_network_enters_with_a_click(pair_of):
     window, pc, notebook = pair_of
     pc.link.set_enabled(True)
-    numbers, entered = [], []
+    numbers, entered, agreed = [], [], threading.Event()
 
     def ask():
-        entered.append(notebook.link.ask_to_join("127.0.0.1", pc.link.port, numbers.append, threading.Event()))
+        entered.append(notebook.link.ask_to_join("127.0.0.1", pc.link.port, numbers.append, threading.Event(), agreed))
 
     asking = threading.Thread(target=ask)
     asking.start()
@@ -95,6 +96,9 @@ def test_a_device_of_the_network_enters_with_a_click(pair_of):
     wait(lambda: numbers and dialog.accept_button.isEnabled())
     assert any(show_number(numbers[0]) == line.text() for line in dialog.findChildren(QLabel))
     dialog.accept_button.click()
+    wait(pc.link.devices)
+    assert not entered and notebook.link.devices() == []
+    agreed.set()
     wait(lambda: entered)
     asking.join()
     assert [device.name for device in pc.link.devices()] == ["notebook"]
@@ -109,6 +113,9 @@ def test_asking_from_the_devices_page_and_giving_up(pair_of):
     dialog = window.findChild(WaitDialog)
     wait(lambda: notebook.link.door.waiting() and dialog.number.text())
     assert dialog.number.text() == show_number(notebook.link.door.waiting().number)
+    assert dialog.same.isEnabled() and not dialog.agreed.is_set()
+    dialog.same.click()
+    assert dialog.agreed.is_set() and not dialog.same.isEnabled()
     dialog.closed.emit()
     assert dialog._given_up.is_set() and notebook.link.devices() == []
 
@@ -129,3 +136,31 @@ def test_sizes():
         "2,5 MB",
         "3,0 GB",
     ]
+
+
+def test_a_removal_of_another_computer_is_undone_and_the_brought_ones_leave_together(pair_of):
+    window, pc, notebook = pair_of
+    pc.link.start()
+    notebook.link.join("127.0.0.1", pc.link.port, pc.link.open_code())
+    other = notebook.link.device_id
+    planted = {
+        "id": "e" * 32, "fingerprint": "f" * 64, "token": "t" * 43, "paired_at": "2026-01-01T00:00:00+00:00",
+        "me": {"name": "R&D", "kind": "computer", "port": 4000, "addresses": ["10.0.0.9"]},
+    }  # fmt: skip
+    pc.link._meet([planted], other)
+    pc.link._learn_removed({"e" * 32: "2026-06-01T00:00:00+00:00"}, other)
+    window.show_page("devices")
+    page = window.pages["devices"]
+    page.refresh()
+    assert [gone["by"] for gone in pc.link.taken_out()] == ["notebook"]
+    page.confirm_return(pc.link.taken_out()[0])
+    page.window().findChild(ConfirmDialog).confirmed.emit()
+    assert pc.link.store.peer("e" * 32)
+
+    page.confirm_remove(pc.link.store.peer(other))
+    dialog = [item for item in page.window().findChildren(ConfirmDialog) if item.findChildren(QCheckBox)][-1]
+    (mark,) = dialog.findChildren(QCheckBox)
+    assert mark.text() == "R&&D" and not mark.isChecked()
+    mark.setChecked(True)
+    dialog.confirmed.emit()
+    assert pc.link.devices() == []

@@ -18,16 +18,29 @@ from PySide6.QtWidgets import (
 )
 
 from taskfy.core.errors import TaskfyError
-from taskfy.core.models.entities import Book, Citation, Notebook, NotebookEntry, NotebookSource
+from taskfy.core.models.entities import (
+    Book,
+    Citation,
+    Material,
+    Notebook,
+    NotebookEntry,
+    NotebookSource,
+)
+from taskfy.core.services.material_service import moment_of
 from taskfy.core.time_utils import format_day, local_day
+from taskfy.ui.components.achievements import AchievementList
 from taskfy.ui.components.empty_state import EmptyState
 from taskfy.ui.components.form_dialog import Field, open_form
+from taskfy.ui.components.homework_panel import HomeworkPanel, ask_homework
+from taskfy.ui.components.materials_panel import MaterialsPanel
 from taskfy.ui.components.modal_overlay import ModalOverlay
+from taskfy.ui.components.video_player import VideoPlayer
 from taskfy.ui.components.widgets import (
     PAGE_MARGINS,
     ElidedLabel,
     button,
     card,
+    check_tab,
     clear_layout,
     confirm,
     label,
@@ -36,15 +49,51 @@ from taskfy.ui.components.widgets import (
     refills,
     row,
     scroll_column,
+    tab_bar,
     toast,
 )
+from taskfy.ui.icons.icon_loader import icon
 from taskfy.ui.pages.deck_panel import show_menu
 from taskfy.ui.themes import theme
 from taskfy.ui.utils.file_picker import pick_notebook_files
+from taskfy.ui.utils.outside import plain_tip
 from taskfy.ui.utils.worker import run_in_background
 
 KINDS = {"answer": "Resposta da IA", "search": "Trechos encontrados", "summary": "Resumo da IA", "note": "Anotação"}
 QUOTE = 280
+GUIDE = (
+    ("1. Crie um caderno", "Um caderno guarda um assunto, como uma matéria ou uma prova. Clique em Novo caderno e dê um nome."),
+    ("2. Adicione as fontes", "Fontes são o que você quer estudar: PDF, EPUB, Word, texto colado ou livros da Estante."
+     " Clique em Adicionar, no quadro Fontes. Páginas escaneadas são só imagens e não funcionam."),
+    ("3. Pergunte", "Escreva como falaria com um professor: “qual é a diferença entre TCP e UDP?”. A resposta usa só as suas fontes."),
+    ("4. Confira", "Os números como [1] mostram de onde veio cada parte. Clique neles para ler o trecho original."),
+    ("5. Guarde o que importa", "Resumir mostra os pontos principais. Criar cartões faz perguntas para você revisar em Estudar."
+     " Anotar guarda as suas ideias."),
+    ("6. Use as suas aulas", "Em Materiais, escolha uma pasta em qualquer disco para vídeos, fotos, prints e documentos. Cada pasta"
+     " dentro dela é um curso, com as aulas em ordem. Usar em um caderno transcreve a aula uma vez só, no seu computador."),
+    ("7. Escolha o que a IA vê", "O cadeado deixa um material só para você: ele aparece na sua busca, e nunca vai para a IA."
+     " Do resto, ela recebe só os trechos ligados à pergunta, para gastar pouco."),
+    ("8. Marque o dever de casa", "É uma tarefa com dia e hora: exercícios, cartões, uma aula ou leitura. Atrasou? Mude o horário."),
+    ("9. Estude com a IA", "Abre uma conversa em que a {name} explica a matéria, faz perguntas ou revisa os cartões com você."
+     " Também dá para pedir direto a ela, escrevendo ou falando: “me faça perguntas do caderno de Redes”."),
+)  # fmt: skip
+HOMEWORK = (
+    "Me passe um dever de casa do que estudei por último, como um professor. Veja antes como vão os meus estudos e os meus horários livres,"
+    " e combine comigo o dia e a hora antes de marcar."
+)
+SEEN_AT = 0.95  # Part of a class after which it counts as seen.
+WITHOUT_AI = "Agora não há uma IA conectada. A busca nas fontes e as anotações já funcionam. Para o resto, conecte uma em Agente, Conexões."
+STUDY = (
+    ("Explicar a matéria", "book", "Me explique a matéria do Caderno “{name}”, do básico ao mais difícil, com exemplos simples."
+     " Pare de tempos em tempos para ver se eu entendi."),
+    ("Me fazer perguntas", "help", "Me faça perguntas sobre o Caderno “{name}”, uma de cada vez. Espere a minha resposta,"
+     " corrija com base nas fontes e, no fim, diga o que preciso rever."),
+    ("Revisar meus cartões", "cards", "Revise comigo os cartões de hoje do baralho “{name}”, um de cada vez: mostre só a pergunta,"
+     " espere a minha resposta, corrija e registre como me saí. Se o baralho não existir, ofereça criar cartões a partir do Caderno."),
+    ("Me passar um dever de casa", "calendar", "Me passe um dever de casa do Caderno “{name}”, como um professor: monte os exercícios"
+     " a partir das fontes, veja meus horários livres e combine o dia e a hora comigo antes de marcar."),
+    ("Criar conquistas para mim", "star", "Veja como vão os meus estudos e crie até três conquistas possíveis para o Caderno “{name}”."),
+)  # fmt: skip
 
 
 class ListDialog(QWidget):
@@ -79,20 +128,34 @@ class NotebooksPage(QWidget):
     """Notebooks: sources about one subject on the left, questions, summaries and notes on the right."""
 
     data_changed = Signal()
+    study_requested = Signal(str)  # What to ask the agent.
 
     def __init__(self, services, parent=None):
         super().__init__(parent)
         self.service = services.notebook_service
+        self.agent = services.agent_service
         self.flashcards = services.flashcard_service
         self.notebook: Notebook | None = None
         self.stop: Event | None = None
         self._loading_sources = False
+        self.services = services
+        self.materials = services.material_service
+        self.achievements = services.achievement_service
+        self.lesson: Material | None = None
+        self.tab = "notebooks"
         QApplication.instance().aboutToQuit.connect(self._cancel)
         self.stack = QStackedWidget()
         self.overview = self._build_overview()
         self.detail = self._build_detail()
         self.stack.addWidget(self.overview)
         self.stack.addWidget(self.detail)
+        self.player = VideoPlayer(services)
+        self.player.position_saved.connect(self._keep_place)
+        self.player.finished.connect(self._lesson_finished)
+        self.player.back_requested.connect(self._leave_lesson)
+        self.player.next_requested.connect(self._next_lesson)
+        self.stack.addWidget(self.player)
+        self._came_from = self.overview
         root = QVBoxLayout(self)
         root.setContentsMargins(*PAGE_MARGINS)
         root.addWidget(self.stack)
@@ -104,11 +167,97 @@ class NotebooksPage(QWidget):
         root = QVBoxLayout(page)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
-        new = button("Novo caderno", self.create_notebook, "plus", primary=True)
-        root.addLayout(row(label("Cadernos", "PageTitle", wrap=False), 1, new))
+        self.tabs = tab_bar(
+            (
+                ("notebooks", "Cadernos", "notebook"),
+                ("materials", "Materiais", "folder"),
+                ("homework", "Dever de casa", "calendar"),
+                ("achievements", "Conquistas", "star"),
+            ),
+            self.show_tab,
+        )
+        self.new_button = button("Novo caderno", self.create_notebook, "plus", primary=True)
+        root.addLayout(row(label("Cadernos", "PageTitle", wrap=False), self._help_button(), 1, self.new_button))
+        root.addLayout(row(*self.tabs.values(), 1))
         scroll, self.notebooks = scroll_column()
-        root.addWidget(scroll, 1)
+        self.materials_panel = MaterialsPanel(self.services)
+        self.materials_panel.watch_requested.connect(self.watch)
+        self.materials_panel.changed.connect(self._studied)
+        self.homework_panel = HomeworkPanel(self.services)
+        self.homework_panel.changed.connect(self._studied)
+        self.homework_panel.ai_requested.connect(lambda: self.study_requested.emit(HOMEWORK))
+        achievements, self.achievement_box = scroll_column()
+        self.views = {
+            "notebooks": scroll, "materials": self.materials_panel, "homework": self.homework_panel, "achievements": achievements,
+        }  # fmt: skip
+        self.view_stack = QStackedWidget()
+        for view in self.views.values():
+            self.view_stack.addWidget(view)
+        root.addWidget(self.view_stack, 1)
         return page
+
+    def show_tab(self, key: str) -> None:
+        self.tab = key
+        check_tab(self.tabs, key)
+        self.new_button.setVisible(key == "notebooks")
+        self.view_stack.setCurrentWidget(self.views[key])
+        self._refresh_overview()
+
+    def _studied(self) -> None:
+        """Something was seen or done: the goals are looked at, and the other pages hear about it."""
+        if won := self.achievements.fresh("study"):
+            toast(self, f"Conquista nova: {won[0].title}." if len(won) == 1 else f"{len(won)} conquistas novas.")
+        if self.stack.currentWidget() is self.detail and self.notebook:
+            self._refresh_detail()
+        self.data_changed.emit()
+
+    # Classes
+
+    def watch(self, item: Material, second: int | None = None) -> None:
+        try:
+            address = self.materials.address(item)
+        except TaskfyError as exc:
+            toast(self, str(exc))
+            return
+        self.player.close_video()
+        if self.stack.currentWidget() is not self.player:
+            self._came_from = self.stack.currentWidget()
+        self.lesson = self.materials.get(item.id)
+        self.stack.setCurrentWidget(self.player)
+        start = item.stopped_at if second is None else second
+        self.player.open(item.title, address, start * 1000, has_next=self.materials.next_of(item) is not None)
+
+    def _keep_place(self, position: int, duration: int) -> None:
+        if not self.lesson:
+            return
+        if position < duration * SEEN_AT:
+            self.materials.keep_place(self.lesson, position // 1000)
+        elif not self.lesson.seen_at:
+            self.materials.mark_seen(self.lesson, True)
+            self.lesson = self.materials.get(self.lesson.id)
+            self._studied()
+
+    def _lesson_finished(self) -> None:
+        if self.lesson:
+            if not self.lesson.seen_at:
+                self.materials.mark_seen(self.lesson, True)
+                self._studied()
+            self.lesson = None
+            self._leave_lesson()
+
+    def _next_lesson(self) -> None:
+        if self.lesson and (after := self.materials.next_of(self.lesson)):
+            self.watch(after)
+
+    def _leave_lesson(self) -> None:
+        self.player.close_video()
+        self.lesson = None
+        self.stack.setCurrentWidget(self._came_from)
+        self.refresh()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self.player.pause()
+        super().hideEvent(event)
 
     def _build_detail(self) -> QWidget:
         page = QWidget()
@@ -117,7 +266,10 @@ class NotebooksPage(QWidget):
         root.setSpacing(12)
         self.title = ElidedLabel("", "PageTitle")
         self.more = button("", self._show_more, "more", tooltip="Mais opções")
-        header = row(button("", self.show_overview, "left", tooltip="Voltar"), self.title, self.more)
+        self.homework_button = button("Dever de casa", self.give_homework, "calendar")
+        self.note_button = button("Anotar", lambda: self.edit_note(None), "edit")
+        back = button("", self.show_overview, "left", tooltip="Voltar")
+        header = row(back, self.title, self.note_button, self.homework_button, self._help_button(), self.more)
         header.setStretch(1, 1)
         root.addLayout(header)
 
@@ -132,28 +284,62 @@ class NotebooksPage(QWidget):
 
         self.question = QLineEdit()
         self.question.setMaxLength(1000)
-        self.question.returnPressed.connect(self.ask)
-        self.ask_button = button("Perguntar", self.ask, "search", primary=True)
+        self.question.returnPressed.connect(lambda: self.ask())
+        self.ask_button = button("Perguntar", lambda: self.ask(), "search", primary=True)
+        self.search_button = button("Só buscar", lambda: self.ask(only_search=True), tooltip="Mostrar os trechos, sem usar a IA")
         self.summary_button = button("Resumir", self.summarize, "list")
         self.cards_button = button("Criar cartões", self.suggest_cards, "copy")
-        self.note_button = button("Anotar", lambda: self.edit_note(None), "edit")
+        self.study_button = button("Estudar com a IA", self._show_study, "agent")
         self.stop_button = button("Parar", self._cancel, "stop")
         self.status = label()
         self.status.setAccessibleName("Situação")
         entries, self.entries = scroll_column()
         right = QVBoxLayout()
         right.setSpacing(10)
-        ask = row(self.question, self.ask_button)
+        ask = row(self.question, self.search_button, self.ask_button)
         ask.setStretch(0, 1)
         right.addLayout(ask)
-        tools = row(self.summary_button, self.cards_button, self.note_button, 1, self.stop_button)
+        tools = row(self.study_button, self.summary_button, self.cards_button, 1)
         right.addLayout(tools)
-        right.addWidget(self.status)
+        state = row(self.status, self.stop_button)
+        state.setStretch(0, 1)
+        right.addLayout(state)
         right.addWidget(entries, 1)
         body = row(sources, right, spacing=16)
         body.setStretch(1, 1)
         root.addLayout(body, 1)
         return page
+
+    def _help_button(self) -> QWidget:
+        return button("", self.show_guide, "help", tooltip="Como usar os Cadernos")
+
+    def show_guide(self) -> None:
+        dialog = ListDialog(
+            "Como usar os Cadernos",
+            "Você junta o material de um assunto, e a IA ajuda a estudar só com ele. É a mesma ideia do NotebookLM, do Google.",
+        )
+        steps = [(title, text.format(name=self.agent.name())) for title, text in GUIDE]
+        if not self.service.has_ai:
+            steps.append(("Falta conectar uma IA", WITHOUT_AI))
+        for title, text in steps:
+            frame, layout = card(name="TaskCard")
+            layout.setContentsMargins(14, 9, 12, 10)
+            layout.addWidget(label(title, "TaskTitle"))
+            layout.addWidget(label(text, ""))
+            dialog.items.addWidget(frame)
+        dialog.items.addStretch(1)
+        dialog.show_over(self)
+
+    def give_homework(self) -> None:
+        ask_homework(self, self.services, lambda _made: self._studied(), notebook_id=self.notebook.id)
+
+    def _show_study(self) -> None:
+        name = self.notebook.name
+        show_menu(
+            self,
+            self.study_button,
+            [(title, sign, lambda text=text: self.study_requested.emit(text.format(name=name))) for title, sign, text in STUDY],
+        )
 
     # Navigation
 
@@ -165,14 +351,14 @@ class NotebooksPage(QWidget):
                 self.show_overview()
                 return
             self._refresh_detail()
-        else:
-            self._refresh_overview()
+        elif self.stack.currentWidget() is self.overview:
+            self.show_tab(self.tab)
 
     def show_overview(self) -> None:
         self._cancel()
         self.notebook = None
         self.stack.setCurrentWidget(self.overview)
-        self._refresh_overview()
+        self.show_tab("notebooks")
 
     def open(self, notebook: Notebook) -> None:
         self.notebook = notebook
@@ -183,8 +369,24 @@ class NotebooksPage(QWidget):
 
     # Overview
 
-    @refills(lambda self: self.notebooks)
     def _refresh_overview(self) -> None:
+        if self.tab == "notebooks":
+            self._refresh_notebooks()
+        elif self.tab == "materials":
+            self.materials_panel.refresh()
+        elif self.tab == "homework":
+            self.homework_panel.refresh()
+        else:
+            self._refresh_achievements()
+
+    @refills(lambda self: self.achievement_box)
+    def _refresh_achievements(self) -> None:
+        clear_layout(self.achievement_box)
+        self.achievement_box.addWidget(AchievementList(self.achievements, "study", lambda: self._later(self._refresh_achievements)))
+        self.achievement_box.addStretch(1)
+
+    @refills(lambda self: self.notebooks)
+    def _refresh_notebooks(self) -> None:
         clear_layout(self.notebooks)
         notebooks = self.service.list_notebooks()
         for notebook in notebooks:
@@ -275,13 +477,27 @@ class NotebooksPage(QWidget):
         texts = QVBoxLayout()
         texts.setSpacing(0)
         texts.addWidget(ElidedLabel(source.title, "TaskTitle"))
-        texts.addWidget(label("Texto" if source.kind == "text" else source.kind.upper(), wrap=False))
+        kind = "Texto" if source.kind == "text" else source.kind.upper()
+        texts.addWidget(label(kind if source.for_ai else f"{kind}  ·  Só para mim", wrap=False))
+        lock = button(
+            "", lambda: self._switch_ai(source), "lock", tooltip="Só para mim: a IA não usa esta fonte" if source.for_ai else "Liberar para a IA"
+        )
+        if not source.for_ai:
+            lock.setIcon(icon("lock", "primary"))
         remove = button("", lambda: self.confirm_remove(source), "delete", tooltip=f"Remover {source.title}")
-        layout = row(texts, remove)
+        layout = row(texts, lock, remove, spacing=4)
         layout.setStretch(0, 1)
         layout.setContentsMargins(12, 6, 6, 7)
         frame.setLayout(layout)
         return frame
+
+    def _switch_ai(self, source: NotebookSource) -> None:
+        if material := self.materials.by_key(source.material):
+            self.materials.set_for_ai(material, not source.for_ai)
+        else:
+            self.service.set_for_ai(source, not source.for_ai)
+        toast(self, "Agora só você usa esta fonte." if source.for_ai else "A IA já pode usar esta fonte.")
+        self._refresh_detail()
 
     def confirm_remove(self, source: NotebookSource) -> None:
         def remove() -> None:
@@ -304,8 +520,13 @@ class NotebooksPage(QWidget):
                 ("Arquivos do computador", "upload", self.pick_files),
                 ("Livros da Estante", "book", self.pick_books),
                 ("Colar um texto", "copy", self.paste_text),
+                ("Aulas e materiais", "folder", self._open_materials),
             ],
         )
+
+    def _open_materials(self) -> None:
+        self.show_overview()
+        self.show_tab("materials")
 
     def pick_files(self) -> None:
         self.add_files(pick_notebook_files(self))
@@ -384,7 +605,9 @@ class NotebooksPage(QWidget):
         sources = bool(self.notebook and self.service.sources(self.notebook.id))
         self.add_button.setEnabled(not self._loading_sources)
         self.ask_button.setEnabled(sources and not busy)
-        for widget in (self.summary_button, self.cards_button):
+        self.search_button.setVisible(ai)
+        self.search_button.setEnabled(sources and not busy)
+        for widget in (self.summary_button, self.cards_button, self.study_button):
             widget.setVisible(ai)
             widget.setEnabled(sources and not busy)
         self.stop_button.setVisible(busy)
@@ -426,7 +649,7 @@ class NotebooksPage(QWidget):
             if self.notebook:
                 self._update_buttons()
 
-    def ask(self) -> None:
+    def ask(self, only_search: bool = False) -> None:
         question = self.question.text().strip()
         if not question or not self.ask_button.isEnabled():
             return
@@ -437,8 +660,8 @@ class NotebooksPage(QWidget):
             self._refresh_entries()
 
         self._run(
-            "Lendo os trechos e escrevendo a resposta…" if self.service.has_ai else "Buscando…",
-            lambda notebook_id, stop: self.service.ask(notebook_id, question, stop),
+            "Buscando…" if only_search or not self.service.has_ai else "Lendo os trechos e escrevendo a resposta…",
+            lambda notebook_id, stop: self.service.ask(notebook_id, question, stop, only_search=only_search),
             done,
         )
 
@@ -457,7 +680,7 @@ class NotebooksPage(QWidget):
         for front, back in cards:
             check = QCheckBox(front.replace("&", "&&"))
             check.setChecked(True)
-            check.setToolTip(front)
+            check.setToolTip(plain_tip(front))
             answer = label(back)
             answer.setContentsMargins(28, 0, 0, 6)
             checks.append(check)
@@ -544,6 +767,12 @@ class NotebooksPage(QWidget):
         body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         dialog.items.addWidget(body)
         dialog.items.addStretch(1)
+        source = next((item for item in self.service.sources(self.notebook.id) if item.id == citation.source_id), None)
+        lesson, second = self.materials.by_key(source.material) if source else None, moment_of(citation.place)
+        if lesson and second is not None:
+            watch = button("Assistir neste ponto", lambda: self.watch(lesson, second), "play", primary=True)
+            watch.clicked.connect(dialog.closed)
+            dialog.footer.addWidget(watch)
         dialog.show_over(self)
 
     def edit_note(self, entry: NotebookEntry | None) -> None:

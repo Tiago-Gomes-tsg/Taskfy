@@ -42,9 +42,12 @@ NAVIGATION = [
     (
         "Estudo",
         [
+            ("schedule", "Cronograma", "schedule"),
             ("study", "Estudar", "cards"),
+            ("notes", "Notas", "note"),
             ("notebooks", "Cadernos", "notebook"),
             ("bookshelf", "Estante", "book"),
+            ("cyber", "Cibersegurança", "terminal"),
         ],
     ),
     (
@@ -73,6 +76,7 @@ NAVIGATION = [
         [
             ("workshop", "Oficina", "convert"),
             ("tools", "Ferramentas", "tools"),
+            ("care", "Manutenção", "drive"),
             ("camera", "Câmera", "camera"),
             ("security", "Segurança", "shield"),
             ("evolution", "Autoevolução", "evolution"),

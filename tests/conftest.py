@@ -70,19 +70,47 @@ def controlled(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def pretend_places(monkeypatch, tmp_path_factory):
+    """The tests must never look for rubbish in the folders of this computer, much less delete it or change Windows."""
+    from taskfy.integrations.system import administrator, boost, cleaner, space
+    from taskfy.integrations.system.places import Places
+
+    home = tmp_path_factory.mktemp("pessoa")
+    local, roaming, windows = home / "AppData/Local", home / "AppData/Roaming", home / "Windows"
+    for folder in (local / "Temp", roaming, windows / "Temp", home / "Downloads"):
+        folder.mkdir(parents=True)
+    done: list = []
+    monkeypatch.setattr(
+        Places, "real", classmethod(lambda cls, *ours: cls(home, local / "Temp", local, roaming, windows, (home / "Programas",), ours))
+    )
+    monkeypatch.setattr(cleaner, "bin_size", lambda: (0, 0))
+    monkeypatch.setattr(space, "_move_to_trash", lambda path: done.append(("trash", path.name)) or True)
+    monkeypatch.setattr(cleaner, "empty_bin", lambda: done.append("bin"))
+    monkeypatch.setattr(boost, "startup_entries", lambda: [boost.StartupEntry("Exemplo", "exemplo.exe", True, True, "Run")])
+    monkeypatch.setattr(boost, "is_on", lambda tweak: tweak.key in done)
+    monkeypatch.setattr(boost, "set_on", lambda tweak, on: done.append(tweak.key) if on else done.remove(tweak.key))
+    monkeypatch.setattr(boost, "set_startup", lambda entry, on: done.append((entry.name, on)))
+    monkeypatch.setattr(boost, "_powershell", lambda: home / "nao-existe.exe")
+    monkeypatch.setattr(administrator, "run", lambda path, parameters: done.append((path.name, parameters)) or 0)
+    return done
+
+
+@pytest.fixture(autouse=True)
 def pretend_screen(monkeypatch):
     """The tests must never see the screen, move the mouse, type or listen on the computer that runs them."""
     import numpy as np
 
-    from taskfy.integrations.system import hands, loopback, screen
+    from taskfy.integrations.system import full_access, hands, loopback, screen
 
     class Pretend:
         monitors = [screen.Monitor(0, 0, 640, 384, True), screen.Monitor(640, 0, 320, 320)]
         picture = np.full((384, 640, 4), 90, np.uint8)
         cursor = (320, 96)
+        pointer = "arrow"
         locked = administrator = False
         done: list = []
         open = 0
+        owner = 0  # The program of the window in front and under the mouse.
 
     pretend = Pretend()
     pretend.done = []
@@ -118,12 +146,20 @@ def pretend_screen(monkeypatch):
     monkeypatch.setattr(screen, "cursor", lambda: pretend.cursor)
     monkeypatch.setattr(screen, "out_of_reach", lambda: pretend.locked)
     monkeypatch.setattr(screen, "front_is_administrator", lambda: pretend.administrator)
+    monkeypatch.setattr(screen, "owner_at", lambda x, y: pretend.owner)
+    monkeypatch.setattr(screen, "front_owner", lambda: pretend.owner)
     monkeypatch.setattr(screen, "stay_awake", lambda: None)
     monkeypatch.setattr(screen, "Grabber", Grabber)
+    monkeypatch.setattr(screen, "open_grabber", Grabber)
+    monkeypatch.setattr(screen, "pointer", lambda: pretend.pointer)
     monkeypatch.setattr(loopback, "Listener", Listener)
     monkeypatch.setattr(hands, "send", send)
     monkeypatch.setattr(hands, "_whole_desktop", lambda: (0, 0, 960, 384))
     monkeypatch.setattr(hands, "_swapped", lambda: False)
+    # Neither the full access of this computer nor the question of Windows.
+    monkeypatch.setattr(full_access, "state", full_access.State)
+    monkeypatch.setattr(full_access._Pipe, "open", lambda: None)
+    monkeypatch.setattr(full_access, "_as_administrator", lambda *words: pretend.done.append(words) or True)
     return pretend
 
 
@@ -181,3 +217,15 @@ def far_from_discord(monkeypatch):
 
     monkeypatch.setattr(discord, "_ask_token", offline)
     return pipe
+
+
+def pytest_sessionfinish():
+    """Without a screen, Qt keeps what was copied until after Python has ended, and then falls while deleting it."""
+    import sys
+
+    if "PySide6.QtGui" not in sys.modules:
+        return
+    from PySide6.QtGui import QGuiApplication
+
+    if QGuiApplication.instance() and QGuiApplication.platformName() == "offscreen":
+        QGuiApplication.clipboard().clear()

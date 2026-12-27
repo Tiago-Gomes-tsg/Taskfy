@@ -146,7 +146,7 @@ def _archive_item(data: bytes, url: str) -> Feed:
 
 
 def _plain(html: str) -> str:
-    return " ".join(unescape(re.sub(r"<[^>]*>", " ", html)).split())
+    return " ".join(unescape(re.sub(r"<[^<>]*>", " ", html[:20_000])).split())
 
 
 READERS: tuple[tuple[str, str, Callable[[bytes, str], Feed]], ...] = (

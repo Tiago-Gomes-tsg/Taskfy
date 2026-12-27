@@ -18,18 +18,34 @@ Aplicativo de computador para organizar tarefas, foco e estudos. Funciona offlin
 - Repositórios de livros e mangás: navegue, busque, leia online ou baixe para a estante.
 - Estudar: baralhos com revisão espaçada, múltipla escolha e resposta escrita, tudo também pelo teclado.
 - Cadernos: junte PDF, EPUB, Word, texto e livros da Estante por assunto. A busca mostra o trecho e a página de origem. Com uma IA ligada, também responde perguntas, resume e cria cartões.
+- Materiais: escolha uma pasta, em qualquer disco, para videoaulas, fotos, prints e documentos. As aulas ficam em sequência, com o ponto em que você parou. O computador transcreve a fala de cada aula e lê o texto dos prints uma vez só, sem enviar nada. O que aparece na imagem do vídeo não é lido.
+- Só para mim: marque um material ou uma fonte, e nenhuma IA do Taskfy recebe o conteúdo. A sua busca continua a mostrar.
+- Dever de casa: exercícios, cartões, uma aula ou leitura, com dia e hora que você muda quando quiser. Conquistas de estudo contam cartões, aulas e deveres.
 - Importação de cartões em CSV ou TXT (`pergunta;resposta`), inclusive o texto exportado pelo Anki.
 - Player de músicas locais, com fila, ordem aleatória e pastas inteiras.
+
+**Cronograma de estudos**
+
+- Responda como é a sua rotina (sono, trabalho, faculdade, trajetos, refeições, academia, lazer e o que mais houver) e o que você estuda. O Taskfy encaixa o estudo no tempo que sobra, dá mais tempo ao que está em foco e cria as tarefas. Não precisa de IA nem de internet.
+- Tudo pode ser mudado à mão: atrasar, trocar de dia, pular, mudar só uma data ou pausar nas férias. O resto se ajeita em volta.
+- Um foguinho para o estudo, um para cada matéria e um para a academia. Dia de descanso e dia que não é da matéria nunca apagam a sequência.
+- A IA pode fazer a entrevista, montar e ajustar tudo, no computador e no celular.
 
 **Academia**
 - Exercícios de uma lista pronta ou criados por você, e treinos com dias da semana. O treino do dia já abre sozinho.
 - Registro de cada série com carga e repetições, só repetições ou tempo, ao lado do que você fez da última vez.
-- Evolução por exercício: maior carga, volume, estimativa da carga máxima e últimos treinos.
+- Foto e anotação em cada exercício, para reconhecer o aparelho quando esquecer o nome. No celular dá para tirar a foto na hora.
+- Evolução por exercício: carga atual, maior carga, volume, estimativa da carga máxima e últimos treinos. A carga também pode ser anotada sem registrar uma série, e o Taskfy sugere subir quando você completou tudo da última vez.
+- **Conquistas**: cada recorde vira uma, e você cria as suas metas. Se o peso foi digitado errado, Desfazer pede o valor certo e corrige o histórico.
+- **Corpo**: altura, peso, gordura e medidas, com a evolução de cada uma. Ficam só nos seus aparelhos, e a IA não tem acesso a elas.
 - No celular, a mesma academia com botões grandes e contagem de descanso. Funciona sem internet e sincroniza com o computador depois.
 
 **Finanças**
 - Gastos e entradas do mês por categoria, contas a vencer (com repetição e parcelas) e metas: juntar um valor ou gastar no máximo tanto por mês.
 - Lance à mão ou importe o extrato que você baixou do banco, em OFX ou CSV. Importar o mesmo período outra vez não repete nada.
+- **Patrimônio**: anote onde está o seu dinheiro, por banco e por tipo (conta, CDB, fundo imobiliário, ações e outros), quanto pôs e quanto vale hoje, e os seus bens, como o computador e o celular. O Taskfy soma tudo e mostra a evolução mês a mês.
+- **Metas com história**: cada valor guardado pode ter uma descrição, e cada retirada pede o motivo. Dá para dizer em que lugar o dinheiro da meta está.
+- **Taxas**: Selic, CDI, IPCA e poupança, do Banco Central, com a data. A consulta não leva nada seu, e sem internet ficam os últimos valores.
 - Nada é ligado ao banco e nenhuma senha é pedida. Os dados ficam nos seus aparelhos. Eles só saem se você perguntar das finanças à Irmã Olho, porque a IA escolhida recebe o que foi consultado, ou se fizer o backup no Google Drive.
 
 **GitHub**
@@ -54,18 +70,38 @@ Aplicativo de computador para organizar tarefas, foco e estudos. Funciona offlin
 - Medições de processador, memória, disco e internet, com o resultado anterior para comparar.
 - Testes de tela, teclado, som, microfone e câmera. Nada é gravado.
 
+**Manutenção**
+- Limpar: restos de programas, temporários e caches de navegadores e ferramentas. Cada item aparece com tamanho e explicação, nada começa marcado e só sai o que você confirma. As conversas com o Claude e os dados do Taskfy nunca entram na lista.
+- Espaço: pastas por tamanho, os 200 maiores arquivos e arquivos repetidos. O que você escolher vai para a Lixeira do Windows.
+- Organizar: separa os arquivos soltos de uma pasta por tipo ou por mês. Mostra antes para onde vai cada um e dá para desfazer.
+- Otimizar: programas que abrem com o Windows, ajustes que voltam ao padrão e scripts prontos, com o código à vista.
+- Monitorar: processador, memória, placa de vídeo, discos, rede, bateria e programas abertos, o espaço livre dia a dia e um aviso quando um disco está quase cheio.
+
 **Câmera**
 - Foto e vídeo em MP4, com 13 filtros, 7 fundos prontos ou uma imagem sua, 9 máscaras e 6 avatares de desenho que acompanham os olhos e a boca.
 - Só liga quando você clica em Ligar câmera. Enquanto está ligada, a imagem fica com moldura e aviso vermelhos. Sair da página ou minimizar a janela desliga.
 - O microfone só é usado se você marcar **Gravar com som**, e só durante a gravação.
 - Tudo é processado no computador. As capturas ficam em `%APPDATA%\Taskfy\camera`, fora do backup e da conexão entre aparelhos.
 
+**Cibersegurança, em Estudo**
+- Laboratório: dez salas de treino, cinco de ataque no site de treino e cinco de proteção, com modo guiado, modo sozinho com dicas graduais e progresso salvo; um site de treino com cinco falhas e a correção de cada uma, sem Docker; OWASP Juice Shop e WebGoat no Docker; e scripts de estudo para ler e mudar. Tudo aberto só para este PC.
+- Trilha: 8 etapas, com ideias principais, perguntas e prática dentro do Taskfy, e cartões prontos para a página Estudar.
+- Guia das ferramentas: como você mesmo instala Nmap, Wireshark, theHarvester, ZAP e Burp pelos sites oficiais, o primeiro uso e a ordem de estudo.
+
+**Notas**
+- Notas em Markdown ligadas por `[[links]]`, com busca, etiquetas, índice, quem cita cada nota, tarefas, imagens, nota do dia e mapa das ligações. Usa a mesma pasta do Obsidian, sem precisar dele aberto ou instalado.
+- Feita do zero para o Taskfy: o Obsidian não tem código aberto, e nada dele está aqui. Plugins do Obsidian, Canvas, Bases e fórmulas não funcionam; os arquivos ficam como estão.
+- Salva sozinha. Mudar o nome corrige os links. O que é apagado, ou mudado em dois lugares ao mesmo tempo, fica na pasta `.trash` das notas.
+- Aparelhos conectados têm as mesmas notas. Se a mesma nota mudar em dois lugares sem conexão, as duas versões ficam: a mais nova com o nome dela, e a outra ao lado, com `(outra versão …)` no nome.
+- Antes de juntar uma pasta que já tem notas com as dos outros aparelhos, o Taskfy pergunta. Se mais da metade das notas sumir da pasta de uma vez, ele também pergunta antes de apagar nos outros.
+- No celular, em Estudar, Notas: ler, escrever, buscar, marcar tarefas e seguir links, também sem o computador. As imagens não vão para o celular: aparece só o nome delas.
+- O backup leva as notas, as imagens e os PDFs da pasta, até 20 MB cada. Ao restaurar, uma nota diferente que esteja na pasta vai para `.trash`, e as que não estão no backup ficam.
+- Uma nota com mais de 1 MB fica só no computador dela. Mudar apenas maiúsculas no nome não passa para os outros aparelhos.
+
 **Segurança**
 - Proteção: mostra o que está fraco neste PC, explica por que importa e abre a página certa do Windows. O Taskfy não muda nenhuma configuração.
 - Defesa: Microsoft Defender, programas desatualizados, YARA-X, Gitleaks e OSV-Scanner, usados dentro do Taskfy. Os três últimos são instalados e removidos por um botão, pelo winget. Cada um traz explicação, passo a passo e exercício.
 - Pentest: aparelhos da rede, portas, análise de site, Nmap, conexões do PC, senhas e arquivos. Cada resultado vem com uma explicação.
-- Laboratório: dez salas de treino, cinco de ataque no site de treino e cinco de proteção, com modo guiado, modo sozinho com dicas graduais e progresso salvo; um site de treino com cinco falhas e a correção de cada uma, sem Docker; OWASP Juice Shop e WebGoat no Docker; e scripts de estudo para ler e mudar. Tudo aberto só para este PC.
-- Estudo: trilha de 8 etapas, com ideias principais, perguntas e prática dentro do Taskfy, e cartões prontos para a página Estudar.
 - OpenHack: o Taskfy abre e fecha o programa se ele já estiver no PC, montado com o Bun. É um projeto separado, com licença AGPL-3.0.
 
 Fora do próprio PC, toda varredura pede que você confirme que pode testar o alvo. São aceitos um alvo por vez e redes particulares de até 256 endereços.
@@ -73,7 +109,8 @@ Fora do próprio PC, toda varredura pede que você confirme que pode testar o al
 **Aparelhos**
 - Conecte seus computadores e o celular com um código. Tarefas, estudos, leitura e anime continuam de onde você parou em qualquer um.
 - Controle um computador pelo celular ou por outro computador: música, volume, abrir programas, bloquear, suspender, reiniciar e desligar. Vem desligado e é liberado em cada computador.
-- Fechar não corta a conexão. No computador, o Taskfy continua no ícone ao lado do relógio até você escolher Sair, e pode abrir junto com o Windows. No celular, um aviso fixo mantém a ligação, que volta sozinha quando cai.
+- Veja e use a tela de um computador pelo celular ou por outro computador, com mouse, teclado e som. Para os pedidos de administrador e a tela de bloqueio existe o [acesso completo](docs/acesso-completo.md), que vem desligado. Nos dados móveis, o celular economiza e mostra o que gastou.
+- Fechar não corta a conexão. No computador, o Taskfy continua no ícone ao lado do relógio até você escolher Sair, e pode abrir junto com o Windows. Ao abrir uma versão nova com a antiga ainda aberta, ele diz qual está aberta e oferece fechar e trocar. No celular, um aviso fixo mantém a ligação, que volta sozinha quando cai.
 - Copie em um e cole no outro, com links e fotos, e faça o celular tocar alto para achar ele. Vai direto entre os aparelhos e vem desligado. As notificações do celular ficam só nele. Do celular para o computador, o Android exige um toque para copiar.
 - O celular funciona sozinho: agente, globo, Spotify, estudos, treinos, finanças, GitHub e arquivos não precisam do computador ligado. O que mudar é igualado quando os dois se encontram.
 - Escolha no celular o que copiar do computador, como livros e músicas, para abrir com ele desligado.
@@ -83,7 +120,7 @@ Fora do próprio PC, toda varredura pede que você confirme que pode testar o al
 - Converse com o Claude Code usando a sua assinatura, com as suas skills e plugins, ou com o Hermes e o modelo que você escolher. Codex (GPT) e Grok também se conectam.
 - No celular, um agente próprio trabalha sem o computador, com uma chave da Anthropic que você cadastra nele. O uso da chave é pago à parte, com limite por mês.
 - Projetos com pasta e instruções, várias conversas ao mesmo tempo e pedido de confirmação antes de apagar ou enviar algo.
-- Peça em uma conversa, no computador ou no celular, e ele usa o próprio Taskfy: tarefas, foco, Cadernos, cartões, livros, música, som, programas, janelas, jogos da Steam, papel de parede, arquivos dos aparelhos, saúde do computador e notas do Obsidian.
+- Peça em uma conversa, no computador ou no celular, e ele usa o próprio Taskfy: tarefas, foco, Cadernos, cartões, livros, música, som, programas, janelas, jogos da Steam, papel de parede, arquivos dos aparelhos, saúde do computador e as suas notas.
 - Gastos em tokens por mês, por IA e por conversa, com limite.
 
 **Autoevolução**
@@ -98,14 +135,18 @@ Em Agente, Conexões, clique em **Entrar** no Claude Code e termine a entrada na
 
 - **Hermes**: agente aberto da [Nous Research](https://github.com/NousResearch/hermes-agent), licença MIT. O Taskfy baixa uma cópia só dele, separada de outra que exista no computador. Precisa de um modelo: OpenRouter, pago por uso, ou um servidor no próprio PC, como o Ollama.
 - **Codex e Grok**: copie o comando, instale pelo PowerShell e entre com a sua conta.
-- **Obsidian**: escolha a pasta das notas. Substituir uma nota guarda a versão antiga em `.trash`.
+- **Notas e memória**: escolha a pasta das notas, aqui ou na página Notas. A IA guarda na pasta `Memória da IA`, dentro dela, o que vale para outras conversas, sem perguntar. Cada conversa começa só com uma linha por assunto, em até 3000 letras no total, e o resto é lido quando faz falta. Desligue, mude ou apague em Notas, Memória da IA.
 - **Projetos e conversas**: cada projeto tem pasta, instruções e agente próprios, e quantas conversas você quiser. Uma conversa muda de projeto, continua em uma cópia e recebe arquivos: use o botão de anexar, arraste ou cole.
 - **Agentes**: na aba Agentes você cria os seus, com instruções, modelo e o que cada um pode fazer. Eles são arquivos do próprio Claude Code (`~/.claude/agents`), então também aparecem no terminal.
-- **Trazer conversa**: continua aqui, em uma cópia, uma conversa do Claude Code feita neste computador, no terminal ou no aplicativo do Claude. As conversas e os projetos do site claude.ai não entram: a Anthropic não oferece um jeito de outro programa ler ou continuar os dois.
+- **Trazer conversas**: continua aqui, em cópias, uma ou várias conversas do Claude Code feitas neste computador, no terminal ou no aplicativo do Claude. As conversas e os projetos do site claude.ai não entram: a Anthropic não oferece um jeito de outro programa ler ou continuar os dois.
+- **Permissões**: cada conversa tem um modo. *Perguntar antes de agir*, *Aceitar edições*, *Só planejar*, *Automático* (o próprio Claude confere cada ação e barra as arriscadas, sem perguntar a cada passo) e *Livre* (não pergunta nada). O Livre pede confirmação, vale só para aquela conversa e só pode ser ligado no computador. Em um pedido, **Permitir nesta conversa** evita a mesma pergunta de novo até a conversa fechar.
+- **Limites do plano**: o de 5 horas e o da semana aparecem ao lado das conversas e em Gastos, com aviso quando estão perto do fim. Os números vêm do próprio Claude Code.
+- **MCP**: a aba MCP mostra, adiciona e remove servidores, os mesmos do Claude Code do computador, e mostra os conectores da sua conta.
+- **Controle do computador**: desligado de início, em Conexões. O agente vê a tela e usa o mouse e o teclado em qualquer programa, menos no próprio Taskfy e em janelas de administrador. Um aviso com botão de encerrar fica na tela, e mexer no mouse faz ele parar. As imagens da tela vão para a Anthropic. No mesmo lugar dá para ligar o uso do seu Chrome, com a extensão Claude in Chrome.
 - **O que paga**: com a conta do plano, só os limites do plano. Se houver uma `ANTHROPIC_API_KEY` no Windows, o Claude Code usa essa chave antes do plano, e Conexões avisa.
 - **Plugins e skills**: a aba Plugins busca, instala, desliga e remove os do Claude Code. Dá para instalar todos os da lista ou só os selecionados, com uma confirmação só, e ver o andamento de cada um. Os da sua conta Claude aparecem à parte. Uma skill removida vai para uma pasta guardada, não é apagada.
 - **Outros aparelhos**: ligue em Conexões para usar o agente deste computador pelo celular ou por outro computador do seu grupo. O Taskfy precisa estar aberto nele. No celular, é assim que você usa o Claude do seu plano. Com o computador desligado, só funciona o agente do próprio celular, que precisa de uma chave paga à parte.
-- **O que ele faz no Taskfy**: usa quase tudo o que você usa: tarefas, foco, academia, finanças, GitHub (só leitura), globo, Estante, Cadernos, cartões, anime, música, jogos, janelas, programas, arquivos dos aparelhos, Oficina, segurança, backup e aparência. Ver, tocar, abrir telas e programas e mudar a aparência acontece na hora. Criar, mudar, apagar, abrir sites e arquivos, fechar janelas e desligar o computador sempre esperam a sua confirmação, com qualquer IA. O que mexe na janela precisa do Taskfy aberto. Senhas, contas, privacidade, permissões, restaurar backup e testes de invasão continuam só com você. O Spotify fica de fora, porque as regras dele não permitem controle por IA.
+- **O que ele faz no Taskfy**: usa quase tudo o que você usa: tarefas, foco, cronograma, academia, finanças, GitHub (só leitura), globo, Estante, Cadernos, cartões, anime, música, jogos, janelas, programas, arquivos dos aparelhos, Oficina, segurança, backup e aparência. Ver, tocar, abrir telas e programas e mudar a aparência acontece na hora. Criar, mudar, apagar, abrir sites e arquivos, fechar janelas e desligar o computador sempre esperam a sua confirmação, com qualquer IA. O que mexe na janela precisa do Taskfy aberto. Senhas, contas, privacidade, permissões, restaurar backup e testes de invasão continuam só com você. O Spotify fica de fora, porque as regras dele não permitem controle por IA.
 - **Voz**: clique em Falar (ou Ctrl+Espaço), diga o que quer e clique de novo para enviar. A resposta é lida em voz alta, com uma voz robótica feita dentro do próprio Taskfy, sem internet e sem a voz do sistema. No computador, o [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (licença MIT) entende português sem internet, depois de baixar 199 MB uma vez, com a sua permissão. No celular, funciona o reconhecimento do próprio Android, que pode usar a internet se o português não estiver baixado nele. O microfone só liga quando você aperta, e as confirmações continuam na tela.
 - **Permissões**: "Perguntar antes de agir" é o padrão. "Aceitar edições de arquivos" dispensa a pergunta só para editar. Apagar e enviar para o GitHub sempre perguntam.
 
@@ -183,7 +224,9 @@ Os dados ficam em `%APPDATA%\Taskfy` no Windows. Para usar outra pasta, defina a
 
 A página Backup cria um `.zip` com tarefas, livros, flashcards, músicas e fotos, e também restaura esse arquivo. Antes de restaurar, o Taskfy guarda uma cópia do que existe. Ele também faz uma cópia diária do banco de dados e mantém as sete mais recentes.
 
-Senhas, chaves, tokens e logs não entram no backup.
+Senhas, chaves, tokens e logs não entram no backup. Se o endereço de um repositório de leitura tiver uma chave dentro dele, como os do Kavita, a chave fica de fora. Ao restaurar neste computador, o Taskfy a encontra de novo. Em outro, remova o repositório e adicione com o endereço completo. As cópias automáticas, que ficam só na pasta de dados do Taskfy, continuam completas.
+
+Ao restaurar, o que decide quem usa este computador fica como está aqui, como o controle remoto, os endereços de serviços e os programas escolhidos.
 
 ## Google (opcional)
 

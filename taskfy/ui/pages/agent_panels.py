@@ -6,12 +6,22 @@ from collections import defaultdict
 from pathlib import Path
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QApplication, QCheckBox, QFrame, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QProgressBar,
+    QVBoxLayout,
+    QWidget,
+)
 
 from taskfy.core.errors import TaskfyError
-from taskfy.core.services.agent_service import EngineState
+from taskfy.core.services.agent_service import CHROME, MODES, SCREEN, START_MODE, EngineState
+from taskfy.core.time_utils import format_moment
 from taskfy.core.vault import known_vaults
 from taskfy.integrations.agents.engines import ENGINES, OPENROUTER
+from taskfy.integrations.agents.limits import name_of
 from taskfy.ui.agent_remote import ALLOWED
 from taskfy.ui.components.form_dialog import Field, open_form
 from taskfy.ui.components.stat_card import StatCard
@@ -45,9 +55,17 @@ def money(value: float) -> str:
 class SpendingPanel(QWidget):
     """Tokens of the month, by AI and by conversation, and the limit the user chose."""
 
+    checked = Signal()  # The limits of the plan were read again.
+
     def __init__(self, service, parent=None):
         super().__init__(parent)
         self.service = service
+        self._checking = False
+        self.plan = QVBoxLayout()
+        self.plan_button = button("Atualizar", self.check_plan, "restore")
+        plan_header = row(label("Quanto do seu plano do Claude já foi usado, contando todos os lugares em que você o usa."), self.plan_button)
+        plan_header.setStretch(0, 1)
+        plan, _layout = card("Limites do plano", plan_header, self.plan)
         scroll, self.column = scroll_column()
         self.tokens = StatCard("Tokens neste mês")
         self.cached = StatCard("Reaproveitados", "0", "Contexto repetido, que custa bem menos")
@@ -65,6 +83,7 @@ class SpendingPanel(QWidget):
         self.by_thread = QVBoxLayout()
         engines, _layout = card("Por IA e modelo", self.by_engine)
         threads, _layout = card("Por conversa", self.by_thread)
+        self.column.addWidget(plan)
         self.column.addLayout(stats)
         for item in (limit, engines, threads):
             self.column.addWidget(item)
@@ -73,7 +92,40 @@ class SpendingPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(scroll)
 
+    def _show_plan(self, problem: str = "") -> None:
+        clear_layout(self.plan)
+        found = self.service.plan_limits()
+        for item in found:
+            back = f" Renova {format_moment(item.resets_at)}." if item.resets_at else ""
+            used = "Acabou." if item.state == "over" else f"{item.percent:.0f}% usado."
+            bar = QProgressBar()
+            bar.setTextVisible(False)
+            bar.setValue(round(item.percent))
+            bar.setAccessibleName(name_of(item))
+            self.plan.addLayout(row(label(name_of(item), "TaskTitle", wrap=False), 1, label(used + back, "Muted", wrap=False)))
+            self.plan.addWidget(bar)
+        if problem or not found:
+            self.plan.addWidget(label(problem or ("Perguntando ao Claude Code…" if self._checking else "Entre na sua conta Claude, em Conexões, para ver.")))
+
+    def check_plan(self) -> None:
+        if self._checking:
+            return
+        self._checking = True
+        self.plan_button.setEnabled(False)
+
+        def ended(problem: str = "") -> None:
+            self._checking = False
+            self.plan_button.setEnabled(True)
+            self._show_plan(problem)
+            self.checked.emit()
+
+        run_in_background(
+            self, self.service.check_limits, lambda _found: ended(), lambda error: ended(last_line(error, "Os limites não abriram."))
+        )
+
     def refresh(self) -> None:
+        self.check_plan()
+        self._show_plan()
         rows = self.service.usage()
         total = sum(item["input_tokens"] + item["output_tokens"] for item in rows)
         read, written = (sum(item[key] for item in rows) for key in ("input_tokens", "output_tokens"))
@@ -148,7 +200,9 @@ class SpendingPanel(QWidget):
 class ConnectionsPanel(QWidget):
     """The AIs the user can connect, and the Obsidian vault."""
 
+    START_MODES = tuple((key, MODES[key]) for key in ("ask", "edits", "auto"))
     changed = Signal()
+    reopen = Signal()  # Something the programs of the conversations only read when they open.
 
     def __init__(self, service, voice, parent=None):
         super().__init__(parent)
@@ -169,6 +223,28 @@ class ConnectionsPanel(QWidget):
         )
         column.addLayout(self.engines)
         column.addSpacing(8)
+        column.addWidget(label("O que o Claude pode fazer", "SectionTitle", wrap=False))
+        self.start_mode = QComboBox()
+        self.start_mode.setAccessibleName("Como as novas conversas começam")
+        for mode, text in self.START_MODES:
+            self.start_mode.addItem(text, mode)
+        self.start_mode.activated.connect(lambda: self.service.set_start_mode(self.start_mode.currentData()))
+        column.addLayout(row(label("Novas conversas começam em", wrap=False), self.start_mode, 1))
+        column.addWidget(
+            label(
+                "No Automático, o próprio Claude confere cada ação e barra as arriscadas, sem perguntar a cada passo. Isso"
+                " é mais seguro que o Livre, mas não é garantia. O modo Livre só pode ser ligado dentro de uma conversa."
+            )
+        )
+        self.hands = QCheckBox("Controle do computador: ver a tela e usar o mouse e o teclado")
+        self.hands.clicked.connect(self.allow_screen)
+        column.addWidget(self.hands)
+        column.addWidget(label("Um aviso fica na tela enquanto isso acontece, com um botão para encerrar. Mexer no mouse também faz ele parar."))
+        self.chrome = QCheckBox("Usar o meu Chrome, com a extensão Claude in Chrome")
+        self.chrome.clicked.connect(self.allow_chrome)
+        column.addWidget(self.chrome)
+        column.addWidget(label("O Claude usa os sites em que você já entrou. A extensão é da Anthropic e precisa estar instalada e conectada à sua conta."))
+        column.addSpacing(8)
         column.addWidget(label("Seus outros aparelhos", "SectionTitle", wrap=False))
         self.remote = QCheckBox("Usar o agente deste computador pelo celular e pelos outros computadores")
         self.remote.clicked.connect(self.allow_remote)
@@ -187,7 +263,7 @@ class ConnectionsPanel(QWidget):
         voice_row.setStretch(0, 1)
         column.addLayout(voice_row)
         column.addSpacing(8)
-        column.addWidget(label("Obsidian", "SectionTitle", wrap=False))
+        column.addWidget(label("Notas e memória", "SectionTitle", wrap=False))
         column.addLayout(self.vault)
         column.addStretch(1)
         root = QVBoxLayout(self)
@@ -196,10 +272,40 @@ class ConnectionsPanel(QWidget):
 
     def refresh(self) -> None:
         self.remote.setChecked(self.service.settings.get_bool(ALLOWED))
+        self.hands.setChecked(self.service.settings.get_bool(SCREEN))
+        self.chrome.setChecked(self.service.settings.get_bool(CHROME))
+        self.start_mode.setCurrentIndex(max(0, self.start_mode.findData(self.service.settings.get(START_MODE) or "ask")))
         self._show_engines()
         self._show_vault()
         self._show_voice()
         self.check()
+
+    def _allow(self, box: QCheckBox, key: str, on: bool, title: str, text: str) -> None:
+        def save(value: bool) -> None:
+            self.service.settings.set_bool(key, value)
+            box.setChecked(value)
+            self.reopen.emit()
+
+        if not on:
+            save(False)
+            return
+        box.setChecked(False)  # Until it is confirmed.
+        confirm(self, title, text, "Liberar", lambda: save(True))
+
+    def allow_screen(self, on: bool) -> None:
+        self._allow(
+            self.hands, SCREEN, on, "Deixar o agente usar este computador?",
+            "Ele poderá ver tudo o que estiver na tela, clicar e digitar em qualquer programa aberto, menos no próprio Taskfy."
+            " As imagens da tela vão para a Anthropic, como o resto da conversa. Ele pede a sua confirmação, a não ser nos"
+            " modos Automático e Livre.",
+        )  # fmt: skip
+
+    def allow_chrome(self, on: bool) -> None:
+        self._allow(
+            self.chrome, CHROME, on, "Deixar o Claude usar o seu Chrome?",
+            "Ele poderá abrir páginas, clicar e preencher nos sites em que você já entrou, como e-mail e redes sociais."
+            " A extensão também tem as permissões dela, por site.",
+        )  # fmt: skip
 
     def _show_voice(self) -> None:
         ready = self.voice.ready()
@@ -374,8 +480,8 @@ class ConnectionsPanel(QWidget):
         else:
             self.vault.addWidget(
                 label(
-                    "Escolha a pasta das suas notas. O agente passa a buscar, ler e escrever nelas, e o Obsidian"
-                    " mostra tudo normalmente. Se você ainda não usa o Obsidian, crie uma pasta nova."
+                    "Escolha a pasta das suas notas. Elas abrem na página Notas, e o agente passa a buscar, ler, escrever e"
+                    " guardar nelas o que precisa lembrar. Serve a mesma pasta do Obsidian, se você usa."
                 )
             )
         choices = row()
@@ -388,7 +494,7 @@ class ConnectionsPanel(QWidget):
         self.vault.addLayout(choices)
 
     def pick_vault(self) -> None:
-        if folder := pick_folder(self, "Pasta de notas do Obsidian", Path.home()):
+        if folder := pick_folder(self, "Pasta das notas", Path.home()):
             self.use_vault(folder)
 
     def create_vault(self) -> None:

@@ -5,8 +5,11 @@ import json
 import re
 import socket
 import ssl
+import sys
 import threading
 import time
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
 from urllib.error import HTTPError
@@ -21,7 +24,9 @@ from taskfy.core.database.connection import close_connections
 from taskfy.core.errors import ValidationError
 from taskfy.integrations.catalogs.model import Entry
 from taskfy.integrations.speech.tone import Tone
-from taskfy.link import discovery
+from taskfy.link import discovery, pairing
+from taskfy.link import http as http_module
+from taskfy.link import knock as knock_module
 from taskfy.link import sync as sync_module
 from taskfy.link.errors import LinkError, UnreachableError
 from taskfy.link.http import open_request, parse_range, see_certificate
@@ -97,7 +102,7 @@ def test_strangers_are_refused(group):
             assert error.value.status == 401
 
 
-def test_code_works_once_and_wrong_codes_run_out(group):
+def test_code_works_once_and_wrong_codes_run_out(group, monkeypatch):
     pc, notebook, other = group("pc"), group("notebook"), group("outro")
     with pytest.raises(LinkError, match="Não há um código aberto"):
         notebook.link.join("127.0.0.1", pc.link.port, "2" * 12)
@@ -110,6 +115,7 @@ def test_code_works_once_and_wrong_codes_run_out(group):
 
     code = pc.link.open_code()
     wrong = ("3" if code[0] != "3" else "4") + code[1:]
+    monkeypatch.setattr(pairing, "MAX_FAILURES", 5)
     for _attempt in range(5):
         with pytest.raises(LinkError, match="incorreto"):
             other.link.join("127.0.0.1", pc.link.port, wrong)
@@ -117,6 +123,12 @@ def test_code_works_once_and_wrong_codes_run_out(group):
         other.link.join("127.0.0.1", pc.link.port, code)
     with pytest.raises(ValidationError):
         other.link.join("127.0.0.1", pc.link.port, "curto")
+
+
+def said_yes() -> threading.Event:
+    agreed = threading.Event()
+    agreed.set()
+    return agreed
 
 
 def enter(new, member, *, allowed=True, seen=None):
@@ -129,7 +141,7 @@ def enter(new, member, *, allowed=True, seen=None):
 
     numbers = seen if seen is not None else []
     member.link.listen(answer)
-    return new.link.ask_to_join("127.0.0.1", member.link.port, numbers.append, threading.Event())
+    return new.link.ask_to_join("127.0.0.1", member.link.port, numbers.append, threading.Event(), said_yes())
 
 
 def test_entering_with_permission_instead_of_a_code(group):
@@ -205,7 +217,7 @@ def test_someone_in_the_middle_shows_another_number(group):
 
     pc.link.listen(compare)
     with pytest.raises(LinkError, match="recusado"):
-        notebook.link.ask_to_join("127.0.0.1", attacker.link.port, numbers.append, threading.Event())
+        notebook.link.ask_to_join("127.0.0.1", attacker.link.port, numbers.append, threading.Event(), said_yes())
     assert len(numbers) == 2 and numbers[0] != numbers[1]
 
 
@@ -386,6 +398,40 @@ def test_notebooks_travel_with_the_text_and_the_citations(group):
         assert _query(services, "SELECT COUNT(*) FROM notebook_passages") == [(1,)]
 
 
+def test_the_schedule_travels_and_makes_each_task_only_once(group):
+    pc, other = group("pc"), group("outro")
+    add_task(other, "Só para os números das linhas serem outros")
+    mine, theirs = pc.schedule_service, other.schedule_service
+    mine.save_items([{"kind": "sleep"}, {"kind": "work"}])
+    mine.save_subjects([{"name": "História", "focus": 4}, {"name": "Física"}])
+    pair(other, pc)
+    sync(other, pc)
+    theirs.refresh()
+    mine.refresh()
+    sync(other, pc)
+    sync(pc, other)
+
+    def seen(schedule):
+        names = {item.id: item.name for item in schedule.subjects()}
+        return [(block.weekday, block.start, block.minutes, names.get(block.subject_id)) for block in schedule.blocks()]
+
+    assert seen(mine) == seen(theirs) != []
+    assert titles(pc) == titles(other)
+    today = datetime.now().astimezone().date()
+    for days in range(7):
+        study = next((item for item in theirs.agenda(today + timedelta(days=days)) if item.kind == "study"), None)
+        if study:
+            break
+    theirs.finish(study.mark)
+    sync(other, pc)
+    mine.refresh()
+    assert mine.find(study.mark).done_at
+    assert [item.count for item in mine.streaks()] == [item.count for item in theirs.streaks()]
+    sent = pc.link.sync.collect()
+    mine.refresh()
+    assert sent == pc.link.sync.collect(), "nothing changed, so nothing is sent"
+
+
 def test_long_sources_go_in_more_than_one_batch(group, monkeypatch):
     monkeypatch.setattr("taskfy.link.sync.BATCH_SIZE", 3000)
     pc, other = group("pc"), group("outro")
@@ -508,8 +554,23 @@ def test_gym_travels_and_joins_by_name(group):
         assert found.days == [0, 3]
         assert [(item.sets, item.reps) for item, _exercise in gym.items(found.id)] == [(4, 8)]
 
+    [there] = phone.gym_service.exercises()
+    phone.gym_service.set_photo(there.id, b"\xff\xd8\xffphoto")
+    for services, value in ((pc, 50), (phone, 55)):  # The same day on both: the newest stays.
+        services.gym_service.set_load(services.gym_service.exercises()[0].id, value)
+        services.body_service.save({"weight": value + 30})
+    pc.achievement_service.create("gym", "Meta", measure="gym.load", target=100, subject="Supino reto")
+    sync(phone, pc, phone)
+    for services in (pc, phone):
+        [exercise] = services.gym_service.exercises()
+        assert services.gym_service.photos() == {exercise.id: b"\xff\xd8\xffphoto"}
+        assert len(services.gym_service.gym.loads()) == 1
+        assert len(services.body_service.history()["weight"]) == 1
+        assert [item.title for item in services.achievement_service.waiting()] == ["Meta"]
+    phone.gym_service.set_photo(there.id, None)
     phone.gym_service.remove_workout(phone.gym_service.workouts()[0].id)
     sync(phone, pc, phone)
+    assert pc.gym_service.photos() == {}
     assert pc.gym_service.workouts() == []
     assert len(pc.gym_service.today()[ids[0]]) == 2
 
@@ -702,7 +763,7 @@ def test_a_device_sends_a_file_in_pieces(group):
     def send(position: int, body: bytes, sha256: str = sha256, size: int = len(data)) -> int:
         path = f"/files/{sha256}?position={position}&size={size}&name=..%2FF%C3%A9rias.jpg"
         (peer,) = notebook.link.devices()
-        reply = notebook.link._try_tokens(peer, "127.0.0.1", "POST", path, body, {}, 10)
+        reply = notebook.link._try_tokens(peer, "127.0.0.1", peer.port, "POST", path, body, {}, 10)
         with reply:
             return json.loads(reply.read())["position"]
 
@@ -902,3 +963,414 @@ def test_money_travels_and_the_same_statement_is_imported_once(group):
         assert sorted(item.cents for item in money.entries()) == [-9000, -5000]
         assert [bill.due for bill in money.bills()] == ["2027-01-10"]
         assert [item.cents for item in money.goals()] == [150]
+
+
+# What a device of the network, or one of the group that was taken over, could try
+
+
+def _connect(pc) -> ssl.SSLSocket:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    return context.wrap_socket(socket.create_connection(("127.0.0.1", pc.link.port), timeout=10))
+
+
+def test_a_stranger_cannot_hold_every_place(group, monkeypatch):
+    monkeypatch.setattr(http_module, "STRANGER_SECONDS", 2)
+    pc, notebook = group("pc"), group("notebook")
+    pair(notebook, pc)
+    held = []
+    for _number in range(60):
+        with suppress(OSError):
+            connection = _connect(pc)
+            connection.sendall(b"GET /library HTTP/1.1\r\nX-Lento: ")
+            held.append(connection)
+    # The device of the group, at the same address, still gets in.
+    assert notebook.link.ask(pc.link.device_id, "GET", "/library")["files"] == []
+    ended = time.monotonic() + 8
+    waiting = list(held)
+    while waiting and time.monotonic() < ended:
+        for connection in list(waiting):
+            try:
+                connection.sendall(b"a")  # One letter at a time never ends the wait for the whole request.
+                connection.settimeout(0.01)
+                if not connection.recv(1):
+                    waiting.remove(connection)
+            except TimeoutError:
+                pass
+            except OSError:
+                waiting.remove(connection)
+        time.sleep(0.2)
+    for connection in held:
+        connection.close()
+    assert not waiting
+
+
+def test_strangers_leave_room_for_the_group():
+    guests = http_module._Guests()
+    guests.trust(("192.168.0.4", 1))
+    assert [guests.enter(("192.168.0.9", port)) for port in range(20)].count(True) == http_module.MOST_STRANGERS_EACH
+    for other in range(10, 20):
+        for port in range(20):
+            guests.enter((f"192.168.0.{other}", port))
+    assert len(guests._open) == http_module.MOST_STRANGERS
+    assert all(guests.enter(("192.168.0.4", port)) for port in range(20))
+
+
+def test_a_moment_that_has_not_come_does_not_rule_the_group(group):
+    pc, notebook, tablet = group("pc"), group("notebook"), group("tablet")
+    pair(notebook, pc)
+    pair(tablet, pc)
+    planted = {
+        "id": "e" * 32,
+        "fingerprint": "f" * 64,
+        "token": "t" * 43,
+        "paired_at": "9999-01-01T00:00:00+00:00",
+        "me": {"name": "intruso", "kind": "computer", "port": 4000, "addresses": ["10.0.0.9"]},
+    }
+    for moment in ("9999-01-01T00:00:00+00:00", "z", None, 5):
+        pc.link._meet([planted | {"paired_at": moment}], notebook.link.device_id)
+        pc.link._learn_removed({tablet.link.device_id: moment}, notebook.link.device_id)
+    assert {peer.name for peer in pc.link.devices()} == {"notebook", "tablet"}
+    # The phone writes the moment in another form.
+    now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    pc.link._meet([planted | {"paired_at": now}], notebook.link.device_id)
+    assert "intruso" in {peer.name for peer in pc.link.devices()}
+    pc.link.remove_device("e" * 32)
+    pc.link._meet([planted | {"paired_at": now}], notebook.link.device_id)
+    assert "intruso" not in {peer.name for peer in pc.link.devices()}
+
+
+def test_only_near_addresses_find_this_computer():
+    class Socket:
+        def __init__(self, *_args):
+            self.sent = []
+            self.asked = iter([("8.8.8.8", 5), ("192.168.0.4", 5)])
+
+        def recvfrom(self, _size):
+            if (sender := next(self.asked, None)) is None:
+                beacon.stop()
+                raise OSError
+            return discovery.QUESTION, sender
+
+        def sendto(self, _data, sender):
+            self.sent.append(sender[0])
+
+        def __getattr__(self, _name):
+            return lambda *_args: None
+
+    fake = Socket()
+    beacon = discovery.Beacon.__new__(discovery.Beacon)
+    beacon._socket, beacon._describe, beacon._closed = fake, dict, False
+    fake.close = lambda: None
+    beacon._listen()
+    assert fake.sent == ["192.168.0.4"]
+
+
+def test_a_synced_title_never_opens_something_of_this_computer(group):
+    pc, notebook = group("pc"), group("notebook")
+    pair(notebook, pc)
+    for address in (r"\\servidor\pasta\x.exe", "file:///C:/Windows/notepad.exe", "ms-settings:"):
+        _query(
+            notebook,
+            "INSERT INTO anime_series (title, kind, url, created_at) VALUES (?, 'service', ?, ?)",
+            address,
+            address,
+            "2026-02-01T00:00:00+00:00",
+        )
+    _query(
+        notebook,
+        "INSERT INTO anime_series (title, kind, url, created_at) VALUES "
+        "('Boa', 'service', 'https://exemplo.test/a', '2026-02-01T00:00:00+00:00')",
+    )
+    sync(pc, notebook)
+    assert [series.title for series in pc.anime_service.list_series()] == ["Boa"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="A marca é do Windows.")
+def test_a_program_from_another_device_carries_the_mark_of_windows(group, tmp_path):
+    pc, notebook = group("pc"), group("notebook")
+    pair(notebook, pc)
+    folder = tmp_path / "pasta"
+    folder.mkdir()
+    (folder / "programa.exe").write_bytes(b"MZ")
+    (folder / "texto.txt").write_text("oi")
+    pc.link.library.folders = lambda: [SharedFolder(folder, "Pasta")]
+    pc.link.library.scan()
+    sync(notebook, pc)
+    items = {item.name: item for item in notebook.link.library.items()}
+    program = notebook.link.download(items["programa.exe"].sha256)
+    text = notebook.link.download(items["texto.txt"].sha256)
+    assert "ZoneId=3" in Path(f"{program}:Zone.Identifier").read_text()
+    assert not Path(f"{text}:Zone.Identifier").exists()
+
+
+# Who is in, and until when
+
+
+def record(**changes) -> dict:
+    now = f"{int(time.time() * 1000):013d}-0000-{'b' * 32}"
+    data = {"name": "Nova", "color": "#112233", "position": 1, "created_at": "2026-01-01T00:00:00+00:00"}
+    data["updated_at"] = data["created_at"]
+    return {"uid": "c" * 32, "kind": "category", "version": now, "data": data, "deleted": False} | changes
+
+
+def introduce(device_id="e" * 32, **changes) -> dict:
+    about = {"name": "novo", "kind": "computer", "port": 4000, "addresses": ["10.0.0.9"]}
+    moment = datetime.now(UTC).isoformat(timespec="microseconds")
+    return {"id": device_id, "fingerprint": "f" * 64, "token": "t" * 43, "paired_at": moment, "me": about} | changes
+
+
+def test_a_computer_that_allows_itself_does_not_enter_before_the_person_agrees(group):
+    pc, notebook = group("pc"), group("notebook")
+    pc.link.listen(lambda what: what == "knock" and pc.link.answer_knock(pc.link.door.waiting().ticket, True))
+    given_up, agreed, result = threading.Event(), threading.Event(), []
+
+    def ask():
+        result.append(notebook.link.ask_to_join("127.0.0.1", pc.link.port, lambda _n: None, given_up, agreed))
+
+    asking = threading.Thread(target=ask)
+    asking.start()
+    limit = time.monotonic() + 10
+    while not pc.link.devices() and time.monotonic() < limit:
+        time.sleep(0.05)
+    time.sleep(0.5)
+    assert pc.link.devices() and notebook.link.devices() == [] and not result
+    given_up.set()
+    asking.join(10)
+    assert result == [None] and notebook.link.devices() == []
+
+
+def test_whoever_introduced_two_devices_does_not_keep_their_password(group):
+    pc, notebook, tablet = group("pc"), group("notebook"), group("tablet")
+    pair(notebook, pc)
+    pair(tablet, pc)
+    sync(pc, notebook, tablet)
+    given = next(iter(pc.link._secret("link.introductions").values()))
+    notebook_id, tablet_id = notebook.link.device_id, tablet.link.device_id
+    assert notebook.link._tokens(tablet_id) == tablet.link._tokens(notebook_id) != []
+    assert given not in notebook.link._tokens(tablet_id)
+    sync(pc, notebook, tablet)  # The same introduction comes again.
+    assert not tablet.link._authorize(notebook_id, given)
+    notebook.link.remove_device(pc.link.device_id)
+    sync(notebook, tablet)
+    assert [peer.name for peer in tablet.link.devices()] == ["notebook"]
+    assert notebook.link.ask(tablet_id, "GET", "/library") == {"files": []}
+
+
+def test_what_a_removed_device_supplied_stops_working(group):
+    pc, notebook = group("pc"), group("notebook")
+    pair(notebook, pc)
+    pc.link._meet([introduce()], notebook.link.device_id)
+    assert pc.link._authorize("e" * 32, "t" * 43)
+    pc.link.remove_device(notebook.link.device_id)
+    assert not pc.link._authorize("e" * 32, "t" * 43)
+    pc.link._meet([introduce("d" * 32)], notebook.link.device_id)
+    assert not pc.link.store.peer("d" * 32)
+
+
+def test_an_introduction_does_not_push_out_a_password(group):
+    pc, notebook, tablet = group("pc"), group("notebook"), group("tablet")
+    pair(notebook, pc)
+    pair(tablet, pc)
+    peer = pc.link.store.peer(tablet.link.device_id)
+    for number in range(12):
+        planted = introduce(peer.device_id, fingerprint=peer.fingerprint, token=f"{number:043}")
+        pc.link._meet([planted], notebook.link.device_id)
+        assert not pc.link._authorize(peer.device_id, planted["token"])
+    assert tablet.link.ask(pc.link.device_id, "GET", "/library")
+
+
+def test_a_removal_wins_over_a_clock_that_is_ahead(group):
+    pc, notebook = group("pc"), group("notebook")
+    pair(notebook, pc)
+    ahead = datetime.fromtimestamp(time.time() + 20 * 3600, UTC).isoformat(timespec="microseconds")
+    pc.link._meet([introduce(paired_at=ahead)], notebook.link.device_id)
+    assert pc.link.store.peer("e" * 32).paired_at < ahead
+    pc.link.store.save_peer("e" * 32, paired_at=ahead)  # As an older version kept it.
+    pc.link.remove_device("e" * 32)
+    assert pc.link.store.removed()["e" * 32] >= ahead
+    pc.link._meet([introduce(paired_at=ahead)], notebook.link.device_id)
+    assert not pc.link.store.peer("e" * 32)
+
+
+def test_another_certificate_cannot_take_the_place_of_a_device(group):
+    pc, notebook, other = group("pc"), group("notebook"), group("outro")
+    pair(notebook, pc)
+    told = []
+    pc.link.listen(told.append)
+    with pytest.raises(LinkError, match="outra identidade"):
+        pc.link._admit(notebook.link.device_id, "a" * 64, {"name": "x", "kind": "phone"}, "p1.x", "127.0.0.1")
+    assert not any(what.startswith("again:") for what in told)
+    pair(notebook, pc)
+    assert f"again:{notebook.link.device_id}" in told and other
+
+
+def test_a_computer_cannot_become_a_phone(group):
+    pc, notebook = group("pc"), group("notebook")
+    pair(notebook, pc)
+    notebook.link._about_me = lambda: {"name": "Novo nome", "kind": "phone", "port": 0, "addresses": []}
+    notebook.link.sync_all()
+    (peer,) = pc.link.devices()
+    assert (peer.name, peer.kind) == ("Novo nome", "computer")
+
+
+def test_open_connections_end_with_the_permission(group):
+    from taskfy.link.line import Line
+
+    pc, notebook = group("pc"), group("notebook")
+    pair(notebook, pc)
+    line = Line(notebook.link, pc.link.device_id)
+    assert line.ask("GET", "/library")
+    assert len(pc.link._server._server.guests._sockets) == 1
+    pc.link.remove_device(notebook.link.device_id)
+    with pytest.raises(LinkError):
+        line.ask("GET", "/library")
+
+    pair(notebook, pc)
+    line = Line(notebook.link, pc.link.device_id)
+    assert line.ask("GET", "/library")
+    pc.link.stop()
+    with pytest.raises(LinkError):
+        line.ask("GET", "/library")
+
+
+def test_a_request_held_open_does_not_outlive_the_removal(group):
+    pc, notebook = group("pc"), group("notebook")
+    pair(notebook, pc)
+    ran = []
+    pc.link.routes.add("POST", "/prova", lambda request: ran.append(1) or {})
+    (token,) = notebook.link._tokens(pc.link.device_id)
+    raw = socket.create_connection(("127.0.0.1", pc.link.port), 5)
+    with ssl._create_unverified_context().wrap_socket(raw) as connection:
+        head = f"POST /prova HTTP/1.1\r\nHost: x\r\nX-Taskfy-Device: {notebook.link.device_id}\r\n"
+        connection.sendall(f"{head}Authorization: Bearer {token}\r\nContent-Length: 2\r\n\r\n{{".encode())
+        time.sleep(0.5)
+        pc.link._drop_tokens(notebook.link.device_id)
+        connection.sendall(b"}")
+        assert b" 401 " in connection.recv(500)
+    assert not ran
+
+
+def test_a_reply_that_never_ends_is_dropped(group, monkeypatch):
+    pc, notebook = group("pc"), group("notebook")
+    pair(notebook, pc)
+    monkeypatch.setattr(http_module, "MAX_REPLY", 1000)
+    pc.link.routes.add("GET", "/grande", lambda _request: {"x": "y" * 5000})
+    with pytest.raises(LinkError, match="grande demais"):
+        notebook.link.ask(pc.link.device_id, "GET", "/grande")
+
+
+def test_asking_to_enter_has_a_limit():
+    door = knock_module.Door()
+
+    def begin(address, device="a" * 32):
+        return door.begin(device, "f" * 64, {}, "0" * 64, address)
+
+    for _time in range(knock_module.MOST_ASKS_EACH):
+        begin("192.168.0.9")
+    with pytest.raises(LinkError, match="demais"):
+        begin("192.168.0.9")
+    begin("192.168.0.10")
+    with pytest.raises(LinkError, match="demais"):
+        for number in range(knock_module.MOST_ASKS):
+            begin(f"192.168.1.{number}")
+
+
+# What a device may write here
+
+
+def test_a_record_from_the_future_or_of_another_kind_is_refused(group):
+    pc = group("pc")
+    engine = pc.link.sync
+    names = lambda: {item.name for item in pc.category_service.list_categories()}  # noqa: E731
+    before = names()
+    ahead = f"{int(time.time() * 1000) + 3 * 86_400_000:013d}-0000-{'b' * 32}"
+    engine.apply([record(version=ahead)])
+    assert names() == before
+    with pytest.raises(LinkError):
+        engine.apply([record(version="٩" * 13 + "-0000-" + "b" * 32)])
+    engine.apply([record()])
+    assert names() == before | {"Nova"}
+    later = f"{int(time.time() * 1000) + 1000:013d}-0000-{'b' * 32}"
+    engine.apply([record(version=later, kind="deck", data=record()["data"] | {"name": "Outra"})])
+    assert names() == before | {"Nova"}
+    with pc.link.store.scope() as db:
+        db.execute("UPDATE records SET version = ? WHERE uid = ?", (ahead, "c" * 32))  # Left by an older version.
+    engine.apply([record(version=later, data=record()["data"] | {"name": "Mudou"})])
+    assert names() == before | {"Mudou"}
+
+
+def test_values_that_would_break_the_pages_wait_outside(group):
+    pc = group("pc")
+    add_task(pc, "Modelo")
+    data = next(iter(pc.link.sync.changes_since(0 * pc.link.sync.collect())[0]))
+    records = {item["kind"]: item for item in pc.link.sync.changes_since(0)[0]}
+    task = records["task"]["data"] | {"title": "Estragada"}
+    bad = (
+        {"due_datetime": "0001-01-01T00:00:00+00:00"},
+        {"due_datetime": "ontem"},
+        {"timer_enabled": "x"},
+        {"actual_minutes": 2**70},
+        {"title": ["a"]},
+    )
+    for number, change in enumerate(bad):
+        pc.link.sync.apply([record(uid=f"{number:032x}", kind="task", data=task | change)])
+    assert titles(pc) == ["Modelo"] and data
+    pc.link.sync.apply([record(data=record()["data"] | {"color": "red;background:url(//x/y)"})])
+    assert next(c for c in pc.category_service.list_categories() if c.name == "Nova").color == sync_module.PLAIN_COLOR
+
+
+def test_what_was_deleted_for_good_leaves_no_copy(group):
+    pc = group("pc")
+    pc.link.sync.apply([record()])
+    pc.link.sync.apply([record(version=record()["version"].replace("-0000-", "-0001-"), deleted=True)])
+    kept = [item for item in pc.link.sync.changes_since(0)[0] if item["uid"] == "c" * 32]
+    assert [(item["deleted"], item["data"]) for item in kept] == [(True, {})]
+
+
+def test_a_removal_made_by_another_computer_can_be_undone_here(group):
+    pc, notebook, tablet = group("pc"), group("notebook"), group("tablet")
+    pair(notebook, pc)
+    pair(tablet, pc)
+    sync(pc, notebook, tablet)
+    lost = tablet.link.device_id
+    pc.link.remove_device(lost)
+    assert pc.link.taken_out() == []  # The person did it here.
+    sync(pc, notebook)
+    assert [peer.name for peer in notebook.link.devices()] == ["pc"]
+    assert [(item["name"], item["by"]) for item in notebook.link.taken_out()] == [("tablet", "pc")]
+    with pytest.raises(LinkError):
+        tablet.link.ask(notebook.link.device_id, "GET", "/library")
+
+    notebook.link.bring_back(lost)
+    assert tablet.link.ask(notebook.link.device_id, "GET", "/library") == {"files": []}
+    # The computer that removed it still tells the old removal, and then learns that it is back.
+    sync(notebook, pc)
+    assert "tablet" in {peer.name for peer in notebook.link.devices()} and notebook.link.taken_out() == []
+    assert "tablet" in {peer.name for peer in pc.link.devices()}
+
+    pc.link.remove_device(lost)
+    sync(pc, notebook)
+    notebook.link.keep_out(lost)
+    assert notebook.link.taken_out() == []
+    with pytest.raises(LinkError):
+        notebook.link.bring_back(lost)
+
+
+def test_a_phone_does_not_remove_the_others(group):
+    pc, notebook = group("pc"), group("notebook")
+    pair(notebook, pc)
+    pc.link._meet([introduce()], notebook.link.device_id)
+    pc.link.store.save_peer(notebook.link.device_id, kind="phone")
+    pc.link._learn_removed({"e" * 32: datetime.now(UTC).isoformat()}, notebook.link.device_id)
+    assert pc.link.store.peer("e" * 32)
+
+
+def test_who_brought_each_device_is_known(group):
+    pc, notebook = group("pc"), group("notebook")
+    pair(notebook, pc)
+    pc.link._meet([introduce()], notebook.link.device_id)
+    assert [peer.device_id for peer in pc.link.brought_by(notebook.link.device_id)] == ["e" * 32]
+    assert not pc.link.has_unknown_origin()
+    pc.link.store.set_brought("e" * 32, None)  # As after an update.
+    assert pc.link.has_unknown_origin() and len(pc.link.devices()) == 2

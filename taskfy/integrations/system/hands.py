@@ -1,7 +1,7 @@
 """The mouse and the keyboard of this computer, moved by another device of the person.
 
-Only a session of `taskfy/ui/screen_remote.py` uses this, after the person allowed that device. The agents must never
-reach it. Everything here acts on the real computer, so the tests replace `send`.
+A session of `taskfy/ui/screen_remote.py` uses this, after the person allowed that device, and so does
+`taskfy/ui/agent_screen.py`, after the person turned it on for the agent. Everything here acts on the real computer, so the tests replace `send`.
 """
 
 from __future__ import annotations
@@ -18,17 +18,23 @@ WINDOWS = sys.platform == "win32"
 MOST_EVENTS = 200
 MOST_TEXT = 5000
 _MOVE, _ABSOLUTE, _WHOLE_DESKTOP, _WHEEL, _WHEEL_SIDE = 0x0001, 0x8000, 0x4000, 0x0800, 0x1000
-_BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}
+# What presses, what releases and which of the extra buttons.
+_BUTTONS = {
+    "left": (0x0002, 0x0004, 0), "right": (0x0008, 0x0010, 0), "middle": (0x0020, 0x0040, 0),
+    "back": (0x0080, 0x0100, 1), "forward": (0x0080, 0x0100, 2),
+}  # fmt: skip
+MOST_HELD = 12
 _EXTENDED, _UP, _UNICODE = 0x0001, 0x0002, 0x0004
 _NOTCH = 120
 MODIFIERS = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B}
 KEYS = {
     "Enter": 0x0D, "Escape": 0x1B, "Backspace": 0x08, "Tab": 0x09, "Space": 0x20, "Delete": 0x2E, "Insert": 0x2D,
     "Home": 0x24, "End": 0x23, "PageUp": 0x21, "PageDown": 0x22, "Left": 0x25, "Up": 0x26, "Right": 0x27, "Down": 0x28,
-    "PrintScreen": 0x2C, "Menu": 0x5D, "CapsLock": 0x14, "Win": 0x5B,
+    "PrintScreen": 0x2C, "Menu": 0x5D, "CapsLock": 0x14, "Win": 0x5B, "Pause": 0x13, "ScrollLock": 0x91, "NumLock": 0x90,
+    "Control": 0x11, "Alt": 0x12, "Shift": 0x10,
 } | {f"F{number}": 0x6F + number for number in range(1, 13)}  # fmt: skip
 # Without this mark Windows takes them for the keys of the number pad, and Shift changes them.
-_FAR = {0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x5D, 0x5B}
+_FAR = {0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x5D, 0x5B, 0x90}
 
 
 class _Mouse(ctypes.Structure):
@@ -120,31 +126,50 @@ def _code(name: str) -> int:
 
 
 class Hands:
-    """What one device is doing. A button that it holds is released when it leaves."""
+    """What one device is doing. What it holds, of the mouse and of the keyboard, is released when it leaves."""
 
     def __init__(self):
         self.held: set[str] = set()
+        self.keys: dict[int, None] = {}  # In the order they were pressed.
 
     def act(self, events: object, monitor: Monitor) -> bool:
         """Do them in order. False when Windows did not take them all."""
         if not isinstance(events, list) or len(events) > MOST_EVENTS:
             raise ValidationError("Pedido inválido.")
         desktop = _whole_desktop() if WINDOWS else (monitor.x, monitor.y, monitor.width, monitor.height)
-        held = set(self.held)
+        held, keys = set(self.held), dict(self.keys)
         items: list[_Input] = []
         for event in events:
             if not isinstance(event, dict):
                 raise ValidationError("Pedido inválido.")
-            items += self._read(event, monitor, desktop, held)
+            items += self._read(event, monitor, desktop, held, keys)
         taken = send(items)
         # Even if only a part was taken, releasing a button that is up does no harm.
-        self.held = held | (self.held if taken != len(items) else set())
-        return taken == len(items)
+        whole = taken == len(items)
+        self.held = held if whole else held | self.held
+        self.keys = keys if whole else self.keys | keys
+        return whole
 
-    def _read(self, event: dict, monitor: Monitor, desktop, held: set[str]) -> list[_Input]:
+    def _read(self, event: dict, monitor: Monitor, desktop, held: set[str], keys: dict[int, None]) -> list[_Input]:
         kind = event.get("do")
+        if kind == "look":  # Only says that the device is still there.
+            return []
         if kind == "text":
             return typed(str(event.get("text") or "")[:MOST_TEXT])
+        if kind in ("press", "release"):
+            code = _code(str(event.get("key") or ""))
+            if kind == "release":
+                # One that was never pressed may be the hand of who is at this computer.
+                return [_key(code, True)] if keys.pop(code, "no") is None else []
+            if code not in keys and len(keys) >= MOST_HELD:
+                raise ValidationError("Pedido inválido.")
+            keys[code] = None  # Pressed again while it is down, it repeats, as in any keyboard.
+            return [_key(code)]
+        if kind == "free":  # A request was lost, and one of the releases may have been in it.
+            items = self._releases(held, keys)
+            held.clear()
+            keys.clear()
+            return items
         wanted = event.get("with") or []
         if not isinstance(wanted, list):
             raise ValidationError("Pedido inválido.")
@@ -167,9 +192,10 @@ class Hands:
         button = str(event.get("button") or "left")
         if button not in _BUTTONS:
             raise ValidationError("Pedido inválido.")
-        if button != "middle" and _swapped():
+        if button in ("left", "right") and _swapped():
             button = "right" if button == "left" else "left"
-        press, release = (_mouse(flag) for flag in _BUTTONS[button])
+        down, up, which = _BUTTONS[button]
+        press, release = _mouse(down, data=which), _mouse(up, data=which)
         if kind == "down":
             held.add(button)
             return [*items, press]
@@ -180,9 +206,14 @@ class Hands:
 
     def let_go(self) -> None:
         """The connection may have fallen in the middle of a drag."""
-        items = [_mouse(_BUTTONS[button][1]) for button in sorted(self.held)]
-        self.held = set()
+        items = self._releases(self.held, self.keys)
+        self.held, self.keys = set(), {}
         send(items)
+
+    @staticmethod
+    def _releases(held: set[str], keys: dict[int, None]) -> list[_Input]:
+        items = [_mouse(_BUTTONS[button][1], data=_BUTTONS[button][2]) for button in sorted(held)]
+        return items + [_key(code, True) for code in reversed(keys)]
 
 
 def _part(value: object) -> float:

@@ -109,9 +109,7 @@ def transcribe(folder: Path, sound: bytes, language: str = "pt") -> str:
         with wave.open(str(spoken), "wb") as file:
             file.setparams((1, 2, RATE, 0, "NONE", ""))
             file.writeframes(sound)
-        # The path may have accents, so the program runs beside the recording and gets short names.
-        model = os.path.relpath(folder / MODEL, temp) if _same_drive(folder, Path(temp)) else str(folder / MODEL)
-        command = [str(folder / PROGRAM), "-m", model, "-f", spoken.name, "-l", language, "-nt", "-np"]
+        command = [str(folder / PROGRAM), "-m", model_from(folder, Path(temp)), "-f", spoken.name, "-l", language, "-nt", "-np"]
         command += ["--prompt", HINT, "-ac", str(_context(len(sound) / 2 / RATE))]
         command += ["-t", str(max(1, min(8, (os.cpu_count() or 4) // 2)))]
         try:
@@ -140,6 +138,11 @@ def _context(seconds: float) -> int:
     """How much the model looks at: 50 steps a second, up to 30 seconds. Short speech takes half the time this way."""
     steps = max(512, int(seconds * 50) + 128)
     return steps + -steps % 64 if steps <= 1408 else 1500
+
+
+def model_from(folder: Path, place: Path) -> str:
+    """The path may have accents, so the program runs beside the recording and gets short names."""
+    return os.path.relpath(folder / MODEL, place) if _same_drive(folder, place) else str(folder / MODEL)
 
 
 def _same_drive(first: Path, second: Path) -> bool:

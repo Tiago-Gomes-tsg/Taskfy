@@ -6,6 +6,7 @@ Taskfy never sees the account: it only starts `claude` and talks through its JSO
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from collections.abc import Callable
 from itertools import count
@@ -16,6 +17,7 @@ from taskfy.integrations.agents.events import (
     Command,
     Event,
     Launch,
+    LimitsSeen,
     Option,
     PermissionAsked,
     PermissionWithdrawn,
@@ -28,16 +30,22 @@ from taskfy.integrations.agents.events import (
     ToolStarted,
     TurnFinished,
 )
+from taskfy.integrations.agents.limits import ended_text, read_event
 from taskfy.integrations.agents.process import JsonProcess, clean_env
+from taskfy.integrations.agents.tools_care import TITLES as CARE_TITLES
 from taskfy.integrations.agents.tools_google import TITLES as GOOGLE_TITLES
 from taskfy.integrations.agents.tools_more import TITLES
+from taskfy.integrations.agents.tools_notes import TITLES as NOTE_TITLES
+from taskfy.integrations.agents.tools_schedule import TITLES as SCHEDULE_TITLES
+from taskfy.integrations.agents.tools_screen import TITLES as SCREEN_TITLES
 from taskfy.integrations.agents.tools_server import FREE
+from taskfy.integrations.agents.tools_study import TITLES as STUDY_TITLES
 
-MODES = {"ask": "manual", "edits": "acceptEdits", "plan": "plan"}
+MODES = {"ask": "manual", "edits": "acceptEdits", "plan": "plan", "auto": "auto", "free": "bypassPermissions"}
 OUTPUT_LIMIT = 4000
 # Input fields that say what a tool is about to do, the clearest first.
 _SUBJECTS = ("command", "file_path", "notebook_path", "path", "url", "pattern", "query", "skill", "description")
-_TASKFY_SUBJECTS = ("acao", "nome", "endereco", "ajuste", "exercicio", "teste", "ferramenta", "assunto", "cidade", "tema", "busca", "tela", "titulo", "baralho", "texto")
+_TASKFY_SUBJECTS = ("acao", "nome", "endereco", "ajuste", "exercicio", "teste", "ferramenta", "pasta", "assunto", "cidade", "tema", "busca", "tela", "titulo", "baralho", "texto")
 
 
 # Asked in every mode, also when the user's own Claude Code settings allow them.
@@ -46,6 +54,15 @@ ALWAYS_ASK = [
     for shell in ("Bash", "PowerShell")
     for command in ("rm", "rmdir", "del", "erase", "rd", "unlink", "Remove-Item", "git push", "git clean", "gh")
 ]
+# What reaches other people or the microphone, or deletes for good. In the automatic mode Claude checks the rest by itself.
+TASKFY_ASKS = [f"mcp__taskfy__{name}" for name in ("criar_evento", "mudar_evento", "usar_rotina", "limpar_disco")]
+# Never allowed for a whole conversation with one answer.
+ONE_BY_ONE = {f"mcp__taskfy__{name}" for name in ("apagar", "energia", "fechar_janela")} | set(TASKFY_ASKS)
+
+
+def ask_rules(mode: str) -> list[str]:
+    """What is asked even when the mode, or the user's own settings, would allow it."""
+    return {"auto": TASKFY_ASKS, "free": []}.get(mode, ALWAYS_ASK)
 
 
 class ClaudeAgent:
@@ -53,6 +70,8 @@ class ClaudeAgent:
         self._emit = emit
         self._ids = count(1)
         self._inputs: dict[str, dict] = {}
+        self._rules: dict[str, list[dict]] = {}  # What "for this conversation" allows, by request.
+        self._over = ""  # Why the plan does not answer now.
         self._mode = launch.mode
         self._may = launch.may
         self._session_id = launch.session_id
@@ -81,14 +100,18 @@ class ClaudeAgent:
         arguments += ["--include-partial-messages", "--permission-prompt-tool", "stdio"]
         arguments += ["--permission-mode", MODES.get(launch.mode, "manual")]
         path = folder / "ajustes.json"
-        path.write_text(json.dumps({"permissions": {"ask": ALWAYS_ASK}}), encoding="utf-8")
+        path.write_text(json.dumps({"permissions": {"ask": ask_rules(launch.mode), "deny": [f"Read({_rule_path(path)}{'/**' if Path(path).is_dir() else ''})" for path in launch.kept]}}), encoding="utf-8")
         arguments += ["--settings", str(path)]
+        if not launch.trusted:
+            arguments += ["--setting-sources", "user"]
         if launch.model:
             arguments += ["--model", launch.model]
         if launch.session_id:
             arguments += ["--resume", launch.session_id, *(["--fork-session"] if launch.fork else [])]
         if launch.agent:
             arguments += ["--agent", launch.agent]
+        if launch.chrome:
+            arguments += ["--chrome"]
         if launch.reads:
             arguments += ["--add-dir", launch.reads]
         if launch.instructions:
@@ -124,13 +147,17 @@ class ClaudeAgent:
         self._request("set_model", model=model or "default")
 
     def answer(self, request_id: str, option_id: str, answers: dict[str, str] | None = None) -> None:
-        tool_input = self._inputs.pop(request_id, None)
+        tool_input, rules = self._inputs.pop(request_id, None), self._rules.pop(request_id, [])
         if tool_input is None:
             return
-        if option_id == "allow":
+        if option_id == "allow" or (option_id == "always" and rules):
             if answers is not None:
                 tool_input = tool_input | {"answers": answers}
             response = {"behavior": "allow", "updatedInput": tool_input}
+            if option_id == "always":
+                response["updatedPermissions"] = [
+                    {"type": "addRules", "rules": rules, "behavior": "allow", "destination": "session"}
+                ]
         else:
             response = {"behavior": "deny", "message": "O usuário não autorizou esta ação."}
         self._respond(request_id, response)
@@ -165,11 +192,16 @@ class ClaudeAgent:
             self._asked(str(message.get("request_id")), message.get("request") or {})
         elif kind == "control_cancel_request":
             request_id = str(message.get("request_id"))
+            self._rules.pop(request_id, None)
             if self._inputs.pop(request_id, None) is not None:
                 self._emit(PermissionWithdrawn(request_id))
         elif kind == "system" and message.get("subtype") == "init":
             self._session_id = message.get("session_id") or self._session_id
-            self._announce(message.get("model") or "")
+            self._announce(message.get("model") or "", str(message.get("permissionMode") or ""))
+        elif kind == "rate_limit_event":
+            if limits := read_event(message.get("rate_limit_info")):
+                self._over = ended_text(limits)
+                self._emit(LimitsSeen(limits))
         elif kind == "result":
             self._finish(message)
         elif inside_subagent:
@@ -188,7 +220,7 @@ class ClaudeAgent:
             self._info = response.get("response") or {}
             self._announce("")
 
-    def _announce(self, model: str) -> None:
+    def _announce(self, model: str, mode: str = "") -> None:
         commands = tuple(
             Command(item["name"], item.get("description") or "")
             for item in self._info.get("commands") or []
@@ -199,7 +231,7 @@ class ClaudeAgent:
             for item in self._info.get("models") or []
             if item.get("value")
         )
-        self._emit(Started(self._session_id, model, models, commands))
+        self._emit(Started(self._session_id, model, models, commands, mode))
 
     def _asked(self, request_id: str, request: dict) -> None:
         if request.get("subtype") != "can_use_tool":
@@ -209,7 +241,7 @@ class ClaudeAgent:
         name = str(request.get("tool_name") or "")
         tool_input = request.get("input") or {}
         self._inputs[request_id] = tool_input
-        if self._mode != "plan" and name.startswith("mcp__taskfy__") and self._may(name.removeprefix("mcp__taskfy__")):
+        if self._mode != "plan" and name.startswith("mcp__taskfy__") and self._may(name.removeprefix("mcp__taskfy__"), tool_input):
             self.answer(request_id, "allow")
             return
         if name == "AskUserQuestion":
@@ -229,6 +261,10 @@ class ClaudeAgent:
         else:
             title, detail = tool_title(name, tool_input), tool_detail(tool_input)
             options = (Option("allow", "Permitir"), Option("deny", "Recusar", allow=False))
+            if self._mode != "plan" and (rules := lasting_rules(name, request)):
+                self._rules[request_id] = rules
+                options = (options[0], Option("always", "Permitir nesta conversa"), options[1])
+                detail = f"{detail}\n\n“Permitir nesta conversa” vale para: {rules_text(rules)}".strip()
         self._emit(PermissionAsked(request_id, title, detail, options))
 
     def _said(self, message: dict) -> None:
@@ -260,6 +296,8 @@ class ClaudeAgent:
             error = str(message.get("result") or "") or "\n".join(map(str, message.get("errors") or []))
             error = error or "O Claude Code não concluiu a resposta."
         login = needs_login(error)
+        if error and self._over and not login:
+            error = self._over
         if login:
             error = "Entre com a sua conta Claude para usar o Claude Code aqui."
         self._emit(TurnFinished(usage, True, error, self._stopping, login))
@@ -287,9 +325,6 @@ _VERBS = {
     "mcp__taskfy__criar_tarefa": "Criar tarefa no Taskfy",
     "mcp__taskfy__concluir_tarefa": "Concluir tarefa no Taskfy",
     "mcp__taskfy__listar_tarefas": "Ver tarefas do Taskfy",
-    "mcp__taskfy__buscar_notas": "Procurar notas do Obsidian",
-    "mcp__taskfy__ler_nota": "Ler nota do Obsidian",
-    "mcp__taskfy__escrever_nota": "Escrever nota no Obsidian",
     "mcp__taskfy__reagendar_tarefa": "Mudar o dia de uma tarefa",
     "mcp__taskfy__listar_cadernos": "Ver os Cadernos",
     "mcp__taskfy__ler_caderno": "Ler um Caderno",
@@ -329,8 +364,41 @@ _VERBS = {
     "mcp__taskfy__mudar_aparencia": "Mudar a aparência",
     "mcp__taskfy__mudar_ajuste": "Mudar um ajuste",
     "mcp__taskfy__mudar_voz": "Mudar a voz da IA",
-    **{f"mcp__taskfy__{name}": title for name, title in (TITLES | GOOGLE_TITLES).items()},
+    **{f"mcp__taskfy__{name}": title for name, title in (TITLES | CARE_TITLES | GOOGLE_TITLES | NOTE_TITLES | SCHEDULE_TITLES | SCREEN_TITLES | STUDY_TITLES).items()},
 }
+
+
+def lasting_rules(name: str, request: dict) -> list[dict]:
+    """What Claude Code suggests to allow until the conversation closes. Nothing for what deletes or sends."""
+    if name in ONE_BY_ONE or request.get("suppressAlwaysAllowRule") or request.get("suppress_always_allow_rule"):
+        return []
+    if name.startswith("mcp__"):
+        return [{"toolName": name}]
+    rules = [
+        {key: str(rule[key]) for key in ("toolName", "ruleContent") if rule.get(key)}
+        for item in request.get("permission_suggestions") or []
+        if isinstance(item, dict) and item.get("type") == "addRules" and item.get("behavior", "allow") == "allow"
+        for rule in item.get("rules") or []
+        if isinstance(rule, dict) and rule.get("toolName")
+    ]
+    asked = {rule.removesuffix(":*)").casefold() for rule in ALWAYS_ASK}
+    for rule in rules:
+        text = f"{rule['toolName']}({rule.get('ruleContent', '')}".casefold()
+        shell = rule["toolName"] in {"Bash", "PowerShell"}
+        if shell and ("ruleContent" not in rule or any(text.startswith(start) for start in asked)):
+            return []
+    return rules
+
+
+def rules_text(rules: list[dict]) -> str:
+    return "; ".join(rule.get("ruleContent") or tool_title(rule["toolName"], {}) for rule in rules)
+
+
+def _rule_path(path: str) -> str:
+    """A file as the rules of Claude Code write it: //d/Aulas/a.mp4, with what they take as a pattern escaped."""
+    drive, _, rest = path.replace("\\", "/").partition(":")
+    whole = f"//{drive.lower()}{rest}" if rest else f"/{path}"
+    return re.sub(r"([*?\[\]!()])", r"\\\1", whole)
 
 
 def needs_login(error: str) -> bool:

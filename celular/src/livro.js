@@ -4,6 +4,27 @@ import JSZip from 'jszip'
 const IMAGES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', bmp: 'image/bmp' }
 const extension = (name) => name.split('.').pop().toLowerCase()
 
+// Um arquivo pequeno pode virar gigabytes ao abrir. São os mesmos limites do computador.
+const MOST_TEXT = 50_000_000
+const MOST_PICTURE = 60_000_000
+
+/** Um arquivo de dentro do ZIP. O tamanho que ele diz ter não é confiável, então a conta é feita enquanto ele abre. */
+export function unpack(file, limit) {
+  return new Promise((resolve, reject) => {
+    const pieces = []
+    let size = 0
+    const stream = file.internalStream('uint8array')
+    stream.on('data', (piece) => {
+      size += piece.length
+      if (size <= limit) return pieces.push(piece)
+      stream.pause()
+      pieces.length = 0
+      return reject(new Error('Grande demais.'))
+    }).on('error', reject).on('end', () => resolve(new Blob(pieces))).resume()
+  })
+}
+const unpackText = async (file) => (await unpack(file, MOST_TEXT)).text()
+
 /** O texto do livro em partes: [texto, lugar]. Serve para as fontes dos cadernos. */
 export async function readTexts(name, data) {
   const kind = extension(name)
@@ -13,8 +34,12 @@ export async function readTexts(name, data) {
   const book = await openBook(name, data)
   try {
     const found = []
+    let size = 0
     for (let index = 0; index < book.count; index += 1) {
-      found.push([await book.text(index), `${kind === 'pdf' ? 'p.' : 'parte'} ${index + 1}`])
+      const text = await book.text(index)
+      size += text.length
+      if (size > MOST_TEXT) throw new Error('Este arquivo tem texto demais para um caderno.')
+      found.push([text, `${kind === 'pdf' ? 'p.' : 'parte'} ${index + 1}`])
     }
     return found
   } finally {
@@ -25,7 +50,7 @@ export async function readTexts(name, data) {
 async function readWord(data) {
   try {
     const zip = await JSZip.loadAsync(data)
-    const paragraphs = named(parseXml(await zip.file('word/document.xml').async('string')), 'p')
+    const paragraphs = named(parseXml(await unpackText(zip.file('word/document.xml'))), 'p')
     return paragraphs.map((item) => named(item, 't').map((node) => node.textContent).join('')).join('\n\n')
   } catch (error) {
     throw new Error('Este documento está danificado ou protegido.', { cause: error })
@@ -112,7 +137,7 @@ async function openComic(data) {
   return {
     count: names.length, pages: true, close: kept.clear,
     async show(index) {
-      const blob = new Blob([await zip.file(names[index]).async('arraybuffer')], { type: IMAGES[extension(names[index])] })
+      const blob = new Blob([await unpack(zip.file(names[index]), MOST_PICTURE)], { type: IMAGES[extension(names[index])] })
       kept.clear()
       const image = new Image()
       image.src = kept.make(blob)
@@ -171,7 +196,7 @@ const named = (root, name) => [...root.getElementsByTagNameNS('*', name)]
 
 async function openEpub(data) {
   const zip = await JSZip.loadAsync(data)
-  const read = (name) => zip.file(name)?.async('string')
+  const read = async (name) => { const file = zip.file(name); return file ? unpackText(file) : undefined }
   if (zip.file('META-INF/encryption.xml') && zip.file('META-INF/rights.xml')) throw new Error('Protegido.')
   const root = named(parseXml(await read('META-INF/container.xml')), 'rootfile')[0].getAttribute('full-path')
   const book = parseXml(await read(root))
@@ -193,7 +218,7 @@ async function openEpub(data) {
       const image = async (target) => {
         const name = resolvePath(chapters[index], target)
         const file = zip.file(name)
-        return file && IMAGES[extension(name)] ? kept.make(new Blob([await file.async('arraybuffer')], { type: IMAGES[extension(name)] })) : null
+        return file && IMAGES[extension(name)] ? kept.make(new Blob([await unpack(file, MOST_PICTURE)], { type: IMAGES[extension(name)] })) : null
       }
       return cleanChapter(await read(chapters[index]), image)
     },

@@ -5,10 +5,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
+import sys
 import time
 import webbrowser
 from collections.abc import Callable
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from taskfy.core.errors import ValidationError
@@ -17,6 +18,14 @@ PAGE = (
     '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Taskfy</title>'
     '<body style="font:18px sans-serif;margin:4rem">{}</body></html>'
 )
+
+
+class _Server(ThreadingHTTPServer):
+    """One thread for each visit, so that a silent one does not keep the browser of the person waiting."""
+
+    daemon_threads = True
+    # On Windows, reusing the address would let another program share the port.
+    allow_reuse_address = not sys.platform.startswith("win")
 
 
 def ask_browser(
@@ -28,6 +37,8 @@ def ask_browser(
     answers: list[dict] = []
 
     class Callback(BaseHTTPRequestHandler):
+        timeout = 5
+
         def do_GET(self) -> None:  # noqa: N802
             parts = urlsplit(self.path)
             query = {name: values[0] for name, values in parse_qs(parts.query).items()}
@@ -49,9 +60,9 @@ def ask_browser(
             """The address has the code of the sign in, which must not go to a log."""
 
     try:
-        server = HTTPServer(("127.0.0.1", port), Callback)
+        server = _Server(("127.0.0.1", port), Callback)
     except OSError:
-        server = HTTPServer(("127.0.0.1", 0), Callback)
+        server = _Server(("127.0.0.1", 0), Callback)
     with server:
         server.timeout = 0.5
         redirect = f"http://127.0.0.1:{server.server_port}/callback"

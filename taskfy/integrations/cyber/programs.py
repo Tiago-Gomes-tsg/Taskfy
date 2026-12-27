@@ -15,6 +15,7 @@ import psutil
 
 from taskfy.core.cyber.lessons import LABS, Lab, Program
 from taskfy.core.errors import ValidationError
+from taskfy.core.file_validation import is_far
 from taskfy.integrations.cyber.windows import NO_WINDOW
 
 OPENHACK_PORT = 6969
@@ -153,7 +154,7 @@ def stop_lab(lab: Lab) -> None:
 
 def openhack_command(chosen: str) -> list[str]:
     """How to start it: an executable, or a folder with its source already built, which needs Bun."""
-    path = Path(chosen) if chosen else None
+    path = Path(chosen) if chosen and not is_far(chosen) else None
     if path and path.is_file():
         return [str(path)]
     if path and (path / "bin" / "openhack").is_file() and (path / "dist" / "cli.js").is_file():

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -10,12 +11,13 @@ from PySide6.QtSvg import QSvgRenderer
 from taskfy.app.config import project_root
 from taskfy.ui.themes import theme
 
+NAME = re.compile(r"[A-Za-z0-9_-]+")  # It may come from the data, so it cannot be a path.
 SVG_DIR = project_root() / "taskfy" / "resources" / "svg"
 
 
 def svg_path(name: str) -> Path:
     path = SVG_DIR / f"{name}.svg"
-    return path if path.exists() else SVG_DIR / "tasks.svg"
+    return path if NAME.fullmatch(name) and path.exists() else SVG_DIR / "tasks.svg"
 
 
 @lru_cache(maxsize=512)

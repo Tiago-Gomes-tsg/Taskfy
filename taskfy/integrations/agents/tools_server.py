@@ -12,32 +12,40 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
-from pathlib import Path
 
 from taskfy import __version__
 from taskfy.app.config import AppConfig
 from taskfy.core.errors import TaskfyError, ValidationError
 from taskfy.core.quick_add import parse_quick_task
-from taskfy.core.time_utils import format_moment
+from taskfy.core.time_utils import format_due
 from taskfy.core.tools import health
-from taskfy.core.vault import Vault
 from taskfy.integrations.agents import bridge
-from taskfy.integrations.agents.tools_format import flag, number, text, tool
-from taskfy.integrations.agents.tools_google import CHANGES, FREE_SETTING, GoogleTools
+from taskfy.integrations.agents.tools_care import TOOLS as CARE
+from taskfy.integrations.agents.tools_care import CareTools
+from taskfy.integrations.agents.tools_format import flag, number, part, text, tool
 from taskfy.integrations.agents.tools_google import TOOLS as GOOGLE
+from taskfy.integrations.agents.tools_google import GoogleTools
 from taskfy.integrations.agents.tools_more import TOOLS as MORE
 from taskfy.integrations.agents.tools_more import MoreTools
+from taskfy.integrations.agents.tools_notes import TOOLS as NOTES
+from taskfy.integrations.agents.tools_notes import NoteTools
+from taskfy.integrations.agents.tools_schedule import TOOLS as SCHEDULE
+from taskfy.integrations.agents.tools_schedule import ScheduleTools
+from taskfy.integrations.agents.tools_screen import IMAGE
+from taskfy.integrations.agents.tools_screen import TOOLS as SCREEN
+from taskfy.integrations.agents.tools_study import HARMLESS as STUDY_HARMLESS
+from taskfy.integrations.agents.tools_study import TOOLS as STUDY
+from taskfy.integrations.agents.tools_study import StudyTools
 from taskfy.integrations.system import probe
 
 FLAG = "--agent-tools"
 VAULT_SETTING = "agent.vault"
-PART = 12_000  # Characters of a book or notebook given at a time.
 SCREENS = {
     "hoje": "dashboard", "agenda": "google", "tarefas": "tasks", "calendario": "calendar", "foco": "focus", "relatorios": "reports",
-    "estudar": "study", "cadernos": "notebooks", "estante": "bookshelf", "musica": "music", "anime": "anime",
+    "estudar": "study", "cronograma": "schedule", "cadernos": "notebooks", "notas": "notes", "estante": "bookshelf", "musica": "music", "anime": "anime",
     "mundo": "world", "academia": "gym", "financas": "money", "github": "github", "rotinas": "routines", "agente": "agent", "conta": "account", "backup": "backup", "lixeira": "trash",
-    "arquivos": "files", "aparelhos": "devices", "celular": "phone", "tela remota": "remote", "oficina": "workshop", "ferramentas": "tools", "camera": "camera",
-    "seguranca": "security", "jogos": "games", "papeis de parede": "wallpapers", "spotify": "spotify", "discord e obs": "live", "casa": "home",
+    "arquivos": "files", "aparelhos": "devices", "celular": "phone", "tela remota": "remote", "oficina": "workshop", "ferramentas": "tools", "manutencao": "care", "camera": "camera",
+    "seguranca": "security", "ciberseguranca": "cyber", "jogos": "games", "papeis de parede": "wallpapers", "spotify": "spotify", "discord e obs": "live", "casa": "home",
     "configuracoes": "settings",
 }  # fmt: skip
 # Privacy, permissions and the locks of the self-improvement are not here: only the person changes them.
@@ -52,13 +60,6 @@ ADJUSTMENTS = {
 }
 POWER_ACTIONS = {"bloquear": "lock", "suspender": "sleep", "reiniciar": "restart", "desligar": "shutdown"}
 KINDS = {"livro": "book", "musica": "music", "video": "video", "imagem": "image", "documento": "document"}
-
-
-def _part(text: str, start: int) -> str:
-    start = max(0, int(start))
-    end = start + PART
-    more = f"\n\n[Continua. Para a próxima parte, use inicio={end}.]" if len(text) > end else ""
-    return (text[start:end] or "Não há mais texto.") + more
 
 
 TOOLS = [
@@ -85,22 +86,7 @@ TOOLS = [
         ("id",),
         id={"type": "integer", "description": "Id mostrado por listar_tarefas"},
     ),
-    tool(
-        "buscar_notas",
-        "Procura notas no Obsidian. Sem texto, mostra as mais recentes.",
-        True,
-        texto=text("Palavras que a nota deve ter"),
-    ),
-    tool("ler_nota", "Lê uma nota do Obsidian.", True, ("nota",), nota=text("Caminho da nota no cofre")),
-    tool(
-        "escrever_nota",
-        "Cria, completa ou substitui uma nota do Obsidian em Markdown, com links [[assim]].",
-        False,
-        ("nota", "texto"),
-        nota=text("Caminho da nota no cofre, como Ideias/App"),
-        texto=text("Conteúdo"),
-        modo=text("O que fazer se a nota existir", "criar", "acrescentar", "substituir"),
-    ),
+    *NOTES,
     tool(
         "reagendar_tarefa",
         "Muda o dia de uma tarefa do Taskfy.",
@@ -278,26 +264,32 @@ TOOLS = [
     tool("mudar_voz", "Muda a voz com que você fala no computador e no celular. Só o que vier muda. Sem nada, conta como ela está.", False,
          velocidade=number("De 50 a 200 por cento. O normal é 100"), tom=number("De 0, grave, a 100, agudo. O normal é 50"),
          robo=number("De 0, quase uma pessoa, a 100, só máquina. O normal é 100")),
+    *SCREEN,
     *MORE,
     *GOOGLE,
+    *SCHEDULE,
+    *STUDY,
+    *CARE,
 ]  # fmt: skip
 IN_WINDOW = frozenset(
     ("listar_musicas", "tocar_musica", "controlar_musica", "ajustar_som", "listar_programas", "abrir_programa")
     + ("listar_janelas", "mostrar_janela", "fechar_janela", "listar_jogos", "abrir_jogo")
     + ("listar_papeis_de_parede", "trocar_papel_de_parede", "foco", "abrir_tela", "energia")
-    + ("listar_aparelhos", "baixar_arquivo", "abrir_arquivo", "abrir_site", "abrir_livro", "assistir_anime")
+    + ("listar_aparelhos", "baixar_arquivo", "abrir_arquivo", "abrir_site", "abrir_livro", "assistir_anime", "usar_material")
     + ("mudar_aparencia", "mudar_ajuste", "listar_rotinas", "usar_rotina", "tocar_celular", "copiar_para_o_celular")
+    + ("ver_tela", "usar_mouse", "usar_teclado")
 )
 # These change nothing that is lost, so Claude Code does not stop to ask. The others wait for the user's yes.
+# A routine asks when it touches the microphone, a recording or the house: see `AgentService._may`.
 HARMLESS = (
     "tocar_musica", "controlar_musica", "ajustar_som", "abrir_programa", "mostrar_janela", "abrir_jogo",
     "trocar_papel_de_parede", "foco", "abrir_tela", "abrir_livro", "assistir_anime", "mudar_aparencia",
-    "usar_rotina", "tocar_celular", "mudar_voz",
+    "tocar_celular", "mudar_voz", "lembrar",
 )  # fmt: skip
-FREE = tuple(tool["name"] for tool in TOOLS if tool["annotations"]["readOnlyHint"]) + HARMLESS
+FREE = tuple(tool["name"] for tool in TOOLS if tool["annotations"]["readOnlyHint"]) + HARMLESS + STUDY_HARMLESS
 
 
-class ToolBox(MoreTools, GoogleTools):
+class ToolBox(MoreTools, GoogleTools, NoteTools, StudyTools, CareTools, ScheduleTools):
     def __init__(self, services):
         self.services = services
 
@@ -307,12 +299,6 @@ class ToolBox(MoreTools, GoogleTools):
         if name in IN_WINDOW:
             return bridge.ask(name, arguments)
         return getattr(self, name)(**arguments)
-
-    def _vault(self) -> Vault:
-        folder = self.services.settings_service.get(VAULT_SETTING)
-        if not folder:
-            raise ValidationError("Nenhum cofre do Obsidian foi escolhido no Taskfy (Agente, Conexões).")
-        return Vault(Path(folder))
 
     def mudar_voz(self, velocidade: int | None = None, tom: int | None = None, robo: int | None = None) -> str:
         voice = self.services.voice_service
@@ -329,7 +315,7 @@ class ToolBox(MoreTools, GoogleTools):
             tasks = [task for task in tasks if (task.status in closed) == (situacao == "concluidas")]
         lines = []
         for task in tasks[:100]:
-            due = format_moment(task.due_datetime or task.end_datetime)
+            due = format_due(task)
             lines.append(f"{task.id}. {task.title} [{task.status}]" + (f", prazo {due}" if due else ""))
         return "\n".join(lines) or "Nenhuma tarefa encontrada."
 
@@ -345,19 +331,9 @@ class ToolBox(MoreTools, GoogleTools):
     def concluir_tarefa(self, id: int) -> str:  # noqa: A002
         return f"Tarefa concluída: {self.services.task_service.complete_task(int(id)).title}"
 
-    def buscar_notas(self, texto: str = "") -> str:
-        found = self._vault().search(texto)
-        return "\n".join(f"{name}: {line}" for name, line in found) or "Nenhuma nota encontrada."
-
-    def ler_nota(self, nota: str) -> str:
-        return self._vault().read(nota)
-
-    def escrever_nota(self, nota: str, texto: str, modo: str = "criar") -> str:
-        return f"Nota salva: {self._vault().write(nota, texto, modo)}"
-
     def reagendar_tarefa(self, id: int, dia: str) -> str:  # noqa: A002
         task = self.services.task_service.reschedule(int(id), date.fromisoformat(dia) if dia.strip() else None)
-        due = format_moment(task.due_datetime or task.end_datetime)
+        due = format_due(task)
         return f"{task.title}: " + (f"prazo {due}" if due else "sem prazo")
 
     # Study
@@ -366,16 +342,16 @@ class ToolBox(MoreTools, GoogleTools):
         service = self.services.notebook_service
         lines = []
         for item in service.list_notebooks():
-            sources = ", ".join(source.title for source in service.sources(item.id))
+            sources = ", ".join(source.title for source in service.sources(item.id) if source.for_ai)
             lines.append(f"{item.id}. {item.name}: {sources or 'sem fontes'}")
         return "\n".join(lines) or "Nenhum Caderno ainda."
 
     def ler_caderno(self, id: int, inicio: int = 0) -> str:  # noqa: A002
         service = self.services.notebook_service
         notebook = service.get(int(id))
-        parts = [f"[{item.title}{', ' + item.place if item.place else ''}] {item.text}" for item in service.passages(notebook.id)]
-        parts += [f"[Nota: {entry.title}] {entry.body}" for entry in service.entries(notebook.id)]
-        return _part("\n\n".join(parts) or "Este Caderno está vazio.", inicio)
+        parts = [f"[{item.title}{', ' + item.place if item.place else ''}] {item.text}" for item in service.passages(notebook.id, for_ai=True)]
+        parts += [f"[Nota: {entry.title}] {entry.body}" for entry in service.entries(notebook.id, for_ai=True)]
+        return part("\n\n".join(parts) or "Este Caderno está vazio.", inicio)
 
     def anotar_no_caderno(self, caderno: str, titulo: str, texto: str) -> str:
         service = self.services.notebook_service
@@ -407,14 +383,14 @@ class ToolBox(MoreTools, GoogleTools):
         return "\n".join(lines) or "Nenhum livro encontrado."
 
     def ler_livro(self, id: int, inicio: int = 0) -> str:  # noqa: A002
-        return _part(self.services.book_service.read_text(int(id), None), inicio)
+        return part(self.services.book_service.read_text(int(id), None), inicio)
 
     # Files and computer
 
     def buscar_arquivos(self, busca: str = "", tipo: str = "") -> str:
         link = self.services.link
         names = {device.device_id: device.name for device in link.devices()}
-        items = link.library.items(search=busca, kind=KINDS.get(tipo, ""))
+        items = self.services.material_service.open_to_ai(link.library.items(search=busca, kind=KINDS.get(tipo, "")))
         lines = []
         for item in items[:80]:
             places = [f"este computador ({c.path})" if c.path else names.get(c.device_id, "outro aparelho") for c in item.copies]
@@ -428,9 +404,9 @@ class ToolBox(MoreTools, GoogleTools):
         return "\n".join([health.summary(checks), *(f"- {check.title}: {check.value}. {check.advice}".rstrip(" .") for check in checks)])
 
 
-def needs_yes(name: str, settings) -> bool:
-    """Whether the person has to agree before the tool runs. Read each time, so turning the choice off is immediate."""
-    return name not in FREE and not (name in CHANGES and settings.get_bool(FREE_SETTING))
+def needs_yes(name: str) -> bool:
+    """Whether the open window is asked before the tool runs. It knows the mode, and what the person already allowed."""
+    return name not in FREE
 
 
 def respond(message: dict, call: Callable[[str, dict], str]) -> dict | None:
@@ -454,7 +430,11 @@ def respond(message: dict, call: Callable[[str, dict], str]) -> dict | None:
             text = call(str(params.get("name")), params.get("arguments") or {})
         except (TaskfyError, TypeError, ValueError, OSError) as exc:
             text, failed = str(exc), True
-        result = {"content": [{"type": "text", "text": text}], "isError": failed}
+        content = [{"type": "text", "text": text}]
+        if not failed and text.startswith(IMAGE):
+            data, _line, text = text.removeprefix(IMAGE).partition("\n")
+            content = [{"type": "image", "data": data, "mimeType": "image/jpeg"}, {"type": "text", "text": text}]
+        result = {"content": content, "isError": failed}
     else:
         error = {"code": -32601, "message": "Método não encontrado."}
         return {"jsonrpc": "2.0", "id": message["id"], "error": error}
@@ -484,7 +464,7 @@ def main() -> int:
     def call(name: str, arguments: dict) -> str:
         if not toolbox:
             toolbox.append(ToolBox(build_services(AppConfig.load())))
-        if os.environ.get(bridge.QUESTIONS) and needs_yes(name, toolbox[0].services.settings_service):
+        if os.environ.get(bridge.QUESTIONS) and needs_yes(name):
             bridge.ask(name, arguments, bridge.QUESTIONS)  # Refused, it raises, and nothing is done.
         return toolbox[0].call(name, arguments)
 

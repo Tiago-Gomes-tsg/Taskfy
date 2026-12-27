@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -8,6 +10,13 @@ from taskfy.app.config import project_root
 from taskfy.core.errors import NotFoundError, ValidationError
 from taskfy.core.models.entities import GymExercise, GymItem, GymSet, GymWorkout
 from taskfy.core.repositories.gym_repository import GymRepository
+from taskfy.core.services.achievement_service import (
+    Achievement,
+    AchievementService,
+    Fix,
+    Measure,
+    number_text,
+)
 from taskfy.core.text import fold
 from taskfy.core.time_utils import local_day, local_today, utc_now_iso
 
@@ -17,6 +26,10 @@ MUSCLES = ("Peito", "Costas", "Ombros", "Bíceps", "Tríceps", "Pernas", "Glúte
 KINDS = {"weight": "Carga e repetições", "reps": "Só repetições", "time": "Tempo"}
 MAX_WEIGHT = 1000
 MAX_REPS = {"weight": 1000, "reps": 1000, "time": 6 * 3600}
+STEP = 2.5  # The usual next load, in kilos.
+MAX_PHOTO = 300_000  # Bytes. The screens make it smaller than this.
+TRAINED = (1, 10, 25, 50, 100, 200, 300, 500, 1000)  # Days.
+LIFTED = (1, 10, 50, 100, 250, 500, 1000)  # Tonnes.
 RELIABLE_REPS = 12  # Above this the estimate of the greatest load is too far from reality.
 
 
@@ -32,6 +45,15 @@ class Day:
 
 
 @dataclass(frozen=True, slots=True)
+class Best:
+    """The greatest load of an exercise in one day, done in a set or written by hand. Or repetitions, or seconds."""
+
+    day: date
+    value: float
+    moment: str
+
+
+@dataclass(frozen=True, slots=True)
 class Week:
     days: int
     sets: int
@@ -42,8 +64,19 @@ class Week:
 class GymService:
     """The rules here are repeated in celular/src/academia.js, for the phone."""
 
-    def __init__(self, gym: GymRepository):
+    def __init__(self, gym: GymRepository, achievements: AchievementService):
         self.gym = gym
+        self.achievements = achievements
+        achievements.add_source("gym", self.earned, self.undo)
+        for key, title, unit, value, kind in (
+            ("gym.load", "Carga", "kg", self._record, "weight"),
+            ("gym.reps", "Repetições em uma série", "", self._record, "reps"),
+            ("gym.days", "Dias treinados", "dias", lambda _name: len({local_day(item.done_at) for item in gym.sets()}), ""),
+            ("gym.sets", "Séries feitas", "séries", lambda _name: len(gym.sets()), ""),
+            ("gym.volume", "Peso levantado, carga × repetições", "kg", lambda _name: _lifted(gym.sets()), ""),
+        ):
+            subjects = (lambda k=kind: [item.name for item in self.exercises() if item.kind == k]) if kind else None
+            achievements.add_measure(Measure(key, "gym", title, unit, value, subjects))
 
     # Exercises
 
@@ -57,7 +90,13 @@ class GymService:
         return found
 
     def save_exercise(
-        self, name: str, muscle: str, kind: str = "weight", rest_seconds: int = 90, exercise_id: int | None = None
+        self,
+        name: str,
+        muscle: str,
+        kind: str = "weight",
+        rest_seconds: int = 90,
+        exercise_id: int | None = None,
+        notes: str | None = None,
     ) -> int:
         name = _name(name)
         if kind not in KINDS or muscle not in MUSCLES:
@@ -67,10 +106,18 @@ class GymService:
             if not same.archived_at or exercise_id is not None:
                 raise ValidationError("Já existe um exercício com esse nome.")
             exercise_id = same.id  # It comes back with its history.
-        if exercise_id is not None and self.exercise(exercise_id).kind != kind and self.gym.sets(exercise_id):
-            raise ValidationError("O tipo de medida não muda depois de registrar séries. Crie outro exercício.")
+        if notes is not None and len(notes) > 500:
+            raise ValidationError("A anotação pode ter até 500 letras.")
+        if exercise_id is not None:
+            before = self.exercise(exercise_id)
+            if before.kind != kind and self._used(exercise_id):
+                raise ValidationError("O tipo de medida não muda depois de registrar séries ou cargas. Crie outro exercício.")
+            if before.name != name:
+                self.achievements.rename_subject("gym", before.name, name)
+        more = {} if notes is None else {"notes": notes.strip()}
         return self.gym.save_exercise(
             exercise_id,
+            **more,
             name=name,
             muscle=muscle,
             kind=kind,
@@ -85,7 +132,7 @@ class GymService:
 
     def remove_exercise(self, exercise_id: int) -> bool:
         """Out of the list and of the workouts. True when it was kept hidden, because it has history."""
-        used = bool(self.gym.sets(exercise_id))
+        used = self._used(exercise_id)
         if used:
             for workout in self.gym.workouts():
                 for item in self.gym.items(workout.id):
@@ -95,6 +142,27 @@ class GymService:
         else:
             self.gym.delete_exercise(exercise_id)
         return used
+
+    def _used(self, exercise_id: int) -> bool:
+        return bool(self.gym.sets(exercise_id) or self.gym.loads(exercise_id))
+
+    def photos(self) -> dict[int, bytes]:
+        """By exercise. One that arrived broken from another device is left out."""
+        found = {}
+        for exercise_id, image in self.gym.photos().items():
+            try:
+                found[exercise_id] = base64.b64decode(image, validate=True)
+            except (binascii.Error, ValueError):
+                continue
+        return found
+
+    def set_photo(self, exercise_id: int, jpeg: bytes | None) -> None:
+        if jpeg is None:
+            self.gym.delete_photo(exercise_id)
+            return
+        if not jpeg.startswith(b"\xff\xd8\xff") or len(jpeg) > MAX_PHOTO:
+            raise ValidationError("Não foi possível usar esta foto.")
+        self.gym.save_photo(self.exercise(exercise_id).id, base64.b64encode(jpeg).decode())
 
     # Workouts
 
@@ -178,6 +246,106 @@ class GymService:
         limit = before or local_today()
         return next((item for item in reversed(self.history(exercise_id)) if item.day < limit), None)
 
+    def guess(self, exercise_id: int, plan_reps: int = 0) -> tuple[float, int]:
+        """Load and repetitions to start the next set with."""
+        if done := self.today().get(exercise_id):
+            return done[-1].weight, done[-1].reps
+        last = self.last_time(exercise_id)
+        weight, reps = (last.sets[0].weight, last.sets[0].reps) if last else (0, plan_reps)
+        loads = self.gym.loads(exercise_id)
+        if loads and (not last or loads[-1].day > last.day.isoformat()):
+            weight = loads[-1].weight
+        return weight, reps
+
+    def suggestion(self, item: GymItem) -> float | None:
+        """A greater load, when everything that was planned was done the last time."""
+        last = self.last_time(item.exercise_id)
+        if not last or self.exercise(item.exercise_id).kind != "weight" or not last.best:
+            return None
+        full = [done for done in last.sets if done.weight == last.best and done.reps >= item.reps]
+        if len(full) < item.sets or last.best + STEP > MAX_WEIGHT or self.guess(item.exercise_id)[0] > last.best:
+            return None
+        return last.best + STEP
+
+    # Loads
+
+    def set_load(self, exercise_id: int, weight: float) -> None:
+        """Write the load of today by hand, without a set."""
+        if self.exercise(exercise_id).kind != "weight":
+            raise ValidationError("Este exercício não usa carga.")
+        weight, today = _result("weight", 1, weight)["weight"], local_today().isoformat()
+        if not weight:
+            raise ValidationError("Informe a carga.")
+        now = next((item for item in self.gym.loads(exercise_id) if item.day == today), None)
+        self.gym.save_load(now.id if now else None, exercise_id=exercise_id, day=today, weight=weight)
+
+    def bests(self) -> dict[int, list[Best]]:
+        """The best of each day, by exercise, from the oldest to the newest."""
+        kinds = {item.id: item.kind for item in self.gym.exercises()}
+        found: dict[int, dict[date, Best]] = {key: {} for key in kinds}
+        for item in self.gym.sets():
+            day = local_day(item.done_at)
+            value = item.weight if kinds[item.exercise_id] == "weight" else item.reps
+            days = found[item.exercise_id]
+            if day and (day not in days or value > days[day].value):
+                days[day] = Best(day, value, item.done_at)
+        for item in self.gym.loads():
+            day, days = date.fromisoformat(item.day), found[item.exercise_id]
+            if day not in days or item.weight > days[day].value:
+                # Only the day matters when it was written later than that.
+                moment = item.created_at if local_day(item.created_at) == day else _start_of(day)
+                days[day] = Best(day, item.weight, moment)
+        return {key: [days[day] for day in sorted(days)] for key, days in found.items() if days}
+
+    def _record(self, name: str) -> float:
+        found = next((item for item in self.gym.exercises() if fold(item.name) == fold(name)), None)
+        return max((item.value for item in self.bests().get(found.id, [])), default=0) if found else 0
+
+    # Achievements
+
+    def earned(self) -> list[Achievement]:
+        """Each day in which an exercise passed its record, and the round numbers of training."""
+        exercises, found = {item.id: item for item in self.gym.exercises()}, []
+        for exercise_id, days in self.bests().items():
+            exercise, record, before = exercises[exercise_id], days[0].value, days[0].value
+            for best in days[1:]:
+                if best.value > record:
+                    found.append(_new_record(exercise, best, record, before))
+                    record = best.value
+                before = best.value
+        sets = self.gym.sets()
+        days, lifted, steps, loads = set(), 0.0, list(TRAINED), list(LIFTED)
+        for item in sets:
+            days.add(local_day(item.done_at))
+            lifted += item.weight * item.reps
+            if steps and len(days) >= steps[0]:
+                count = steps.pop(0)
+                title = "Primeiro treino" if count == 1 else f"{number_text(count)} treinos"
+                found.append(Achievement(f"gym.days.{count}", "gym", title, "Dias diferentes com séries feitas", item.done_at))
+            while loads and lifted >= loads[0] * 1000:
+                count = loads.pop(0)
+                title = f"{number_text(count)} tonelada{'s' if count > 1 else ''}"
+                found.append(Achievement(f"gym.lifted.{count}", "gym", title, "Peso levantado, somando todas as séries", item.done_at))
+        return found
+
+    def undo(self, item: Achievement, value: float | None = None) -> None:
+        """Correct what made a record: every set and load of that day with the wrong value gets the right one."""
+        _gym, _record, key, day = item.mark.split(".")
+        exercise, day = self.exercise(int(key)), date.fromisoformat(day)
+        wrong = next((best.value for best in self.bests().get(exercise.id, []) if best.day == day), None)
+        value = item.fix.value if value is None else value
+        weighs = exercise.kind == "weight"
+        right = _result(exercise.kind, 1 if weighs else int(value), value if weighs else 0)
+        for done in self.gym.sets(exercise.id):
+            if local_day(done.done_at) == day and (done.weight if weighs else done.reps) == wrong:
+                self.gym.save_set(done.id, **({"weight": right["weight"]} if weighs else {"reps": right["reps"]}))
+        for load in self.gym.loads(exercise.id):
+            if weighs and load.day == day.isoformat() and load.weight == wrong:
+                if right["weight"] and right["weight"] != item.fix.value:
+                    self.gym.save_load(load.id, weight=right["weight"])
+                else:
+                    self.gym.delete_load(load.id)  # Back to what it was, as if it had not been written.
+
     # Progress
 
     def history(self, exercise_id: int) -> list[Day]:
@@ -200,6 +368,28 @@ class GymService:
                 volume += item.weight * item.reps
         ordered = sorted(muscles.items(), key=lambda pair: (-pair[1], pair[0]))
         return Week(len({local_day(item.done_at) for item in done}), len(done), volume, ordered)
+
+
+def _new_record(exercise: GymExercise, best: Best, record: float, before: float) -> Achievement:
+    weighs = exercise.kind == "weight"
+
+    def text(value: float) -> str:
+        return weight_text(value) if weighs else set_text(exercise.kind, 0, int(value))
+
+    label = {"weight": "Carga certa", "reps": "Repetições certas", "time": "Tempo certo, em segundos"}[exercise.kind]
+    return Achievement(
+        mark=f"gym.record.{exercise.id}.{best.day.isoformat()}",
+        area="gym",
+        title=f"{exercise.name}: {text(best.value)}",
+        detail=f"{text(best.value - record)} acima do recorde anterior, de {text(record)}",
+        earned_at=best.moment,
+        undo=f"O que foi anotado com {text(best.value)} em {best.day:%d/%m} passa para o valor certo.",
+        fix=Fix(label, before, "kg" if weighs else ""),
+    )
+
+
+def _lifted(sets: list[GymSet]) -> float:
+    return sum(item.weight * item.reps for item in sets)
 
 
 def _name(name: str) -> str:

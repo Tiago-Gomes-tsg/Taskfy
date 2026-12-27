@@ -8,11 +8,15 @@ from time import perf_counter
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from taskfy.core.errors import ValidationError
+from taskfy.core.errors import IntegrationUnavailableError, ValidationError
 from taskfy.core.models.entities import AgentMessage, AgentThread
+from taskfy.core.services.agent_service import FREE
+from taskfy.integrations.agents.claude_code import ask_rules
 from taskfy.integrations.agents.events import (
     Closed,
     Command,
+    Limit,
+    LimitsSeen,
     PermissionAsked,
     PermissionWithdrawn,
     Started,
@@ -22,8 +26,10 @@ from taskfy.integrations.agents.events import (
     ToolStarted,
     TurnFinished,
 )
+from taskfy.integrations.agents.limits import warning
 
 SHOW_EVERY_MS = 80
+WATCH_MS = 3000
 KEEP_OPEN = 2  # Each idle program holds hundreds of MB. A closed one opens again with the next message.
 
 
@@ -40,6 +46,10 @@ class Live:
     text: str = ""  # What the agent is writing now.
     asked: list[PermissionAsked] = field(default_factory=list)
     steps: dict[str, AgentMessage] = field(default_factory=dict)
+    stale: bool = False  # Something it reads when it opens has changed. It closes as soon as it is done.
+    device: str = ""  # Of the group, when the last message came from there.
+    mode: str = ""  # The one it was opened with.
+    warned: bool = False  # That the mode is not available.
 
 
 class AgentRunner(QObject):
@@ -56,19 +66,26 @@ class AgentRunner(QObject):
     state_changed = Signal(int)
     asked = Signal(int)
     finished = Signal(int, bool)  # Whether it ended by itself, without being stopped.
+    limits_changed = Signal()
+    limit_near = Signal(str)  # The plan is close to a limit, or passed it. Told once for each window.
     removed = Signal()  # Another device changed the list of conversations and projects.
 
     def __init__(self, service, parent=None):
         super().__init__(parent)
         self.service = service
+        self.device_may: Callable[[str], bool] = lambda _device: True
         self._live: dict[int, Live] = {}  # The most recently used comes last.
         self._tokens = count(1)
+        self._told: set[tuple[str, str, str]] = set()
         self._reported.connect(self._receive)
         self._changed: set[int] = set()
         self._refresh = QTimer(self)
         self._refresh.setSingleShot(True)
         self._refresh.setInterval(SHOW_EVERY_MS)
         self._refresh.timeout.connect(self._show_text)
+        self._watch = QTimer(self)
+        self._watch.setInterval(WATCH_MS)
+        self._watch.timeout.connect(self._check_allowed)
 
     def get(self, thread_id: int) -> Live | None:
         return self._live.get(thread_id)
@@ -89,11 +106,35 @@ class AgentRunner(QObject):
 
     # What the user does
 
-    def send(self, thread: AgentThread, text: str) -> None:
+    def _check_allowed(self) -> None:
+        """A conversation that is open does not go on by itself after the internet or a device lost its permission."""
+        if not self._live:
+            self._watch.stop()
+            return
+        try:
+            self.service.require_online()
+        except IntegrationUnavailableError as exc:
+            for thread_id in list(self._live):
+                self.end(thread_id, str(exc))
+            return
+        for thread_id, live in list(self._live.items()):
+            if live.device and live.busy and not self.device_may(live.device):
+                self.end(thread_id, "Parado, porque o aparelho que pediu não tem mais permissão.")
+
+    def end(self, thread_id: int, reason: str) -> None:
+        busy = self.busy(thread_id)
+        self.close(thread_id)
+        if busy:
+            self._add(thread_id, "error", reason)
+            self._end(thread_id, False)
+
+    def send(self, thread: AgentThread, text: str, device: str = "") -> None:
+        self.service.require_online()
         live = self._live.pop(thread.id, None) or self._open(thread)
         self._live[thread.id] = live
         self._add(thread.id, "user", text)
-        live.busy = True
+        live.busy, live.device = True, device
+        self._watch.start()
         live.agent.prompt(text)
         self._close_unused()
         self.state_changed.emit(thread.id)
@@ -121,9 +162,20 @@ class AgentRunner(QObject):
         self.state_changed.emit(thread_id)
 
     def set_mode(self, thread_id: int, mode: str) -> None:
+        thread = self.service.get_thread(thread_id)
+        if mode not in self.service.modes(thread.engine):
+            raise ValidationError("Esta IA não tem este modo.")
         self.service.update_thread(thread_id, mode=mode)
-        if live := self._live.get(thread_id):
+        if not (live := self._live.get(thread_id)):
+            return
+        # What always asks is told when the program opens, so another list needs it to open again.
+        same = live.engine != "claude" or (ask_rules(mode) == ask_rules(live.mode) and mode != FREE)
+        if same or live.busy:
             live.agent.set_mode(mode)
+            live.stale = live.stale or not same
+        else:
+            self.close(thread_id)
+            self.state_changed.emit(thread_id)
 
     def set_model(self, thread_id: int, model: str) -> None:
         self.service.update_thread(thread_id, model=model)
@@ -162,7 +214,9 @@ class AgentRunner(QObject):
         """Folder, instructions and plugins are read when the program opens, so it has to open again."""
         for thread in self.service.list_threads():
             affected = thread.project_id == project if project else thread.engine == engine
-            if affected and not self.busy(thread.id):
+            if affected and self.busy(thread.id):
+                self._live[thread.id].stale = True
+            elif affected:
                 self.close(thread.id)
 
     def _open(self, thread: AgentThread) -> Live:
@@ -172,7 +226,7 @@ class AgentRunner(QObject):
             with suppress(RuntimeError):  # Taskfy is closing and this object is gone.
                 self._reported.emit(thread.id, token, event)
 
-        return Live(token, thread.engine, self.service.open_agent(thread, emit))
+        return Live(token, thread.engine, self.service.open_agent(thread, emit), mode=thread.mode)
 
     def _close_unused(self) -> None:
         idle = [thread_id for thread_id, live in self._live.items() if not live.busy]
@@ -209,6 +263,8 @@ class AgentRunner(QObject):
         elif isinstance(event, PermissionWithdrawn):
             live.asked = [item for item in live.asked if item.id != event.id]
             self.state_changed.emit(thread_id)
+        elif isinstance(event, LimitsSeen):
+            self.keep_limits(event.limits)
         elif isinstance(event, TurnFinished):
             self._turn_finished(thread_id, live, event)
         elif isinstance(event, Closed):
@@ -218,9 +274,25 @@ class AgentRunner(QObject):
                 self._add(thread_id, "error", event.error or "O programa do agente fechou.")
                 self._end(thread_id, True)
 
+    def keep_limits(self, limits: tuple[Limit, ...]) -> None:
+        if self.service.keep_limits(limits):
+            self.tell_limits()
+
+    def tell_limits(self) -> None:
+        self.limits_changed.emit()
+        for item in self.service.plan_limits():
+            key = (item.kind, item.resets_at, item.state)
+            if item.state and key not in self._told:
+                self._told.add(key)
+                self.limit_near.emit(warning(item))
+
     def _started(self, thread_id: int, live: Live, event: Started) -> None:
         live.opening = False
         live.model = event.model or live.model
+        if live.mode == "auto" and event.mode == "default" and not live.warned:
+            live.warned = True
+            text = "O modo automático não está disponível agora para este modelo ou esta conta. Vou perguntar antes de agir."
+            self._add(thread_id, "error", text)
         if event.session_id:
             self.service.update_thread(thread_id, session_id=event.session_id)
         if event.models or event.commands:
@@ -239,7 +311,7 @@ class AgentRunner(QObject):
         live.busy = False
         live.asked.clear()
         live.steps.clear()
-        if event.needs_login:
+        if event.needs_login or live.stale:
             # The program that is open does not notice a sign-in made elsewhere.
             self.close(thread_id)
         self._end(thread_id, not event.stopped)

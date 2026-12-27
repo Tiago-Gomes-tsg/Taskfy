@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QVBoxLayout
 
 from taskfy.core.errors import TaskfyError
-from taskfy.core.time_utils import format_moment
+from taskfy.core.time_utils import format_due
 from taskfy.ui.components.agent_eye import AgentEye
 from taskfy.ui.components.widgets import (
     ElidedLabel,
@@ -18,6 +18,7 @@ from taskfy.ui.components.widgets import (
     toast,
 )
 from taskfy.ui.motion import Button
+from taskfy.ui.utils.outside import plain_tip
 
 # Title and explanation of each block, in the order they appear.
 BLOCKS = {
@@ -50,7 +51,7 @@ def _line(title: str, detail: str, callback) -> Button:
     line.setProperty("buttonRole", "nav")
     line.setAccessibleName(f"{title}. {detail}")
     line.setFixedHeight(28)
-    line.setToolTip(title)
+    line.setToolTip(plain_tip(title))
     name, extra = ElidedLabel(title, ""), label(detail, "Muted", wrap=False)
     layout = QHBoxLayout(line)
     layout.setContentsMargins(8, 0, 8, 0)
@@ -115,7 +116,7 @@ class TasksBlock(ListBlock):
     def refresh(self) -> None:
         self.show_lines(
             [
-                (task.title, format_moment(task.due_datetime or task.end_datetime), self._opener(task.id), task.id)
+                (task.title, format_due(task), self._opener(task.id), task.id)
                 for task in self.services.task_service.upcoming(3)
             ],
             "Nenhuma tarefa em aberto.",

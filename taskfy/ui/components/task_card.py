@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from html import escape
 
 from PySide6.QtCore import QByteArray, QMimeData, QPoint, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QDrag, QKeyEvent, QMouseEvent
+from PySide6.QtGui import QColor, QDrag, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout
 
 from taskfy.core.models.entities import Task
 from taskfy.core.recurrence import RECURRENCE_LABELS
-from taskfy.core.time_utils import format_moment, local_now, to_local
+from taskfy.core.time_utils import format_due, format_moment, local_now, to_local
 from taskfy.ui.components.widgets import (
     ElidedLabel,
     button,
@@ -21,6 +22,8 @@ from taskfy.ui.components.widgets import (
 from taskfy.ui.icons.icon_loader import icon
 from taskfy.ui.motion import celebrate
 from taskfy.ui.themes import theme
+
+_COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
 
 TASK_MIME = "application/x-taskfy-task-id"
 CLOSED = {"done", "archived"}
@@ -100,13 +103,13 @@ class TaskCard(QFrame):
     def _details(task: Task, show_category: bool) -> list[str]:
         parts = []
         if show_category and task.category_name:
-            dot = f'<span style="color:{escape(task.category_color or theme.color("muted"))}">●</span>'
+            dot = f'<span style="color:{QColor(task.category_color).name() if _COLOR.fullmatch(task.category_color or "") else theme.color("muted")}">●</span>'
             parts.append(f"{dot} {escape(task.category_name)}")
         due = task.due_datetime or task.end_datetime
         if task.status == "done" and task.completed_at:
             parts.append(f"concluída {format_moment(task.completed_at)}")
         elif due:
-            text = format_moment(due)
+            text = format_due(task)
             late = task.status not in CLOSED and (moment := to_local(due)) and moment < local_now()
             parts.append(f'<span style="color:{theme.color("danger")}">atrasada: {text}</span>' if late else text)
         if task.status == "in_progress":

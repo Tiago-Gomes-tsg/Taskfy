@@ -11,18 +11,23 @@ from taskfy.core.models.entities import GymExercise, GymItem, GymSet, GymWorkout
 from taskfy.core.services.gym_service import (
     KINDS,
     MAX_REPS,
+    MAX_WEIGHT,
     MUSCLES,
     RELIABLE_REPS,
+    Best,
     Day,
     set_text,
     time_text,
     weight_text,
 )
 from taskfy.core.time_utils import local_today
+from taskfy.ui.components.achievements import AchievementList, news
+from taskfy.ui.components.body_view import BodyView
 from taskfy.ui.components.chart_widgets import BarList, LineChart
 from taskfy.ui.components.empty_state import EmptyState
 from taskfy.ui.components.form_dialog import WEEKDAYS, Field, open_form
 from taskfy.ui.components.inline_notice import InlineNotice
+from taskfy.ui.components.photo_picker import photo_button
 from taskfy.ui.components.set_input import SetInput
 from taskfy.ui.components.stat_card import StatCard
 from taskfy.ui.components.widgets import (
@@ -49,7 +54,10 @@ class GymPage(QWidget):
 
     def __init__(self, services, parent=None):
         super().__init__(parent)
-        self.gym = services.gym_service
+        self.gym, self.body = services.gym_service, services.body_service
+        self.achievements = self.gym.achievements
+        self.won = []  # Just won, in the notice at the top.
+        self.body_shown = ""
         self.view = "train"
         self.chosen: int | None = None  # Workout picked by hand. None follows the day of the week.
         self.chosen_on: date | None = None
@@ -62,10 +70,13 @@ class GymPage(QWidget):
                 ("workouts", "Treinos", "calendar"),
                 ("exercises", "Exercícios", "tasks"),
                 ("progress", "Evolução", "reports"),
+                ("body", "Corpo", "profile"),
+                ("achievements", "Conquistas", "star"),
             ],
             self.open_view,
         )
-        root = page_layout(self, "Academia", *self.tabs.values())
+        root = page_layout(self, "Academia")
+        root.addLayout(row(*self.tabs.values(), 1))  # Beside the title they do not fit in a small window.
         self.scroll, self.content = scroll_column()
         self.content.setSpacing(12)
         root.addWidget(self.scroll, 1)
@@ -81,11 +92,16 @@ class GymPage(QWidget):
         typed = {key: item.values() for key, item in self.inputs.items() if item.changed()}
         self.inputs = {}
         clear_layout(self.content)
+        self.achievements.fresh("gym")  # What another device brought is not news.
+        self.photos = self.gym.photos()
+        self._draw_news()
         {
             "train": self._draw_train,
             "workouts": self._draw_workouts,
             "exercises": self._draw_exercises,
             "progress": self._draw_progress,
+            "body": self._draw_body,
+            "achievements": self._draw_achievements,
         }[self.view]()
         self.content.addStretch(1)
         for key, values in typed.items():
@@ -104,8 +120,30 @@ class GymPage(QWidget):
         return result
 
     def _saved(self) -> None:
+        self.won = self.achievements.fresh("gym") or self.won
         self.refresh()
         self.data_changed.emit()
+
+    def _draw_news(self) -> None:
+        if self.won:
+            still = {item.mark: item for item in self.achievements.earned("gym")}
+            self.won = [still[item.mark] for item in self.won if item.mark in still]
+        if self.won:
+            self.content.addWidget(news(self, self.achievements, self.won, self._saved, self._close_news))
+
+    def _close_news(self) -> None:
+        self.won = []
+        self.refresh()
+
+    def _draw_body(self) -> None:
+        self.content.addWidget(BodyView(self.body, self.body_shown, self._saved, self._see_measure))
+
+    def _see_measure(self, key: str) -> None:
+        self.body_shown = key
+        self.refresh()
+
+    def _draw_achievements(self) -> None:
+        self.content.addWidget(AchievementList(self.achievements, "gym", self._saved))
 
     def _empty(self, title: str, text: str, action_text: str, action) -> None:
         empty = EmptyState(title, text, action_text)
@@ -179,16 +217,24 @@ class GymPage(QWidget):
             about.append(f"{len(sets)} de {plan.sets} séries, meta de {_goal(exercise.kind, plan.reps)}")
         previous = f"Última vez, {_date(last.day)}: {_sets_text(exercise.kind, last.sets)}" if last else "Primeira vez"
 
-        # The last set of today, or the first of the previous day, is the best guess for the next one.
-        guess = sets[-1] if sets else last.sets[0] if last else None
         entry = self.inputs[exercise.id] = SetInput(
-            exercise.kind, guess.weight if guess else 0, guess.reps if guess else plan.reps if plan else 0
+            exercise.kind, *self.gym.guess(exercise.id, plan.reps if plan else 0)
         )
         finished = bool(plan and len(sets) >= plan.sets)
         save = button("Registrar série", lambda: self.log(exercise.id, workout_id), "check", primary=not finished)
         title = row(label(exercise.name, "SectionTitle", wrap=False), label(", ".join(about), wrap=False), 1)
         title.addWidget(button("", lambda: self.see_progress(exercise.id), "reports", tooltip=f"Evolução de {exercise.name}"))
-        frame, layout = card("", title, label(previous))
+        texts = QVBoxLayout()
+        texts.setSpacing(6)
+        texts.addLayout(title)
+        texts.addWidget(label(previous))
+        if exercise.notes:
+            texts.addWidget(label(exercise.notes, ""))
+        frame, layout = card("")
+        layout.addLayout(self._with_photo(exercise, texts, 72))
+        if plan and not sets and (more := self.gym.suggestion(plan)):
+            use = button(f"Usar {weight_text(more)}", lambda: entry.weight.setValue(more), "up")
+            layout.addLayout(row(label("Você completou tudo da última vez. Que tal subir a carga?", "", wrap=False), use, 1))
         if sets:
             chips = QGridLayout()
             chips.setSpacing(6)
@@ -204,6 +250,15 @@ class GymPage(QWidget):
             layout.addLayout(chips)
         layout.addLayout(row(entry, save, 1))
         return frame
+
+    def _with_photo(self, exercise: GymExercise, texts, side: int):
+        if exercise.id not in self.photos:
+            return texts
+        photo = photo_button(self, self.photos[exercise.id], exercise.name, side)
+        line = row(photo, texts, spacing=12)
+        line.setStretch(1, 1)
+        line.setAlignment(photo, Qt.AlignmentFlag.AlignTop)
+        return line
 
     def log(self, exercise_id: int, workout_id: int = FREE) -> None:
         entry = self.inputs.pop(exercise_id)  # What was typed is saved, so it must not be put back.
@@ -411,26 +466,62 @@ class GymPage(QWidget):
             )
         )
         exercises.sort(key=lambda item: MUSCLES.index(item.muscle) if item.muscle in MUSCLES else len(MUSCLES))
+        bests = self.gym.bests()
         for muscle, group in groupby(exercises, key=lambda item: item.muscle):
             frame, layout = card(muscle or "Outro")
             for item in group:
-                rest = f", descanso de {time_text(item.rest_seconds)}" if item.rest_seconds else ""
-                layout.addLayout(
+                about = [_value(item.kind, bests[item.id][-1].value) if item.id in bests else KINDS.get(item.kind, "")]
+                if item.rest_seconds:
+                    about.append(f"descanso de {time_text(item.rest_seconds)}")
+                line = row()
+                if item.id in self.photos:
+                    line.addWidget(photo_button(self, self.photos[item.id], item.name, 40))
+                actions = row(1)
+                if item.kind == "weight":
+                    actions.addWidget(
+                        button("Carga", lambda i=item: self.edit_load(i), "dumbbell", tooltip=f"Atualizar a carga de {item.name}")
+                    )
+                line.addLayout(
                     row(
                         label(item.name, "", wrap=False),
-                        label(KINDS.get(item.kind, "") + rest, wrap=False),
-                        1,
+                        label(", ".join(about), wrap=False),
+                        actions,
                         button("", lambda i=item: self.see_progress(i.id), "reports", tooltip=f"Evolução de {item.name}"),
                         button("", lambda i=item: self.edit_exercise(i), "edit", tooltip=f"Editar {item.name}"),
                         button("", lambda i=item: self.remove_exercise(i), "delete", tooltip=f"Excluir {item.name}"),
-                    )
+                    ),
+                    1,
                 )
+                layout.addLayout(line)
             self.content.addWidget(frame)
+
+    def edit_load(self, exercise: GymExercise) -> None:
+        """Write the load by hand, without a set."""
+
+        def save(values: dict) -> None:
+            self.gym.set_load(exercise.id, values["weight"])
+            self._saved()
+
+        now = self.gym.bests().get(exercise.id)
+        open_form(
+            self,
+            f"Carga de {exercise.name}",
+            [
+                Field("weight", "Carga de hoje", now[-1].value if now else 0, "decimal", MAX_WEIGHT, "kg"),
+                Field("about", "", "Ela entra na evolução. Se subir, vira conquista, e dá para desfazer.", "note"),
+            ],
+            save,
+        )
 
     def edit_exercise(self, exercise: GymExercise | None = None) -> None:
         def save(values: dict) -> None:
-            self.gym.save_exercise(**values, exercise_id=exercise.id if exercise else None)
+            photo = values.pop("photo")
+            made = self.gym.save_exercise(**values, exercise_id=exercise.id if exercise else None)
+            if photo != before:
+                self.gym.set_photo(made, photo)
             self._saved()
+
+        before = self.photos.get(exercise.id) if exercise else None
 
         open_form(
             self,
@@ -459,6 +550,8 @@ class GymPage(QWidget):
                     900,
                     "O celular conta esse tempo depois de cada série",
                 ),
+                Field("notes", "Anotação", exercise.notes if exercise else "", limit=200, hint="Ex.: banco na posição 4"),
+                Field("photo", "Foto", before, "photo"),
             ],
             save,
         )
@@ -507,8 +600,8 @@ class GymPage(QWidget):
 
     def _draw_progress(self) -> None:
         exercises = self.gym.exercises() + self.gym.exercises(archived=True)
-        histories = {item.id: self.gym.history(item.id) for item in exercises}
-        trained = [item for item in exercises if histories[item.id]]
+        bests = self.gym.bests()
+        trained = [item for item in exercises if item.id in bests]
         if not trained:
             self._empty(
                 "A evolução aparece depois do primeiro treino",
@@ -517,22 +610,26 @@ class GymPage(QWidget):
                 lambda: self.open_view("train"),
             )
             return
-        latest = max(trained, key=lambda item: histories[item.id][-1].day)
+        latest = max(trained, key=lambda item: bests[item.id][-1].day)
         exercise = next((item for item in exercises if item.id == self.progress_of), latest)
 
         picker = QComboBox()
         picker.setAccessibleName("Exercício")
         picker.setMinimumWidth(280)
         for item in exercises:
-            if histories[item.id] or item.id == exercise.id:
+            if item.id in bests or item.id == exercise.id:
                 picker.addItem(item.name, item.id)
         picker.setCurrentIndex(picker.findData(exercise.id))
         picker.activated.connect(lambda _index: self.see_progress(picker.currentData()))
-        self.content.addLayout(row(picker, 1, label(self._week_text(), wrap=False)))
+        header = row(picker)
+        if exercise.kind == "weight" and not exercise.archived_at:
+            header.addWidget(button("Atualizar carga", lambda: self.edit_load(exercise), "dumbbell"))
+        header.addStretch(1)
+        header.addWidget(label(self._week_text(), wrap=False))
+        self.content.addLayout(header)
 
-        history = histories[exercise.id]
-        if history:
-            self._draw_history(exercise, history)
+        if exercise.id in bests:
+            self._draw_history(exercise, self.gym.history(exercise.id), bests[exercise.id])
         else:
             self.content.addWidget(card("", label("Nenhuma série deste exercício ainda."))[0])
         if muscles := self.gym.week().muscles:
@@ -540,19 +637,21 @@ class GymPage(QWidget):
             chart.set_rows([(name, count, str(count)) for name, count in muscles])
             self.content.addWidget(card("Séries por grupo muscular nesta semana", chart)[0])
 
-    def _draw_history(self, exercise: GymExercise, history: list[Day]) -> None:
+    def _draw_history(self, exercise: GymExercise, history: list[Day], bests: list[Best]) -> None:
         kind = exercise.kind
-        record = max(history, key=lambda day: day.best)
-        last = history[-1]
+        record, first, now = max(bests, key=lambda item: item.value), bests[0], bests[-1]
+        gain = now.value - first.value
+        change = f"{'+' if gain > 0 else '−'}{_value(kind, abs(gain))} desde {_date(first.day)}" if gain else f"em {_date(now.day)}"
         cards = [
-            StatCard(BEST[kind], _value(kind, record.best), f"em {_date(record.day)}"),
-            StatCard("Último treino", _date(last.day), f"{_value(kind, last.best)} em {_count(last)}"),
-            StatCard("Dias treinados", str(len(history)), f"desde {_date(history[0].day)}"),
+            StatCard(NOW[kind], _value(kind, now.value), change),
+            StatCard(BEST[kind], _value(kind, record.value), f"em {_date(record.day)}"),
         ]
-        estimate = max(day.estimate for day in history)
+        estimate = max((day.estimate for day in history), default=0)
         if estimate:
             note = f"estimativa, por séries de até {RELIABLE_REPS} repetições"
-            cards.insert(1, StatCard("Carga máxima para 1 repetição", weight_text(round(estimate, 1)), note))
+            cards.append(StatCard("Carga máxima para 1 repetição", weight_text(round(estimate, 1)), note))
+        if history:
+            cards.append(StatCard("Dias treinados", str(len(history)), f"o último em {_date(history[-1].day)}"))
         stats = QGridLayout()
         stats.setSpacing(12)
         for column, item in enumerate(cards):
@@ -560,17 +659,18 @@ class GymPage(QWidget):
             stats.setColumnStretch(column, 1)
         self.content.addLayout(stats)
 
-        if len(history) > 1:
-            recent = history[-CHART_DAYS:]
-            charts = [(f"{BEST[kind]} por dia", [(day.day, day.best, _value(kind, day.best)) for day in recent])]
-            if kind == "weight":
-                volume = [(day.day, day.volume, f"{day.volume:,.0f} kg".replace(",", ".")) for day in recent]
+        if len(bests) > 1:
+            charts = [(f"{BEST[kind]} por dia", [(item.day, item.value, _value(kind, item.value)) for item in bests[-CHART_DAYS:]])]
+            if kind == "weight" and len(history) > 1:
+                volume = [(day.day, day.volume, f"{day.volume:,.0f} kg".replace(",", ".")) for day in history[-CHART_DAYS:]]
                 charts.append(("Volume por dia, carga × repetições", volume))
             for title, values in charts:
                 chart = LineChart(title)
                 chart.set_rows([(f"{day:%d/%m}", value, text) for day, value, text in values])
                 self.content.addWidget(card(title, chart)[0])
 
+        if not history:
+            return
         frame, layout = card("Últimos treinos")
         for day in reversed(history[-10:]):
             when = label(_date(day.day), "", wrap=False)
@@ -582,6 +682,7 @@ class GymPage(QWidget):
         self.content.addWidget(frame)
 
 
+NOW = {"weight": "Carga atual", "reps": "Última vez", "time": "Última vez"}
 BEST = {"weight": "Maior carga", "reps": "Mais repetições", "time": "Maior tempo"}
 
 
@@ -595,10 +696,6 @@ def _goal(kind: str, reps: int) -> str:
 
 def _date(day: date) -> str:
     return f"{day:%d/%m}" if day.year == local_today().year else f"{day:%d/%m/%Y}"
-
-
-def _count(day: Day) -> str:
-    return f"{len(day.sets)} série" + ("s" if len(day.sets) > 1 else "")
 
 
 def _sets_text(kind: str, sets: list[GymSet]) -> str:

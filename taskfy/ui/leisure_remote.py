@@ -14,12 +14,13 @@ from threading import Lock
 from time import sleep
 
 from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt
-from PySide6.QtGui import QGuiApplication, QImageReader
+from PySide6.QtGui import QGuiApplication
 
 from taskfy.core.errors import NotFoundError, ValidationError
 from taskfy.core.services.spotify_service import LIKED
 from taskfy.ui.control_remote import ALLOWED, ControlDoor
 from taskfy.ui.door import Door, number
+from taskfy.ui.image_utils import read_picture
 
 PICTURE = QSize(240, 360)
 PICTURES_AT_ONCE = 24
@@ -29,12 +30,12 @@ SPOTIFY_DELAY = 0.4  # Spotify takes a moment to tell the new state.
 
 def small_picture(path: Path) -> str:
     """JPEG in base64, or an empty text. Of an animated picture, the first frame."""
-    reader = QImageReader(str(path))
-    reader.setDecideFormatFromContent(True)
-    size = reader.size()
-    if size.isValid() and (size.width() > PICTURE.width() or size.height() > PICTURE.height()):
-        reader.setScaledSize(size.scaled(PICTURE, Qt.AspectRatioMode.KeepAspectRatio))
-    image = reader.read()
+
+    def fit(size: QSize) -> QSize:
+        big = size.width() > PICTURE.width() or size.height() > PICTURE.height()
+        return size.scaled(PICTURE, Qt.AspectRatioMode.KeepAspectRatio) if big else size
+
+    image = read_picture(path, fit)
     if image.isNull():
         return ""
     buffer = QBuffer()

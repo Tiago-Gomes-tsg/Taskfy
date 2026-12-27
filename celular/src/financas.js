@@ -3,9 +3,10 @@ import ready from '../../taskfy/resources/financas.json' with { type: 'json' }
 import { fold } from './adicionar.js'
 import * as dados from './dados.js'
 import { LONGEST_TITLE, MOST_CENTS } from './extrato.js'
+import { checkPlace, nextMoment, one, pastDay, saveMove } from './patrimonio.js'
 import { dayKey } from './tempo.js'
 
-const [ENTRY, BILL, GOAL, SAVING] = ['money_entry', 'money_bill', 'money_goal', 'money_saving']
+const [ENTRY, BILL, GOAL, SAVING, MOVE] = ['money_entry', 'money_bill', 'money_goal', 'money_saving', 'money_move']
 export const CATEGORIES = ready.categories
 export const APART = 'Entre minhas contas' // Só muda de lugar: não é gasto nem entrada.
 export const REPEATS = [['', 'Não repete'], ['week', 'Toda semana'], ['month', 'Todo mês'], ['year', 'Todo ano']]
@@ -23,13 +24,25 @@ function cleanTitle(value) {
   return text
 }
 
-function amountOf(cents, empty = false) {
+export function nameOf(value, most = 60, empty = false) {
+  const text = value.trim().split(/\s+/).join(' ')
+  if (!(text || empty) || [...text].length > most) throw new Error(`Escreva um nome de até ${most} letras.`)
+  return text
+}
+
+export function noteOf(value) {
+  const text = value.trim().split(/\s+/).join(' ')
+  if ([...text].length > LONGEST_TITLE) throw new Error(`Escreva uma descrição de até ${LONGEST_TITLE} letras.`)
+  return text
+}
+
+export function amountOf(cents, empty = false) {
   if (!cents && !empty) throw new Error('O valor não pode ser zero.')
   if (Math.abs(cents) > MOST_CENTS) throw new Error('Este valor é grande demais.')
   return Math.trunc(cents)
 }
 
-function dayOf(text) {
+export function dayOf(text) {
   if (!text) return today()
   const date = /^\d{4}-\d\d-\d\d$/.test(text) ? new Date(`${text}T00:00Z`) : null
   if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== text) throw new Error('Esta data não existe. Escreva como 2026-12-24.')
@@ -189,8 +202,7 @@ export async function saveGoal({ kind, cents, name = '', category = '' }, uid = 
     category = category ? categoryOf(category) : ''
     name = category ? `Limite de ${category}` : 'Limite do mês'
   } else category = ''
-  name = name.trim().split(/\s+/).join(' ')
-  if (!name || name.length > 60) throw new Error('Escreva um nome de até 60 letras.')
+  name = nameOf(name)
   if (dados.list(GOAL).some((item) => item.uid !== uid && fold(item.name) === fold(name))) throw new Error('Já existe uma meta com esse nome.')
   if (!uid) {
     // Nomes iguais têm o mesmo identificador nos dois aparelhos, a menos que uma meta renomeada já o use.
@@ -200,15 +212,56 @@ export async function saveGoal({ kind, cents, name = '', category = '' }, uid = 
   return dados.save(uid, GOAL, { name, kind, cents: Math.abs(amountOf(cents)), category })
 }
 
-export const removeGoal = (uid) => dados.erase(...dados.list(SAVING).filter((item) => item.goal_id === uid).map((item) => item.uid), uid)
+/** O que a meta tinha em um lugar continua lá: só o plano acaba, não o dinheiro. */
+export async function removeGoal(uid) {
+  const mine = dados.list(SAVING).filter((item) => item.goal_id === uid)
+  const stays = mine.filter((item) => dados.has(item.place_id))
+  if (stays.length) {
+    await dados.saveAll(stays.map(({ place_id, cents, day, note = '', created_at }) => [null, MOVE, { place_id, kind: 'move', cents, day, note, created_at }]))
+  }
+  await dados.erase(...mine.map((item) => item.uid), uid)
+}
 
-/** Negativo tira da meta. Devolve quanto ficou. */
-export async function putInGoal(uid, cents) {
-  const goal = goals().find((item) => item.uid === uid && item.kind === 'save')
+/** O que entrou em uma meta e saiu dela, do mais novo para o mais antigo. Um lugar apagado não conta. */
+export const savings = (goal) => dados.list(SAVING).filter((item) => item.goal_id === goal).sort(byAge).reverse()
+  .map((item) => ({ ...item, note: item.note ?? '', place_id: dados.has(item.place_id) ? item.place_id : null }))
+
+/**
+ * Negativo tira da meta, e aí o motivo é obrigatório. Devolve quanto ficou.
+ * Com place, o dinheiro também entra naquele lugar, ou sai dele. counted diz que algum lugar já o inclui.
+ */
+export async function putInGoal(goalUid, cents, { note = '', day = '', place = null, counted = false } = {}, uid = null) {
+  const goal = goals().find((item) => item.uid === goalUid && item.kind === 'save')
   if (!goal) throw new Error('Esta meta não existe mais.')
-  if (goal.now + amountOf(cents) < 0) throw new Error('Não dá para tirar mais do que foi guardado.')
-  await dados.save(null, SAVING, { goal_id: uid, cents, day: today() })
-  return goal.now + cents
+  const before = uid && savings(goalUid).find((item) => item.uid === uid)
+  if (uid && !before) throw new Error('Este lançamento não existe mais.')
+  cents = amountOf(cents)
+  const values = { cents, note: noteOf(note), day: pastDay(day), place_id: place || null, counted: counted && !place ? 1 : 0 }
+  if (cents < 0 && !values.note && !(before?.cents < 0)) throw new Error('Escreva o motivo da retirada.') // Versões antigas não pediam.
+  const total = goal.now + cents - (before ? before.cents : 0)
+  if (total < 0) throw new Error('Não dá para tirar mais do que foi guardado.')
+  const near = place ? checkPlace(place, cents, before) : []
+  if (!before) values.created_at = nextMoment([...near, ...savings(goalUid)], values.day)
+  await dados.save(uid, SAVING, { goal_id: goalUid, ...values })
+  return total
+}
+
+export async function removeSaving(uid) {
+  const item = dados.find(uid)
+  if (!item) throw new Error('Este lançamento não existe mais.')
+  if (savings(item.goal_id).reduce((sum, { cents }) => sum + cents, 0) - item.cents < 0) throw new Error('Apague antes as retiradas que usaram este valor.')
+  await dados.erase(uid)
+}
+
+/** Diz onde está o que a meta tinha sem lugar. Sem place, algum lugar já inclui esse dinheiro. */
+export async function placeGoal(goalUid, place) {
+  const waiting = savings(goalUid).filter((item) => !item.place_id && !item.counted)
+  const added = waiting.reduce((sum, { cents }) => sum + cents, 0)
+  if (place) checkPlace(place, added)
+  const before = place && one(place).now
+  if (waiting.length) await dados.saveAll(waiting.map((item) => [item.uid, SAVING, { place_id: place || null, counted: place ? 0 : 1 }]))
+  // Um valor anotado no lugar depois desses dias os esconderia, então hoje recebe o novo.
+  if (place && one(place).now !== before + added) await saveMove(place, { kind: 'value', cents: before + added })
 }
 
 // Textos
@@ -218,7 +271,6 @@ export function moneyText(cents, plus = false) {
   const whole = String(Math.floor(value / 100)).replace(/\B(?=(\d{3})+$)/g, '.')
   return `${cents < 0 ? '-' : plus && cents ? '+' : ''}R$ ${whole},${String(value % 100).padStart(2, '0')}`
 }
-export const plainText = (cents) => (cents ? `${Math.floor(Math.abs(cents) / 100)},${String(Math.abs(cents) % 100).padStart(2, '0')}` : '')
 
 export function goalText({ kind, cents, now }) {
   const text = `${moneyText(now)} de ${moneyText(cents)}, ${Math.round((now * 100) / cents)}%`

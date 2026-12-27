@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import logging
+import time
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCloseEvent,
-    QDesktopServices,
     QGuiApplication,
     QIcon,
     QKeySequence,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from taskfy.core.time_utils import local_today
 from taskfy.integrations.system import startup
+from taskfy.link.service import AGAIN
 from taskfy.ui import motion
 from taskfy.ui.agent_hands import AgentHands
 from taskfy.ui.agent_state import AgentState, follow
@@ -47,17 +48,21 @@ from taskfy.ui.phone_door import PhoneDoor
 from taskfy.ui.recording_sign import RecordingWatch
 from taskfy.ui.routine_remote import RoutineDoor
 from taskfy.ui.routine_runner import RoutineRunner
+from taskfy.ui.schedule_watch import ScheduleWatch
 from taskfy.ui.screen_remote import ScreenDoor
 from taskfy.ui.task_actions import TaskActions
 from taskfy.ui.themes import theme
 from taskfy.ui.threat.mode import ThreatMode
 from taskfy.ui.tray.system_tray import SystemTray
+from taskfy.ui.utils.outside import open_site
 from taskfy.ui.utils.worker import run_in_background
 from taskfy.ui.windows.pages import PageMap, load_modules
 from taskfy.ui.world_remote import WorldAnswers
 
 logger = logging.getLogger(__name__)
 PAGE_ICONS = {key: icon_name for _title, entries in NAVIGATION for key, _text, icon_name in entries}
+KNOCK_SECONDS = 60.0  # Between two times that a request of the network brings the window to the front.
+SPACE_MINUTES = 30
 
 
 class MainWindow(QMainWindow):
@@ -68,6 +73,8 @@ class MainWindow(QMainWindow):
         self.services = services
         self.pages: PageMap | None = None
         self.force_quit = False
+        self._knock_overlay: QWidget | None = None
+        self._knocked_at = -KNOCK_SECONDS
         self._left = False
         self._with_windows = False  # What this copy already asked of Windows.
         QGuiApplication.instance().commitDataRequest.connect(self._windows_ends)
@@ -96,6 +103,7 @@ class MainWindow(QMainWindow):
         self.phone_door = PhoneDoor(services, self)
         self.screen_door = ScreenDoor(services, self)
         self.screen_door.began.connect(self._screen_watched)
+        self.screen_door.asked.connect(self._screen_asked)
         self.screen_door.phone_showed.connect(self._phone_screen)
         self._shown_phones: set[str] = set()
         self._build()
@@ -112,12 +120,15 @@ class MainWindow(QMainWindow):
         WorldAnswers(services)
         self.agent_hands = AgentHands(self)
         services.agent_service.window_env = self.agent_hands.env
+        services.agent_service.routine_is_quiet = self.agent_hands.routine_is_quiet
         self.evolution_watch = EvolutionWatch(services, self)
+        self.schedule_watch = ScheduleWatch(self)
         self.threat = ThreatMode(self)
         self.companion.teased.connect(lambda: self.threat.call(asked=True))
         self.link_changed.connect(self._link_changed)
         self.services.link.listen(self.link_changed.emit)
 
+        self._minutes = 0
         self.notification_timer = QTimer(self)
         self.notification_timer.setInterval(60_000)
         self.notification_timer.timeout.connect(self._every_minute)
@@ -190,20 +201,55 @@ class MainWindow(QMainWindow):
             page.time_up.connect(lambda text: self.notify("Tempo de foco", text))
         elif key == "dashboard":
             page.review_requested.connect(self.review_cards)
+        elif key == "schedule":
+            page.focus_requested.connect(self.open_focus_for_task)
+            page.review_requested.connect(self.review_cards)
+            page.agent_requested.connect(self.ask_agent)
         elif key == "workshop":
             page.wide_changed.connect(lambda wide: self.sidebar.setVisible(not wide))
             page.program_opened.connect(self._toast.over_program)
+        elif key == "devices":
+            page.connect_requested.connect(self._connect_to)
         elif key == "remote":
             page.wide_changed.connect(lambda wide: self.sidebar.setVisible(not wide))
+            page.wide_changed.connect(self.companion.arrive)
         elif key == "settings":
             page.tease_requested.connect(lambda: self.threat.call(asked=True))
             page.quit_requested.connect(self.quit_from_tray)
+        elif key == "notes":
+            page.agent_requested.connect(self._talk_about)
+        elif key == "cyber":
+            page.tool_requested.connect(self._open_security_tool)
+        elif key == "notebooks":
+            page.study_requested.connect(self._study)
         elif key == "backup":
             page.restore_requested.connect(self.restore_backup)
         elif key == "agent":
             follow(self.agent_state, page.local_runner)
             page.local_runner.asked.connect(lambda thread: self._agent_news(thread, f"{self.agent_state.name} espera a sua resposta"))
             page.local_runner.finished.connect(self._agent_finished)
+            page.local_runner.limit_near.connect(lambda text: self.notify("Claude", text, "agent"))
+
+    def _open_security_tool(self, place: str) -> None:
+        self.show_page("security")
+        self.pages["security"].open_tool(place)
+
+    def _talk_about(self, text: str) -> None:
+        """A new conversation with the first words written. The person completes and sends."""
+        self.show_page("agent")
+        page = self.pages["agent"]
+        page.show_tab("chat")
+        page.new_conversation()
+        page.composer.setPlainText(f"{text} {page.composer.toPlainText()}".rstrip() + " ")  # What was being written stays.
+        page.composer.moveCursor(page.composer.textCursor().MoveOperation.End)
+
+    def _study(self, text: str) -> None:
+        self.show_page("agent")
+        self.pages["agent"].study(text)
+
+    def _connect_to(self, device_id: str, name: str) -> None:
+        self.show_page("remote")
+        self.pages["remote"].start(device_id, name)
 
     def prepare_agent(self) -> None:
         """Build the agent page, which also answers the other devices, before anyone opens it."""
@@ -284,6 +330,8 @@ class MainWindow(QMainWindow):
         """Another device brought news. An open form keeps what is being typed."""
         if subject == "knock":
             self.answer_knock()
+        elif subject.startswith(AGAIN):
+            self.screen_door.allow(subject.removeprefix(AGAIN), "")
         elif subject == "data":
             if not self._modal_open():
                 self.refresh_all()
@@ -299,16 +347,27 @@ class MainWindow(QMainWindow):
         link = self.services.link
         if not (knock := link.door.waiting()):
             return
-        self.open_from_tray()
-        self.threat.stop()
+        now = time.monotonic()
+        # Anyone on the network can ask, so the window does not jump to the front every time.
+        if now - self._knocked_at > KNOCK_SECONDS:
+            self._knocked_at = now
+            self.open_from_tray()
+            self.threat.stop()
+        if self._knock_overlay:
+            self._knock_overlay.close()
         name = str(knock.about["name"])[:60]
         self.notify("Um aparelho quer se conectar", f"{name} pediu para entrar no seu grupo.")
         dialog = KnockDialog(name, knock.number)
-        overlay = open_modal(self, dialog)
+        overlay = self._knock_overlay = open_modal(self, dialog)
+
+        def close() -> None:
+            watch.stop()
+            if self._knock_overlay is overlay:
+                self._knock_overlay = None
+            overlay.close()
 
         def answer(allowed: bool) -> None:
-            watch.stop()
-            overlay.close()
+            close()
             if not link.answer_knock(knock.ticket, allowed):
                 self.toast("O pedido não vale mais. Peça de novo no outro aparelho.")
             elif allowed:
@@ -317,8 +376,7 @@ class MainWindow(QMainWindow):
         def look() -> None:
             now = link.door.waiting()
             if not now or now.ticket != knock.ticket:
-                watch.stop()
-                overlay.close()
+                close()
 
         dialog.cancelled.connect(lambda: answer(False))
         dialog.confirmed.connect(lambda: answer(True))
@@ -339,7 +397,7 @@ class MainWindow(QMainWindow):
 
     def _phone_said(self, text: str, address: str) -> None:
         if address and self.isActiveWindow():
-            self.toast(text, "Abrir link", lambda: QDesktopServices.openUrl(QUrl(address)))
+            self.toast(text, "Abrir link", lambda: open_site(address))
         else:
             self.notify("Celular", text, "phone")
 
@@ -347,6 +405,10 @@ class MainWindow(QMainWindow):
         self.threat.stop()  # Its game covers the screen that the person wants to use.
         what = "está usando o mouse e o teclado deste computador" if controls else "está vendo a tela deste computador"
         self.notify("Tela em uso", f"{name} {what}. Para encerrar, use o aviso embaixo na tela.", "remote")
+
+    def _screen_asked(self, name: str) -> None:
+        self.threat.stop()
+        self.notify("Pedido de acesso", f"{name} quer usar este computador. Responda no aviso no meio da tela.", "remote")
 
     def _phone_screen(self, device_id: str, name: str, image) -> None:
         if image.isNull():
@@ -398,6 +460,7 @@ class MainWindow(QMainWindow):
         self.recording_watch.close()
         self.services.obs_service.close()
         self.services.discord_service.close()
+        self.services.material_service.close()
 
     def _agent_finished(self, thread_id: int, by_itself: bool) -> None:
         if by_itself:
@@ -422,6 +485,12 @@ class MainWindow(QMainWindow):
     def open_focus_for_task(self, task_id: int) -> None:
         self.show_page("focus")
         self.pages["focus"].focus_task(task_id)
+
+    def ask_agent(self, text: str) -> None:
+        """Open a conversation with the request written, for the person to send."""
+        self.show_page("agent")
+        if prepare := getattr(self.pages["agent"], "prepare", None):
+            prepare(text)
 
     def open_book(self, book_id: int) -> None:
         self.show_page("bookshelf")
@@ -536,12 +605,26 @@ class MainWindow(QMainWindow):
 
     def _every_minute(self) -> None:
         self.scan_local_notifications()
+        self.schedule_watch.every_minute()
         self.evolution_watch.every_minute()
+        self._watch_space()
         if self._today != local_today():
             self._today = local_today()
             self.make_daily_copy()
             if not self._modal_open():
                 self.refresh_all()
+
+    def _watch_space(self) -> None:
+        """A disk that sleeps is slow to answer, so it is asked in the background and only now and then."""
+        self._minutes += 1
+        if self._minutes % SPACE_MINUTES != 1:
+            return
+
+        def tell(text: str) -> None:
+            if text and self.services.settings_service.get_bool("runtime.background_notifications", True):
+                self.notify("Pouco espaço no disco", f"{text}. Abra a Manutenção para ver o que dá para apagar.", "care")
+
+        run_in_background(self, self.services.care_service.watch, tell)
 
     def scan_local_notifications(self) -> None:
         if not self.services.settings_service.get_bool("runtime.background_notifications", True):

@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import * as dados from '../src/dados.js'
 import * as regras from '../src/regras.js'
+import JSZip from 'jszip'
+import { blocks } from '../src/blocos.js'
+import { unpack } from '../src/livro.js'
 import { nextOccurrence, localIso, parse } from '../src/tempo.js'
 
 let number = 0
@@ -68,9 +71,28 @@ test('entre duas versões vale a mais recente', async () => {
   const other = { ...mine, data: { ...mine.data, title: 'Outra' } }
   await dados.apply([{ ...other, version: `0000000000001-0000-${'a'.repeat(32)}` }])
   assert.equal(dados.find(uid).title, 'Minha')
-  await dados.apply([{ ...other, version: `9999999999999-0000-${'a'.repeat(32)}` }])
+  const soon = `${Date.now() + 60_000}-0000-${'a'.repeat(32)}`
+  await dados.apply([{ ...other, version: soon }])
   assert.equal(dados.find(uid).title, 'Outra')
   await dados.save(uid, 'task', { title: 'De novo' })
-  assert.ok((await dados.changesSince(0)).records[0].version > `9999999999999-0000-${'a'.repeat(32)}`)
+  assert.ok((await dados.changesSince(0)).records[0].version > soon)
+  // Um relógio errado não pode vencer tudo o que a pessoa escrever depois.
+  await dados.apply([{ ...other, version: `9999999999999-0000-${'a'.repeat(32)}` }])
+  assert.equal(dados.find(uid).title, 'De novo')
+  await dados.apply([{ ...other, kind: 'deck', version: `${Date.now() + 120_000}-0000-${'a'.repeat(32)}` }])
+  assert.equal(dados.find(uid).title, 'De novo')
+  await dados.erase(uid)
+  assert.deepEqual((await dados.changesSince(0)).records.find((item) => item.uid === uid).data, {})
   await assert.rejects(dados.apply([{ ...other, uid: 'x' }]))
+})
+
+test('o que vem de fora não prende nem enche o celular', async () => {
+  assert.equal(nextOccurrence(new Date(2026, 0, 1), 'constructor', new Date()), null)
+  assert.equal(nextOccurrence(new Date(8.64e15), 'anual', new Date()), null)
+  assert.deepEqual(blocks('    # comentário\n    # outro').map((block) => block.kind), ['text', 'text'])
+  const zip = new JSZip()
+  zip.file('grande.xml', 'a'.repeat(3_000_000))
+  const opened = await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))
+  assert.equal((await unpack(opened.file('grande.xml'), 3_000_000)).size, 3_000_000)
+  await assert.rejects(unpack(opened.file('grande.xml'), 1_000_000), /Grande demais/)
 })

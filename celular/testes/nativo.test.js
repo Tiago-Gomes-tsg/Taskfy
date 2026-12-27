@@ -134,6 +134,11 @@ test('a senha de um site só vai ao servidor dela, mesmo com desvios', async () 
     assert.equal(await run('site', `${home}/x`, '', 'Chave 1', ''), '-1 Chave 1')
     assert.equal(await run('site', `${home}/dentro`, '', 'Chave 1', ''), '-1 nada')
     assert.equal(await run('site', `${home}/video`, '', '', 'bytes=0-0'), '5000 v')
+    // Só o endereço que a pessoa escolheu pode ser da rede dela. Um site da internet não leva o celular até lá.
+    const inside = /^ERRO O site apontou para um endereço da sua rede/
+    assert.match(await run('site', `${home}/x`, '', '', '', 'https://catalogo.example/opds'), inside)
+    assert.match(await run('site', `${home.replace('127.0.0.1', 'localhost')}/x`, '', '', '', 'https://catalogo.example/opds'), inside)
+    assert.equal(await run('site', `${away}/x`, '', '', '', `${home}/opds`), '-1 nada')
     assert.match(await run('site', `${home}/roda`, '', '', ''), /^ERRO O site desvia/)
     assert.match(await run('site', `${home}/arquivo`, '', '', ''), /^ERRO O endereço precisa/)
     assert.match(await run('site', `${home}/recusa`, '', '', ''), /^ERRO O site recusou/)

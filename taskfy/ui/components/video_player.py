@@ -74,7 +74,7 @@ class VideoPlayer(QWidget):
         self.volume.setAccessibleName("Volume")
         self.volume.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.volume.valueChanged.connect(lambda value: self.audio.setVolume(value / 100))
-        self.volume.setValue(int(self.settings.get(VOLUME) or 80))
+        self.volume.setValue(self.settings.get_int(VOLUME, 80))
         self.volume.sliderReleased.connect(lambda: self.settings.set(VOLUME, str(self.volume.value())))
         self.next = button("Próximo", self.next_requested.emit, "next")
         controls = row(self.play, self.seek, self.time)

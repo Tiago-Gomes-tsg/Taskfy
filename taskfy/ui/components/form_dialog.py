@@ -17,10 +17,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from taskfy.core.errors import TaskfyError
+from taskfy.core.errors import TaskfyError, ValidationError
+from taskfy.core.services.money_service import money_text
+from taskfy.core.statement import parse_cents, typed_amount
 from taskfy.ui.components.color_palette import ColorPalette
+from taskfy.ui.components.decimal_input import DecimalInput
 from taskfy.ui.components.inline_notice import InlineNotice
+from taskfy.ui.components.photo_picker import PhotoPicker
 from taskfy.ui.components.widgets import button, label, open_modal, row
+from taskfy.ui.utils.outside import plain_tip
 
 WEEKDAYS = (
     ("Seg", "Segunda"),
@@ -38,7 +43,7 @@ class Field:
     key: str
     title: str
     value: object = ""
-    kind: str = "line"  # line, secret, text, color, number, choice, days, date, time or note
+    kind: str = "line"  # line, secret, text, color, number, decimal, photo, money, choice, days, date, time or note
     limit: int = 200
     hint: str = ""
     options: tuple[tuple[str, object], ...] = ()
@@ -54,7 +59,7 @@ class DayPicker(QWidget):
             widget = QPushButton(short)
             widget.setCheckable(True)
             widget.setChecked(day in chosen)
-            widget.setToolTip(name)
+            widget.setToolTip(plain_tip(name))
             widget.setAccessibleName(name)
             self.buttons.append(widget)
         layout = row(*self.buttons, spacing=4)
@@ -65,12 +70,35 @@ class DayPicker(QWidget):
         return [day for day, widget in enumerate(self.buttons) if widget.isChecked()]
 
 
+class MoneyEdit(QLineEdit):
+    """An amount in reais, that is written as money while the person types it."""
+
+    def __init__(self, cents: int):
+        super().__init__(money_text(abs(cents)) if cents else "")
+        self._before = self.text()
+        self.textEdited.connect(self._typed)
+        self.editingFinished.connect(self._complete)
+
+    def _typed(self, text: str) -> None:
+        shown, place = typed_amount(text, self.cursorPosition(), self._before)
+        self.setText(shown)
+        self.setCursorPosition(place)
+        self._before = shown
+
+    def _complete(self) -> None:
+        try:
+            self._before = money_text(abs(parse_cents(self.text())))
+        except ValidationError:
+            return  # The reason appears when the form is sent.
+        self.setText(self._before)
+
+
 class FormDialog(QWidget):
     cancelled = Signal()
     submitted = Signal()
 
-    def __init__(self, title: str, fields: list[Field], confirm_text: str = "Salvar", parent=None):
-        super().__init__(parent)
+    def __init__(self, title: str, fields: list[Field], confirm_text: str = "Salvar", cancel_text: str = "Cancelar"):
+        super().__init__()
         self.setObjectName("InlineModal")
         self.setFixedWidth(500)
         self.inputs: dict[str, QWidget] = {}
@@ -88,12 +116,15 @@ class FormDialog(QWidget):
                 form.addRow(label(str(field.value)))
                 continue
             self.inputs[field.key] = widget = self._input(field)
-            form.addRow(field.title, widget)
+            if field.kind == "days":  # Seven buttons do not fit beside the longest title.
+                form.addRow(row(label(field.title, "", wrap=False), 1, widget))
+            else:
+                form.addRow(field.title, widget)
         root.addLayout(form)
         root.addLayout(
             row(
                 1,
-                button("Cancelar", self.cancelled.emit),
+                button(cancel_text, self.cancelled.emit),
                 button(confirm_text, self.submitted.emit, "check", primary=True),
             )
         )
@@ -116,6 +147,10 @@ class FormDialog(QWidget):
             widget.setRange(0, field.limit)
             widget.setValue(int(field.value or 0))
             widget.setToolTip(field.hint)
+        elif field.kind == "decimal":
+            widget = DecimalInput(field.limit, float(field.value or 0), unit=field.hint)
+        elif field.kind == "photo":
+            widget = PhotoPicker(field.value or None)
         elif field.kind == "date":
             widget = QDateEdit(QDate.fromString(str(field.value), "yyyy-MM-dd"))
             widget.setCalendarPopup(True)
@@ -130,8 +165,8 @@ class FormDialog(QWidget):
                 widget.addItem(text, value)
             widget.setCurrentIndex(max(0, widget.findData(field.value)))
         else:
-            widget = QLineEdit(str(field.value))
-            widget.setMaxLength(field.limit)
+            widget = MoneyEdit(int(field.value or 0)) if field.kind == "money" else QLineEdit(str(field.value))
+            widget.setMaxLength(24 if field.kind == "money" else field.limit)
             widget.setPlaceholderText(field.hint)
             if field.kind == "secret":
                 widget.setEchoMode(QLineEdit.EchoMode.Password)
@@ -149,7 +184,9 @@ class FormDialog(QWidget):
                 found[key] = widget.days()
             elif isinstance(widget, QDateEdit):
                 found[key] = widget.date().toString("yyyy-MM-dd")
-            elif isinstance(widget, QSpinBox):
+            elif isinstance(widget, PhotoPicker):
+                found[key] = widget.jpeg
+            elif isinstance(widget, QSpinBox | DecimalInput):
                 found[key] = widget.value()
             elif isinstance(widget, QTimeEdit):
                 found[key] = widget.time().toPython()

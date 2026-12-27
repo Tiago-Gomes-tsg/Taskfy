@@ -7,10 +7,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from secrets import token_urlsafe
 
-from taskfy.core.security.secrets import SecretStore
+from taskfy.core.security.secrets import SecretStore, write_private
 
 SECRET_NAME = "link.identity"
+PASSWORD_NAME = "link.key_password"
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,7 @@ class Identity:
     fingerprint: str
     cert_path: Path
     key_path: Path
+    key_password: str  # Kept with the other secrets, so the key file alone is useless.
 
 
 def fingerprint_of(der: bytes) -> str:
@@ -37,17 +40,44 @@ def load_identity(secrets_dir: Path, secrets: SecretStore) -> Identity:
     raw = secrets.get_secret(SECRET_NAME)
     if raw and cert_path.exists() and key_path.exists():
         data = json.loads(raw)
-        return Identity(data["device_id"], data["fingerprint"], cert_path, key_path)
+        password = secrets.get_secret(PASSWORD_NAME) or _new_password(secrets)
+        _lock_key(key_path, password)
+        return Identity(data["device_id"], data["fingerprint"], cert_path, key_path, password)
 
-    device_id = uuid.uuid4().hex
-    fingerprint = _create_certificate(device_id, cert_path, key_path)
+    device_id, password = uuid.uuid4().hex, _new_password(secrets)
+    fingerprint = _create_certificate(device_id, cert_path, key_path, password)
     secrets.set_secret(
         SECRET_NAME, json.dumps({"device_id": device_id, "fingerprint": fingerprint})
     )
-    return Identity(device_id, fingerprint, cert_path, key_path)
+    return Identity(device_id, fingerprint, cert_path, key_path, password)
 
 
-def _create_certificate(device_id: str, cert_path: Path, key_path: Path) -> str:
+def _new_password(secrets: SecretStore) -> str:
+    password = token_urlsafe(32)
+    secrets.set_secret(PASSWORD_NAME, password)
+    return password
+
+
+def _lock_key(path: Path, password: str) -> None:
+    """Bring the key to the format of now."""
+    from cryptography.hazmat.primitives import serialization
+
+    content = path.read_bytes()
+    if b"ENCRYPTED" not in content:
+        write_private(path, _pem(serialization.load_pem_private_key(content, None), password))
+
+
+def _pem(key, password: str) -> bytes:
+    from cryptography.hazmat.primitives import serialization
+
+    return key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.BestAvailableEncryption(password.encode()),
+    )
+
+
+def _create_certificate(device_id: str, cert_path: Path, key_path: Path, password: str) -> str:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -67,12 +97,6 @@ def _create_certificate(device_id: str, cert_path: Path, key_path: Path) -> str:
         .not_valid_after(now + timedelta(days=365 * 30))
         .sign(key, hashes.SHA256())
     )
-    key_path.write_bytes(
-        key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
+    write_private(key_path, _pem(key, password))
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     return fingerprint_of(cert.public_bytes(serialization.Encoding.DER))

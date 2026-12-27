@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import http.client
+import ipaddress
 import re
+import socket
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -45,6 +47,56 @@ def _port(parts) -> int:
     return parts.port or (443 if parts.scheme == "https" else 80)
 
 
+class _Guard:
+    """Which computers an address may lead to.
+
+    A site of the internet can send Taskfy to any address, also with a redirect or a name that points to the home
+    network. Only the computer that the person typed may be a private one.
+    """
+
+    def __init__(self, home: str):
+        # A proxy is a choice of the owner of the computer.
+        self.ours = {_host(home), *(_host(url if "://" in url else f"//{url}") for url in urllib.request.getproxies().values())}
+
+    def check(self, host: str, connection: socket.socket) -> None:
+        if host.strip("[]").lower() in self.ours:
+            return
+        reached = ipaddress.ip_address(connection.getpeername()[0].split("%")[0])
+        reached = getattr(reached, "ipv4_mapped", None) or reached
+        if not reached.is_global:
+            connection.close()
+            raise ValidationError("O site apontou para um endereço da sua rede, e o Taskfy não abriu.")
+
+
+def _host(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _guarded(guard: _Guard) -> list[urllib.request.BaseHandler]:
+    """The address is looked at after connecting and before anything is sent, so the name cannot change in between."""
+
+    class Open(http.client.HTTPConnection):
+        def connect(self) -> None:
+            super().connect()
+            guard.check(self.host, self.sock)
+
+    class Closed(http.client.HTTPSConnection, Open):
+        pass
+
+    class Http(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(Open, req)
+
+    class Https(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(Closed, req)
+
+    return [Http(), Https()]
+
+
 class _Redirects(urllib.request.HTTPRedirectHandler):
     def __init__(self, login: Login | None):
         self.login = login
@@ -65,14 +117,17 @@ def get(
     *,
     authorization: str = "",
     body: bytes | None = None,
+    home: str = "",
 ) -> tuple[bytes, str]:
     """The content of an address, and the address it came from after redirects.
+
+    `home` is the address that the person chose, when this one came from its answers. Without it, it is this one.
 
     With a `body`, JSON is sent. `authorization` is not repeated when the server redirects.
     """
     if url.startswith("data:"):
         return _data_url(url), url
-    with _open(url, login, authorization, body) as response:
+    with _open(url, login, authorization, body, home) as response:
         data = response.read(limit + 1)
         if len(data) > limit:
             raise ValidationError("A resposta do repositório é grande demais.")
@@ -80,11 +135,16 @@ def get(
 
 
 def download(
-    url: str, target: Path, login: Login | None = None, progress: Callable[[int], object] | None = None
+    url: str,
+    target: Path,
+    login: Login | None = None,
+    progress: Callable[[int], object] | None = None,
+    *,
+    home: str = "",
 ) -> None:
     """Save an address to a file. `progress` receives the percentage, when the server tells the size."""
     size = 0
-    with _open(url, login) as response, target.open("wb") as file:
+    with _open(url, login, home=home) as response, target.open("wb") as file:
         expected = response.headers.get("Content-Length", "")
         total = int(expected) if expected.isdecimal() else 0
         while chunk := response.read(CHUNK):
@@ -100,7 +160,7 @@ def download(
 
 @contextmanager
 def _open(
-    url: str, login: Login | None, authorization: str = "", body: bytes | None = None
+    url: str, login: Login | None, authorization: str = "", body: bytes | None = None, home: str = ""
 ) -> Iterator[http.client.HTTPResponse]:
     _check(url)
     request = urllib.request.Request(
@@ -113,7 +173,8 @@ def _open(
     if login and (value := login.header_for(url)):
         request.add_unredirected_header("Authorization", value)
     try:
-        with urllib.request.build_opener(_Redirects(login)).open(request, timeout=TIMEOUT_SECONDS) as response:
+        opener = urllib.request.build_opener(_Redirects(login), *_guarded(_Guard(home or url)))
+        with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
             yield response
     except urllib.error.HTTPError as exc:
         raise ValidationError(_status_message(exc.code)) from exc

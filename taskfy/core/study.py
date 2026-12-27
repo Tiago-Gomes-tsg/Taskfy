@@ -70,6 +70,9 @@ def same_answer(typed: str, expected: str) -> bool:
     return bool(typed.strip()) and normalized(typed) == normalized(expected)
 
 
+MOST_HEADERS = 50
+
+
 def read_cards(path: Path) -> list[tuple[str, str]]:
     """Read question and answer pairs from a CSV or TXT file, including the text exported by Anki."""
     try:
@@ -85,9 +88,11 @@ def read_cards(path: Path) -> list[tuple[str, str]]:
 
     lines = text.splitlines(keepends=True)
     options: dict[str, str] = {}
-    while lines and (header := re.match(r"#([\w ]+):(.*)", lines[0])):
+    start = 0
+    while start < min(len(lines), MOST_HEADERS) and (header := re.match(r"#([\w ]{1,60}):(.*)", lines[start])):
         options[header[1].strip().lower()] = header[2].strip()
-        lines.pop(0)
+        start += 1
+    lines = lines[start:]
     skipped = {int(value) - 1 for key, value in options.items() if key.endswith(" column") and value.isdigit()}
     named = options.get("separator", "")
     separator = SEPARATORS.get(named.lower(), named[:1]) or _guess_separator(lines)
@@ -116,5 +121,5 @@ def _guess_separator(lines: list[str]) -> str:
 def _clean(value: str, is_html: bool) -> str:
     if is_html:
         value = re.sub(r"(?i)<br\s*/?>|</(div|p|li)>", "\n", value)
-        value = html.unescape(re.sub(r"<[^>]+>", "", value))
+        value = html.unescape(re.sub(r"<[^<>]+>", "", value))
     return value.replace("\xa0", " ").strip()

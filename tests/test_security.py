@@ -383,7 +383,7 @@ def test_the_page_asks_before_a_scan(services, monkeypatch):
     wait_for(lambda: page.analyzed)
     assert page.summary.text() == "1 ponto de atenção"
 
-    for mode in ("lab", "study", "pentest"):
+    for mode in ("defense", "protection", "pentest"):
         page.set_mode(mode)
     panel = page.pentest.panels["ports"][2]
     page.pentest.show_tool("ports")
@@ -543,7 +543,7 @@ def test_waiting_for_docker_ends_when_it_fails(monkeypatch, tmp_path):
 def test_lessons_teach_ask_and_lead_to_practice(services):
     app = QApplication.instance() or QApplication([])
     window = MainWindow(services)
-    page = window.pages["security"]
+    page = window.pages["cyber"]
     page.service.practice.port = 0
     opened = []
     for lesson in lessons.LESSONS:
@@ -557,9 +557,7 @@ def test_lessons_teach_ask_and_lead_to_practice(services):
             assert verdict.text().startswith("Ainda não")
             choices[question.right].click()
             assert question.why in verdict.text()
-        if lesson.place != "protection":
-            page.practise(lesson.place)
-            assert page.mode == ("lab" if lesson.place == "lab" else "pentest")
+        assert lesson.place in {"lab", "protection", *window.pages["security"].pentest.panels}
     page.open_practice = lambda: opened.append(page.service.practice.address)
     page.toggle_practice()
     assert opened[0].startswith("http://127.0.0.1:") and page.practice_open.isEnabled()

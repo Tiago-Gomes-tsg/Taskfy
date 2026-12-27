@@ -1,0 +1,360 @@
+"""The schedule of study for the agents. Everything here can also be done by hand in its page.
+
+The same tools are in `celular/src/agente/cronograma.js`: change both.
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+from taskfy.core.errors import ValidationError
+from taskfy.core.planner import DATA, clock, days_of
+from taskfy.core.services.schedule_service import FOCUS, LIMITS, TIMES, duration
+from taskfy.core.text import fold
+from taskfy.core.time_utils import format_day, local_today
+from taskfy.integrations.agents.tools_format import flag, number, text, texts, tool
+
+DAYS = ("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
+KINDS = {fold(kind["name"]): kind["key"] for kind in DATA["kinds"]}
+LEVELS = {"foco": 4, "normal": 2, "manter": 1, "pausada": 0}
+ADJUSTMENTS = {
+    "minutos_por_estudo": "block_minutes", "pausa": "break_minutes", "maximo_em_dia_cheio": "busy_max",
+    "maximo_em_dia_livre": "free_max", "lazer_por_dia": "leisure_minutes", "materias_por_dia": "per_day",
+    "minutos_de_cartoes": "light_minutes", "dias_de_antecedencia": "days_ahead",
+}  # fmt: skip
+BEST = {fold(name): key for key, name in TIMES.items()}
+MOVES = ("feito", "atrasar", "passar", "pular", "desfazer")
+STATES = {"done": "hoje já conta", "due": "falta o de hoje", "free": "hoje não é dia"}
+MOST = 40
+DAY = "Dia, AAAA-MM-DD. Vazio é hoje"
+HOUR = "Hora, como 07:30"
+INTERVIEW = (
+    "Para montar o cronograma com a pessoa, comece por aqui: a resposta diz o que ela ainda não contou. Pergunte uma coisa "
+    "de cada vez, com palavras simples, e nunca invente horários: sono, trabalho, faculdade, almoço, jantar, academia, lazer, "
+    "quanto leva para se arrumar, ir e voltar, o que mais existe na semana, o que ela estuda e qual é o foco agora. Guarde "
+    "com guardar_rotina e guardar_materias, que já montam a semana, mostre como ficou e pergunte o que mudar."
+)
+
+
+def _list(description: str, required: tuple[str, ...], **fields: dict) -> dict:
+    return {
+        "type": "array", "maxItems": MOST, "description": description,
+        "items": {"type": "object", "properties": fields, "required": list(required)},
+    }  # fmt: skip
+
+
+def _days(description: str) -> dict:
+    return {"type": "array", "maxItems": 7, "items": {"type": "string", "enum": list(DAYS)}, "description": description}
+
+
+TOOLS = [
+    tool("ver_cronograma", f"Mostra a rotina, as matérias, a semana de estudo, os estudos dos próximos dias, com id, e as "
+         f"sequências de dias seguidos. {INTERVIEW}", True,
+         dia=text(DAY), dias=number("Quantos dias de estudos mostrar, de 1 a 14. O normal é 3")),
+    tool("guardar_rotina", "Guarda o que a pessoa faz toda semana e monta o cronograma em volta. Um compromisso com o id de "
+         "ver_cronograma muda, e sem id é criado. O que não for dito em um novo usa o valor comum do tipo.", False, (), True,
+         compromissos=_list(
+             "O que existe na semana", ("tipo",), id=number("Id, para mudar um que existe"), tipo=text("Tipo", *KINDS),
+             nome=text("Nome, quando o tipo não basta"), dias=_days("Dias da semana"), comeca=text(f"{HOUR}. No sono, a de deitar"),
+             termina=text(f"{HOUR}. No sono, a de acordar"),
+             se_arrumar=number("Minutos para se arrumar antes. No sono, para desacelerar"), ida=number("Minutos de ida"),
+             volta=number("Minutos de volta. No sono, da hora de acordar até estar pronto"),
+             revisar_cartoes=flag("Uns cartões leves durante, como no almoço. Só se a pessoa quiser")),
+         nao_tem={"type": "array", "maxItems": MOST, "items": {"type": "string", "enum": list(KINDS)},
+                  "description": "Tipos que a pessoa disse não ter, para ninguém perguntar de novo"},
+         tirar={"type": "array", "maxItems": MOST, "items": {"type": "integer"}, "description": "Ids do que sai da rotina"}),
+    tool("guardar_materias", "Guarda o que a pessoa estuda e monta o cronograma. Uma matéria com o mesmo nome muda. A que está em "
+         "foco ganha mais tempo, e as outras diminuem.", False, (), True,
+         materias=_list(
+             "Matérias", ("nome",), nome=text("Nome"), foco=text("Quanto importa agora", *LEVELS), dias=_days("Dias em que pode cair"),
+             minutos=number("Minutos de cada estudo. 0 usa o de sempre"),
+             minutos_por_semana=number("Minutos por semana. 0 divide pelo foco"),
+             caderno=text("Nome do caderno dela"), baralho=text("Nome do baralho de cartões dela")),
+         tirar=texts("Nomes das matérias que saem", MOST)),
+    tool("ajustar_estudo", "Muda como o cronograma é montado, e o monta de novo. Só o que vier muda.", False, (),
+         **{name: number(f"{LIMITS[key]['name']}, de {LIMITS[key]['min']} a {LIMITS[key]['max']}") for name, key in ADJUSTMENTS.items()},
+         melhor_hora=text("Quando a pessoa rende mais", *BEST), dias_de_descanso=_days("Dias sem estudo"),
+         criar_tarefas=flag("Se os estudos viram tarefas sozinhos")),
+    tool("montar_cronograma", "Monta a semana de estudo de novo. O que a pessoa pôs à mão fica, a menos que ela peça para refazer "
+         "tudo.", False, (), True, refazer_tudo=flag("Refaz também o que ela pôs à mão. Só se ela pedir")),
+    tool("mudar_semana_de_estudo", "Põe, muda ou tira um horário de estudo de toda semana.", False, ("acao",), True,
+         acao=text("O que fazer", "por", "mudar", "tirar"), id=number("Id do horário, mostrado por ver_cronograma, para mudar ou tirar"),
+         materia=text("Nome da matéria"), dia=text("Dia da semana", *DAYS), comeca=text(HOUR), minutos=number("Duração"),
+         so_cartoes=flag("Só revisar cartões")),
+    tool("remarcar_estudo", "Marca um estudo como feito, atrasa, passa para outro dia, pula ou desfaz. Vale só para aquela vez.",
+         False, ("id", "acao"), id=text("Id do estudo, mostrado por ver_cronograma"), acao=text("O que fazer", *MOVES),
+         minutos=number("Quanto atrasar, ou quanto foi estudado de verdade"), dia=text("Novo dia, AAAA-MM-DD, para passar"),
+         comeca=text(f"{HOUR}, para passar. Vazio acha um lugar livre")),
+    tool("mudar_dia", "Muda a rotina em uma data só, como o almoço mais tarde, um dia sem trabalho ou um dentista. Os estudos que "
+         "ficarem no caminho acham outro lugar.", False, ("dia", "compromisso"), dia=text("Dia, AAAA-MM-DD"),
+         compromisso=text("Nome do que muda, como em ver_cronograma, ou o nome de algo que só acontece nesse dia"),
+         comeca=text(HOUR), termina=text(HOUR), nao_tem=flag("Nesse dia não acontece"), voltar=flag("Volta ao horário de sempre")),
+    tool("registrar_estudo", "Anota algo que a pessoa estudou fora do plano, ou que ela treinou. Conta para as sequências.", False, (),
+         materia=text("Nome da matéria. Vazio para o treino"), minutos=number("Quanto tempo estudou"), dia=text(DAY),
+         treino=flag("Foi um treino na academia")),
+    tool("horarios_livres", "Mostra os horários livres de um dia, já sem a rotina, os estudos e as tarefas com hora.", True,
+         dia=text(DAY)),
+    tool("configurar_sequencia", "Ajusta uma sequência de dias seguidos, o foguinho. Dia que ela não pede nunca a quebra.", False,
+         ("sequencia",), sequencia=text("Estudo, Academia ou o nome da matéria"), dias=_days("Dias que ela pede"),
+         seguir_cronograma=flag("Volta a pedir os dias do cronograma"), perdoa=number("Faltas perdoadas por semana, de 0 a 6"),
+         minimo=number("Minutos para o dia contar. 0 aceita qualquer tempo"), mostrar=flag("Se ela aparece")),
+    tool("pausar_cronograma", "Pausa os estudos em férias, doença ou feriado, sem perder nenhuma sequência.", False, ("de", "ate"),
+         de=text("Primeiro dia, AAAA-MM-DD"), ate=text("Último dia, AAAA-MM-DD"), motivo=text("Motivo")),
+]  # fmt: skip
+TITLES = {
+    "ver_cronograma": "Ver o cronograma", "guardar_rotina": "Guardar a rotina", "guardar_materias": "Guardar as matérias",
+    "ajustar_estudo": "Ajustar o cronograma", "montar_cronograma": "Montar o cronograma",
+    "mudar_semana_de_estudo": "Mudar a semana de estudo", "remarcar_estudo": "Remarcar um estudo", "mudar_dia": "Mudar um dia da rotina",
+    "registrar_estudo": "Registrar um estudo", "horarios_livres": "Ver os horários livres",
+    "configurar_sequencia": "Configurar uma sequência", "pausar_cronograma": "Pausar o cronograma",
+}  # fmt: skip
+
+
+def _day(value: str, empty: date | None = None) -> date:
+    if not value.strip() and empty:
+        return empty
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError as exc:
+        raise ValidationError("O dia precisa ser AAAA-MM-DD.") from exc
+
+
+def _weekdays(names: list[str]) -> str:
+    unknown = [name for name in names if name not in DAYS]
+    if unknown:
+        raise ValidationError(f"Os dias são: {', '.join(DAYS)}.")
+    return ",".join(str(DAYS.index(name)) for name in names)
+
+
+def _names(weekdays: str) -> str:
+    return ", ".join(DAYS[day] for day in days_of(weekdays)) or "nenhum dia"
+
+
+def _one(items: list, name: str, what: str, of=lambda item: item.name):
+    found = [item for item in items if fold(of(item)) == fold(name.strip())]
+    if len(found) != 1:
+        raise ValidationError(f"{what} “{name}” não existe. Existem: {', '.join(of(item) for item in items) or 'nenhuma'}.")
+    return found[0]
+
+
+def _told(changes: list[str], text_: str) -> str:
+    return "\n".join([text_, *changes])
+
+
+def _kind(name: str) -> str:
+    if name not in KINDS:
+        raise ValidationError(f"Os tipos são: {', '.join(KINDS)}.")
+    return KINDS[name]
+
+
+class ScheduleTools:
+    """Part of the ToolBox. The names of the methods are the names of the tools."""
+
+    def ver_cronograma(self, dia: str = "", dias: int = 3) -> str:
+        schedule = self.services.schedule_service
+        schedule.refresh()
+        routine, first = schedule.routine(), _day(dia, local_today())
+        by_key = {key: name for name, key in KINDS.items()}
+        lines = []
+        if missing := [by_key[kind["key"]] for kind in schedule.questions()]:
+            lines.append(f"Ainda falta perguntar: {', '.join(missing)}.")
+        lines.append("Rotina:")
+        for item in schedule.items():
+            way = [f"{value} min {name}" for name, value in (("antes", item.ready), ("de ida", item.going), ("de volta", item.coming)) if value]
+            lines.append(f"- [{item.id}] {item.title} ({by_key.get(item.kind, item.kind)}): {clock(item.starts)} a {clock(item.ends)}, "
+                         f"{_names(item.weekdays)}" + "".join(f", {part}" for part in way))  # fmt: skip
+        values = [f"{name} {getattr(routine, key)}" for name, key in ADJUSTMENTS.items()]
+        best = next(name for name, key in BEST.items() if key == routine.best_time) if routine.best_time in TIMES else "tanto faz"
+        lines.append(f"Ajustes: {', '.join(values)}, melhor_hora {best}, descanso {_names(routine.rest_days)}")
+        lines.append("Matérias:")
+        for subject, minutes, count in schedule.balance():
+            lines.append(f"- {subject.name}: {FOCUS[subject.focus]}, {duration(minutes)} por semana em {count}, pode cair em {_names(subject.weekdays)}")
+        names = {subject.id: subject.name for subject in schedule.subjects()}
+        lines.append(f"Semana. {schedule.summary()}")
+        for block in schedule.blocks():
+            what = "livre" if block.kind == "free" else f"{'cartões de ' if block.kind == 'cards' else ''}{names.get(block.subject_id, '')}"
+            lines.append(f"- [{block.id}] {DAYS[block.weekday]}, {clock(block.start)}, {block.minutes} min: {what}" + (", posto à mão" if block.fixed else ""))
+        for step in range(max(1, min(14, int(dias)))):
+            day = first + timedelta(days=step)
+            lines.append(f"{format_day(day).capitalize()} ({day.isoformat()}){', em pausa' if schedule.paused(day) else ''}:")
+            for item in schedule.agenda(day):
+                state = " [feito]" if item.done_at else " [pulado]" if item.skipped_at else ""
+                lines.append(f"- [{item.mark}] {clock(item.start)}, {item.minutes} min: {schedule.title_of(item)}{state}")
+        lines.append("Sequências:")
+        lines += [f"- {item.title}: {item.count} dias, recorde {item.best}, {STATES[item.today]}, pede {_names(item.rule.weekdays)}, perdoa {item.rule.grace} por semana" for item in schedule.streaks()]
+        return "\n".join(lines)
+
+    def guardar_rotina(
+        self, compromissos: list[dict] | None = None, nao_tem: list[str] | None = None, tirar: list[int] | None = None
+    ) -> str:
+        schedule = self.services.schedule_service
+        names = {"nome": "title", "comeca": "starts", "termina": "ends", "se_arrumar": "ready", "ida": "going", "volta": "coming"}
+        fresh, changed = [], []
+        for item in (compromissos or [])[:MOST]:
+            values = {"kind": _kind(item.get("tipo", ""))} | {names[key]: value for key, value in item.items() if key in names}
+            if "dias" in item:
+                values["weekdays"] = _weekdays(item["dias"])
+            if "revisar_cartoes" in item:
+                values["light"] = item["revisar_cartoes"]
+            if item.get("id"):
+                changed.append((values, schedule.item(int(item["id"])).id))
+            else:
+                fresh.append(values)
+        kinds, gone = [_kind(kind) for kind in nao_tem or []], [schedule.item(int(item)).id for item in tirar or []]
+        if fresh:  # First, because a wrong value here leaves everything as it was.
+            schedule.save_items(fresh)
+        for values, item_id in changed:
+            schedule.save_item(values, item_id)
+        for kind in kinds:
+            schedule.answer_no(kind)
+        for item_id in gone:
+            schedule.remove_item(item_id)
+        return self._after()
+
+    def _after(self) -> str:
+        schedule = self.services.schedule_service
+        missing = [kind["name"].lower() for kind in schedule.questions()]
+        return schedule.summary() + (f"\nAinda falta perguntar: {', '.join(missing)}." if missing else "")
+
+    def guardar_materias(self, materias: list[dict] | None = None, tirar: list[str] | None = None) -> str:
+        schedule = self.services.schedule_service
+        ready = []
+        for item in (materias or [])[:MOST]:
+            values = {"name": item.get("nome", "")}
+            if "foco" in item:
+                if item["foco"] not in LEVELS:
+                    raise ValidationError(f"O foco é: {', '.join(LEVELS)}.")
+                values["focus"] = LEVELS[item["foco"]]
+            if "dias" in item:
+                values["weekdays"] = _weekdays(item["dias"])
+            values |= {name: item[key] for key, name in (("minutos", "minutes"), ("minutos_por_semana", "weekly_minutes")) if key in item}
+            if item.get("caderno"):
+                values["notebook_id"] = _one(self.services.notebook_service.list_notebooks(), item["caderno"], "O caderno").id
+            if item.get("baralho"):
+                values["deck_id"] = _one(self.services.flashcard_service.list_decks(), item["baralho"], "O baralho").id
+            ready.append(values)
+        gone = [_one(schedule.subjects(), name, "A matéria").id for name in tirar or []]
+        if ready:
+            schedule.save_subjects(ready)
+        for subject_id in gone:
+            schedule.remove_subject(subject_id)
+        return self._after()
+
+    def ajustar_estudo(
+        self, melhor_hora: str | None = None, dias_de_descanso: list[str] | None = None, criar_tarefas: bool | None = None, **values
+    ) -> str:
+        changes = {ADJUSTMENTS[name]: value for name, value in values.items() if name in ADJUSTMENTS and value is not None}
+        if melhor_hora is not None:
+            changes["best_time"] = BEST.get(melhor_hora, melhor_hora)
+        if dias_de_descanso is not None:
+            changes["rest_days"] = _weekdays(dias_de_descanso)
+        if criar_tarefas is not None:
+            changes["make_tasks"] = criar_tarefas
+        if not changes:
+            raise ValidationError("Diga o que mudar.")
+        return self.services.schedule_service.save_routine(**changes)
+
+    def montar_cronograma(self, refazer_tudo: bool = False) -> str:
+        return self.services.schedule_service.rebuild(everything=bool(refazer_tudo))
+
+    def mudar_semana_de_estudo(
+        self, acao: str, id: int | None = None, materia: str = "", dia: str = "", comeca: str = "", minutos: int | None = None,  # noqa: A002
+        so_cartoes: bool | None = None,
+    ) -> str:  # fmt: skip
+        schedule = self.services.schedule_service
+        if acao not in ("por", "mudar", "tirar"):
+            raise ValidationError("Ações: por, mudar, tirar.")
+        if acao != "por" and not id:
+            raise ValidationError("Diga o id do horário, mostrado por ver_cronograma.")
+        if acao == "tirar":
+            return schedule.free_block(int(id))
+        if acao == "por" and not (materia and dia and comeca):
+            raise ValidationError("Diga a matéria, o dia e a hora.")
+        values = {}
+        if materia:
+            values["subject_id"] = _one(schedule.subjects(), materia, "A matéria").id
+        if dia:
+            values["weekday"] = int(_weekdays([dia]))
+        if comeca:
+            values["start"] = comeca
+        if minutos:
+            values["minutes"] = minutos
+        if so_cartoes is not None:
+            values["kind"] = "cards" if so_cartoes else "study"
+        return schedule.save_block(values, int(id) if acao == "mudar" else None)
+
+    def remarcar_estudo(self, id: str, acao: str, minutos: int | None = None, dia: str = "", comeca: str = "") -> str:  # noqa: A002
+        schedule = self.services.schedule_service
+        title = schedule.title_of(schedule.find(id))
+        if acao == "feito":
+            schedule.finish(id, minutos)
+            return f"{title}: feito."
+        if acao == "atrasar":
+            return _told(schedule.delay(id, 30 if minutos is None else minutos), f"{title} agora é às {clock(schedule.find(id).start)}.")
+        if acao == "passar":
+            changes = schedule.move(id, _day(dia, local_today()), comeca or None, minutos)
+            now = schedule.find(id)
+            return _told(changes, f"{title} agora é {format_day(date.fromisoformat(now.day))}, às {clock(now.start)}.")
+        if acao not in ("pular", "desfazer"):
+            raise ValidationError(f"Ações: {', '.join(MOVES)}.")
+        (schedule.skip if acao == "pular" else schedule.reopen)(id)
+        return f"{title}: {'pulado' if acao == 'pular' else 'de volta ao cronograma'}."
+
+    def mudar_dia(
+        self, dia: str, compromisso: str, comeca: str = "", termina: str = "", nao_tem: bool = False, voltar: bool = False
+    ) -> str:
+        schedule, day = self.services.schedule_service, _day(dia)
+        here = [part.item for part in schedule.day_items(day)] + schedule.called_off(day) + schedule.items()
+        item = next((item for item in here if fold(item.title) == fold(compromisso.strip())), None)
+        if voltar:
+            changed = next((o for o in here if o.day and fold(o.title) == fold(compromisso.strip())), None)
+            if not changed:
+                raise ValidationError(f"Nada mudou em “{compromisso}” nesse dia.")
+            return _told(schedule.undo_date(changed.id), f"{changed.title}: como sempre.")
+        if nao_tem:
+            if not item:
+                raise ValidationError(f"“{compromisso}” não está na rotina. Confira com ver_cronograma.")
+            if item.day and not item.replaces:
+                return _told(schedule.undo_date(item.id), f"{item.title}: não está mais nesse dia.")
+            return _told(schedule.change_date(item.id, day), f"{item.title}: nesse dia não tem.")
+        if not comeca:
+            raise ValidationError("Diga a que horas começa.")
+        if item and (not item.day or item.replaces):
+            return _told(schedule.change_date(item.id, day, comeca, termina or None), f"{item.title}: às {comeca} nesse dia.")
+        if not termina:
+            raise ValidationError("Diga a que horas termina.")
+        return _told(schedule.add_date(compromisso, day, comeca, termina), f"{compromisso}: das {comeca} às {termina}.")
+
+    def registrar_estudo(self, materia: str = "", minutos: int = 30, dia: str = "", treino: bool = False) -> str:
+        schedule, day = self.services.schedule_service, _day(dia, local_today())
+        if treino:
+            schedule.record_gym(day)
+        else:
+            schedule.record(_one(schedule.subjects(), materia, "A matéria").id, minutos, day)
+        return "Anotado. " + "; ".join(f"{item.title}: {item.count} dias" for item in schedule.streaks())
+
+    def horarios_livres(self, dia: str = "") -> str:
+        schedule, day = self.services.schedule_service, _day(dia, local_today())
+        if not schedule.items():
+            return "A pessoa ainda não contou a rotina dela. Veja ver_cronograma."
+        lines = [
+            f"- {slot.start:%H:%M} a {slot.end:%H:%M}" + (f", só algo leve ({slot.label})" if slot.light else "")
+            for slot in schedule.free_slots(day)
+        ]
+        return "\n".join(lines) or "Nenhum horário livre nesse dia."
+
+    def configurar_sequencia(
+        self, sequencia: str, dias: list[str] | None = None, seguir_cronograma: bool = False, perdoa: int | None = None,
+        minimo: int | None = None, mostrar: bool | None = None,
+    ) -> str:  # fmt: skip
+        schedule = self.services.schedule_service
+        item = _one(schedule.streaks(hidden=True), sequencia, "A sequência", lambda one: one.title)
+        schedule.set_streak(
+            item.key, weekdays=_weekdays(dias) if dias else None, follows=seguir_cronograma, grace=perdoa, minutes=minimo, active=mostrar
+        )
+        now = next(one for one in schedule.streaks(hidden=True) if one.key == item.key)
+        return f"{now.title}: {now.count} dias, pede {_names(now.rule.weekdays)}, perdoa {now.rule.grace} por semana."
+
+    def pausar_cronograma(self, de: str, ate: str, motivo: str = "") -> str:
+        self.services.schedule_service.add_pause(_day(de), _day(ate), motivo)
+        return "Cronograma em pausa nesses dias. As sequências ficam guardadas."

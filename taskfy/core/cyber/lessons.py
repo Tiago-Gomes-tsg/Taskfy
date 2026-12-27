@@ -27,7 +27,7 @@ class Lesson:
     links: tuple[tuple[str, str], ...]
     ideas: tuple[str, ...]
     questions: tuple[Question, ...]
-    # Where to practise inside Taskfy: a tool of the Pentest tab, or "lab" or "protection".
+    # Where to practise inside Taskfy: "lab", or a tab or a Pentest tool of the Security page.
     place: str
 
 
@@ -36,7 +36,7 @@ LESSONS = (
         "network", "1. Como a rede funciona",
         "Endereços, portas, TCP, UDP e DNS. Quase tudo em segurança é entender uma conversa entre dois computadores e "
         "achar onde ela confia demais.",
-        ("Em Pentest, use Descobrir aparelhos na sua rede e ache cada aparelho da sua casa.",
+        ("Em Segurança, Pentest, use Descobrir aparelhos na sua rede e ache cada aparelho da sua casa.",
          "Veja Conexões deste PC e escolha três programas para descobrir com quem conversam."),
         (("Livro do Nmap", "https://nmap.org/book/toc.html"),),
         ("IP é o endereço do aparelho na rede. A porta diz com qual programa dele você quer falar.",
@@ -175,8 +175,8 @@ LESSONS = (
     Lesson(
         "defense", "7. Defesa e registros",
         "Quem defende reduz o que está exposto, registra o que acontece e percebe o que foge do normal.",
-        ("Resolva um ponto de atenção da aba Proteção e analise de novo.",
-         "Faça os exercícios da aba Defesa: ache um segredo no código, uma biblioteca com falha e uma mensagem falsa.",
+        ("Resolva um ponto de atenção em Segurança, Proteção, e analise de novo.",
+         "Faça os exercícios de Segurança, Defesa: ache um segredo no código, uma biblioteca com falha e uma mensagem falsa.",
          "Rode o script logons_falhos.ps1 como administrador e explique cada tentativa."),
         (("Cartilha do CERT.br", "https://cartilha.cert.br/"), ("Sysinternals", "https://learn.microsoft.com/sysinternals/")),
         ("Menos exposto é mais seguro: desligue o serviço que não usa antes de pensar em protegê-lo.",

@@ -1,0 +1,38 @@
+{
+  "about": "Perguntas e valores do cronograma de estudos. O computador, o celular e o agente leem este arquivo.",
+  "kinds": [
+    {"key": "sleep", "name": "Dormir", "icon": "lamp", "base": true, "question": "A que horas você dorme e acorda?", "help": "Marque os dias em que você acorda nesse horário. Se o fim de semana é diferente, adicione outro sono depois.", "days": "0,1,2,3,4,5,6", "starts": 1380, "ends": 420, "ready": 30, "going": 0, "coming": 45, "heavy": false, "travel": false, "light": false, "starts_name": "Deito às", "ends_name": "Acordo às", "ready_name": "Desacelerar antes de dormir", "coming_name": "Acordar, se arrumar e tomar café"},
+    {"key": "work", "name": "Trabalho", "icon": "tools", "base": true, "question": "Você trabalha ou faz estágio?", "help": "Conte também o tempo de se arrumar, de ir e de voltar.", "days": "0,1,2,3,4", "starts": 540, "ends": 1080, "ready": 0, "going": 30, "coming": 30, "heavy": true, "travel": true, "light": false},
+    {"key": "college", "name": "Faculdade", "icon": "book", "base": true, "question": "Você faz faculdade, escola ou curso com aula marcada?", "help": "É o horário da aula. O estudo fora dela entra no cronograma.", "days": "0,1,2,3,4", "starts": 1140, "ends": 1320, "ready": 0, "going": 30, "coming": 30, "heavy": true, "travel": true, "light": false},
+    {"key": "lunch", "name": "Almoço", "icon": "heart", "base": true, "question": "Que horas você almoça?", "help": "Se quiser, o cronograma põe uma revisão curta de cartões no meio do almoço.", "days": "0,1,2,3,4,5,6", "starts": 720, "ends": 780, "ready": 0, "going": 0, "coming": 0, "heavy": false, "travel": false, "light": true},
+    {"key": "dinner", "name": "Jantar", "icon": "heart", "base": true, "question": "Que horas você janta?", "help": "", "days": "0,1,2,3,4,5,6", "starts": 1200, "ends": 1240, "ready": 0, "going": 0, "coming": 0, "heavy": false, "travel": false, "light": true},
+    {"key": "gym", "name": "Academia", "icon": "dumbbell", "base": true, "question": "Você treina?", "help": "Os dias marcados aqui são os dias da sequência da academia. Os outros são descanso.", "days": "0,2,4", "starts": 1110, "ends": 1170, "ready": 10, "going": 10, "coming": 30, "heavy": false, "travel": true, "light": false},
+    {"key": "leisure", "name": "Lazer", "icon": "gamepad", "base": true, "question": "Tem um horário de lazer que é sagrado?", "help": "Um jogo, uma série, sair com alguém. O estudo nunca entra nesse horário.", "days": "4,5", "starts": 1260, "ends": 1380, "ready": 0, "going": 0, "coming": 0, "heavy": false, "travel": true, "light": false},
+    {"key": "breakfast", "name": "Café da manhã", "icon": "heart", "base": false, "days": "0,1,2,3,4,5,6", "starts": 465, "ends": 485, "ready": 0, "going": 0, "coming": 0, "heavy": false, "travel": false, "light": true},
+    {"key": "rest", "name": "Descanso ou cochilo", "icon": "lamp", "base": false, "days": "0,1,2,3,4", "starts": 1080, "ends": 1110, "ready": 0, "going": 0, "coming": 0, "heavy": false, "travel": false, "light": false},
+    {"key": "chores", "name": "Tarefas de casa", "icon": "home", "base": false, "days": "5", "starts": 540, "ends": 660, "ready": 0, "going": 0, "coming": 0, "heavy": false, "travel": false, "light": false},
+    {"key": "family", "name": "Família", "icon": "profile", "base": false, "days": "6", "starts": 720, "ends": 900, "ready": 0, "going": 0, "coming": 0, "heavy": false, "travel": true, "light": false},
+    {"key": "kids", "name": "Cuidar de filhos ou parentes", "icon": "profile", "base": false, "days": "0,1,2,3,4", "starts": 1080, "ends": 1200, "ready": 0, "going": 0, "coming": 0, "heavy": false, "travel": true, "light": false},
+    {"key": "pet", "name": "Cuidar do pet", "icon": "heart", "base": false, "days": "0,1,2,3,4,5,6", "starts": 1080, "ends": 1110, "ready": 0, "going": 0, "coming": 0, "heavy": false, "travel": false, "light": false},
+    {"key": "course", "name": "Curso ou aula particular", "icon": "book", "base": false, "days": "5", "starts": 540, "ends": 720, "ready": 0, "going": 20, "coming": 20, "heavy": true, "travel": true, "light": false},
+    {"key": "second_job", "name": "Segundo trabalho ou bico", "icon": "tools", "base": false, "days": "5", "starts": 540, "ends": 780, "ready": 0, "going": 20, "coming": 20, "heavy": true, "travel": true, "light": false},
+    {"key": "sport", "name": "Esporte ou caminhada", "icon": "dumbbell", "base": false, "days": "1,3", "starts": 1110, "ends": 1170, "ready": 10, "going": 10, "coming": 20, "heavy": false, "travel": true, "light": false},
+    {"key": "health", "name": "Médico ou terapia", "icon": "heart", "base": false, "days": "2", "starts": 1020, "ends": 1080, "ready": 0, "going": 20, "coming": 20, "heavy": false, "travel": true, "light": false},
+    {"key": "faith", "name": "Igreja ou religião", "icon": "star", "base": false, "days": "6", "starts": 1080, "ends": 1200, "ready": 0, "going": 15, "coming": 15, "heavy": false, "travel": true, "light": false},
+    {"key": "volunteer", "name": "Voluntariado", "icon": "heart", "base": false, "days": "5", "starts": 840, "ends": 1020, "ready": 0, "going": 20, "coming": 20, "heavy": false, "travel": true, "light": false},
+    {"key": "date", "name": "Namoro ou amigos", "icon": "heart", "base": false, "days": "5", "starts": 1140, "ends": 1320, "ready": 0, "going": 0, "coming": 0, "heavy": false, "travel": true, "light": false},
+    {"key": "other", "name": "Outra coisa", "icon": "edit", "base": false, "days": "0,1,2,3,4", "starts": 1080, "ends": 1140, "ready": 0, "going": 0, "coming": 0, "heavy": false, "travel": true, "light": false}
+  ],
+  "focus": [[4, "Foco"], [2, "Normal"], [1, "Só manter"], [0, "Pausada"]],
+  "times": [["any", "Tanto faz"], ["morning", "Manhã"], ["afternoon", "Tarde"], ["night", "Noite"]],
+  "routine": {
+    "block_minutes": {"name": "Tempo de cada estudo", "min": 10, "max": 180, "default": 50, "unit": "min", "help": "Quanto tempo você rende antes de precisar parar."},
+    "break_minutes": {"name": "Pausa entre dois estudos", "min": 0, "max": 60, "default": 10, "unit": "min", "help": "A cada três estudos seguidos a pausa fica maior."},
+    "busy_max": {"name": "Máximo em dia de trabalho ou aula", "min": 0, "max": 720, "default": 120, "unit": "min", "help": "O cronograma nunca passa disso, mesmo sobrando tempo."},
+    "free_max": {"name": "Máximo em dia livre", "min": 0, "max": 840, "default": 240, "unit": "min", "help": "Vale para os dias sem trabalho e sem aula."},
+    "leisure_minutes": {"name": "Tempo livre guardado por dia", "min": 0, "max": 600, "default": 60, "unit": "min", "help": "Descanso e lazer que o estudo não ocupa."},
+    "per_day": {"name": "Matérias por dia, no máximo", "min": 1, "max": 8, "default": 2, "unit": "", "help": "Poucas por dia ajudam a entrar no assunto. As outras ficam para os outros dias."},
+    "light_minutes": {"name": "Revisão leve no almoço ou no caminho", "min": 5, "max": 40, "default": 15, "unit": "min", "help": "Só cartões, nada pesado."},
+    "days_ahead": {"name": "Criar as tarefas com quantos dias de antecedência", "min": 0, "max": 7, "default": 1, "unit": "dias", "help": "Com 0, só as tarefas de hoje aparecem."}
+  }
+}

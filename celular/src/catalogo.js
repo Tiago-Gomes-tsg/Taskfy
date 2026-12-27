@@ -15,11 +15,12 @@ const GUTENBERG = 'https://www.gutenberg.org/ebooks/search.opds/?query='
 const join = (href, base) => { try { return new URL(href, base).href.replaceAll('%7B', '{').replaceAll('%7D', '}') } catch { return '' } }
 const suffix = (address) => address.split('?')[0].split('.').pop().toLowerCase()
 const kindOfName = (address) => (['epub', 'pdf', 'cbz'].includes(suffix(address)) ? suffix(address) : '')
-const plain = (html) => (new DOMParser().parseFromString(html.replace(/<[^>]*>/g, ' '), 'text/html').body?.textContent ?? '').split(/\s+/).filter(Boolean).join(' ')
+const plain = (html) => (new DOMParser().parseFromString(html.slice(0, 20_000).replace(/<[^<>]*>/g, ' '), 'text/html').body?.textContent ?? '').split(/\s+/).filter(Boolean).join(' ')
 const entry = (values) => ({ author: '', summary: '', cover: '', feed: '', downloads: [], pages: '', count: 0, ...values })
 
-export async function openFeed(url, login) {
-  const reply = await readText(url, { login })
+/** `home` é o endereço que a pessoa escolheu, quando este veio das respostas dele. Só ele pode ser da rede de casa. */
+export async function openFeed(url, login, home = url) {
+  const reply = await readText(url, { login, home })
   return parse(reply.text, reply.url)
 }
 
@@ -47,16 +48,16 @@ export function parse(text, url) {
   return { title: textIn(root, 'title'), entries: childrenOf(root, 'entry').map((item) => readEntry(item, url)), next, search }
 }
 
-export async function search(template, text, login) {
+export async function search(template, text, login, home) {
   let url = template
   if (!url.includes('{searchTerms')) {
-    const reply = await readText(url, { login })
+    const reply = await readText(url, { login, home })
     const root = parseXml(reply.text)
     const found = root && [...root.getElementsByTagName('*')].find((item) => item.localName === 'Url' && (item.getAttribute('type') ?? '').startsWith(FEED))
     url = found ? join(found.getAttribute('template') ?? '', reply.url) : ''
   }
   if (!url.includes('{searchTerms')) throw new Error('A busca deste repositório não funciona no Taskfy.')
-  return openFeed(fillSearch(url, text), login)
+  return openFeed(fillSearch(url, text), login, home)
 }
 
 export const fillSearch = (template, text) =>

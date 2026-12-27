@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import * as aovivo from '../src/aovivo.js'
+import { keyFor, numberOf } from '../src/assinatura.js'
 import * as conexao from '../src/conexao.js'
 import * as dados from '../src/dados.js'
 import { startBridge, startPc } from './pc.js'
@@ -29,20 +30,32 @@ after(async () => {
   bridge.stop()
 })
 
-async function watch() {
-  const seen = { images: [], sounds: [], problems: [], ended: null }
+async function watch(more = {}) {
+  const seen = { images: [], sounds: [], problems: [], ended: null, lost: 0, back: 0, asked: 0, copied: 0 }
   const live = await aovivo.open(device, {
     onImage: (header, body) => { seen.images.push({ header, body }) },
     onSound: (samples) => seen.sounds.push(samples),
     onProblem: (error) => seen.problems.push(error.message),
     onEnd: (error) => { seen.ended = error },
+    onLost: () => { seen.lost += 1 },
+    onBack: () => { seen.back += 1 },
+    onAsk: () => { seen.asked += 1 },
+    onCopied: () => { seen.copied += 1 },
+    ...more,
   })
   return { live, seen }
 }
 
 test('sem permissão no computador o celular não vê nada', async () => {
-  await assert.rejects(watch(), (error) => error.status === 403 && /Tela remota/.test(error.message))
+  // O pedido aparece lá, e desistir aqui o encerra.
+  let wanted = true
+  const waiting = watch({ onAsk: () => { wanted = false }, wanted: () => wanted })
+  await assert.rejects(waiting, /cancelado/)
+  assert.equal(await remote('asking'), true)
+  await remote('answer', '', false)
+  await assert.rejects(watch(), (error) => error.status === 403 && /não aceitou/.test(error.message))
   assert.equal(await remote('open'), false)
+  await remote('again')
 })
 
 test('com permissão para ver, as imagens chegam e nada é tocado', async () => {
@@ -75,17 +88,88 @@ test('com permissão para controlar, o toque, o teclado, o som e o texto copiado
   await until(() => seen.sounds.length > 2)
   assert.deepEqual([...seen.sounds[0].slice(0, 2)], [1, 2])
   live.hear(false)
-  await live.clipboard('do celular')
+  await live.give({ text: 'do celular' })
   assert.equal(await remote('copied'), 'do celular')
   await remote('copy', 'do computador')
-  assert.equal(await live.clipboard(), 'do computador')
+  assert.equal((await live.copied()).text, 'do computador')
+  await until(() => seen.copied === 1)
   assert.deepEqual(seen.problems, [])
+
+  // A conexão cai e volta sozinha, e só o botão Encerrar termina de verdade.
+  await remote('fall')
+  await until(() => seen.back === 1)
+  await remote('touched')
+  live.touch({ do: 'click', button: 'left', x: 0.5, y: 0.5, with: [] })
+  await until(async () => (await remote('touched')).length)
+  assert.deepEqual([seen.lost, seen.ended], [1, null])
 
   await remote('stop')
   await until(() => seen.ended)
   assert.ok([403, 410].includes(seen.ended.status))
   await assert.rejects(watch(), /encerrou o acesso/)
   await remote('again')
+})
+
+test('com o acesso completo, o que o celular faz vai assinado com a chave dele', async () => {
+  const number = await remote('full', true)
+  assert.equal(number, await numberOf((await keyFor(device)).point))
+  await remote('touched')
+  const { live } = await watch()
+  const done = []
+  // Sem ninguém tocar, o celular avisa que continua ali.
+  await until(async () => done.push(...await remote('full_done')) && done.includes('look'))
+  live.touch({ do: 'text', text: 'pão 😀' })
+  await until(async () => done.push(...await remote('full_done')) && done.includes('text'))
+  assert.deepEqual(await remote('touched'), [])
+  live.close()
+  await until(async () => !(await remote('open')))
+  await remote('full', false)
+})
+
+test('nos dados móveis vêm menos imagens, menores, e o gasto é contado', async () => {
+  const { live, seen } = await watch()
+  await until(() => seen.images.length > 2)
+  live.saving = true
+  await until(() => seen.images.at(-1).header.width === 960)
+  const [images, used] = [seen.images.length, live.used]
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  assert.ok(seen.images.length - images <= 7, `${seen.images.length - images} imagens em um segundo`)
+  assert.ok(live.used > used && live.used >= seen.images.reduce((sum, { body }) => sum + body.byteLength, 0))
+  live.saving = false
+  await until(() => seen.images.at(-1).header.width >= 1280)
+  live.close()
+  await until(async () => !(await remote('open')))
+})
+
+test('quem não tem permissão pede, e aceitar uma vez não deixa para sempre', async () => {
+  await remote('allow', '')
+  const opening = watch()
+  await until(() => remote('asking'))
+  await remote('answer', 'control', false)
+  const { live, seen } = await opening
+  assert.equal(live.control, true)
+  // Sair do aplicativo e voltar não pede de novo.
+  live.close(true)
+  await until(async () => !(await remote('open')))
+  const again = await watch()
+  assert.deepEqual([again.seen.asked, seen.ended], [0, null])
+  again.live.close()
+  await until(async () => !(await remote('open')))
+  await assert.rejects(conexao.ask(device, 'POST', '/controle/ao-vivo/abrir', {}), /não tem permissão|não está liberado/)
+  await remote('allow', 'control')
+})
+
+test('a qualidade acompanha a rede', () => {
+  const pace = aovivo.createPace()
+  pace.saw(20, 5000, 0)
+  assert.equal(pace.kind, 'even')
+  pace.saw(30, 90_000, 1)
+  assert.equal(pace.kind, 'sharp')
+  for (const now of [2, 3, 4]) pace.saw(400, 90_000, now)
+  pace.saw(30, 90_000, 5000)
+  assert.equal(pace.kind, 'even')
+  pace.saw(30, 90_000, 40_000)
+  assert.equal(pace.kind, 'sharp')
 })
 
 test('a tela do celular chega ao computador, que pode parar de ver', async () => {

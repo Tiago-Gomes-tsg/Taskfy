@@ -249,3 +249,14 @@ def test_the_panel_shows_and_changes_the_other_computer(remote, controlled):
     panel.close()
     QApplication.processEvents()
     assert controlled == []
+
+
+def test_turning_the_control_off_also_stops_what_was_going_to_happen(remote, controlled):
+    window, pc, _notebook, ask = remote
+    pc.settings_service.set_bool(ALLOWED, True)
+    act(ask, "shutdown")
+    pc.settings_service.set_bool(ALLOWED, False)
+    window.control_door._finish()
+    window.control_door._power("lock", "aparelho que saiu")
+    window.control_door._finish_soon()
+    assert controlled == []

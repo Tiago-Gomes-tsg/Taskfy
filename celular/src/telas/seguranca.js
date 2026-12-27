@@ -84,7 +84,7 @@ function study() {
   tell()
   return h('div', {}, progress, h('p', {}, trilha.rules),
     button('Criar cartões em Estudar', addCards, { icon: 'copy', class: 'btn btn-secondary w-100 mb-3' }),
-    h('p', { class: 'text-secondary' }, 'Leia aqui e faça a prática no computador, na aba Segurança. As etapas marcadas valem em todos os seus aparelhos.'),
+    h('p', { class: 'text-secondary' }, 'Leia aqui e faça a prática no computador, na página Cibersegurança. As etapas marcadas valem em todos os seus aparelhos.'),
     trilha.lessons.map((lesson) => {
       const done = h('input', { type: 'checkbox', class: 'form-check-input', checked: learned().has(lesson.key), 'aria-label': `Feito: ${lesson.title}` })
       done.addEventListener('change', async () => {

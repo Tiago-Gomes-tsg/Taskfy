@@ -81,7 +81,7 @@ class SecurityService:
                 ports = sorted({*ports, *reading.FIRST_PORTS})
             result = network.scan_ports(target.address, ports, self.stop, progress, gentle=internet)
         elif kind == "site":
-            result = network.check_site(target.url or f"https://{_link_host(target.host)}", target.address)
+            result = network.check_site(target.url or f"https://{_link_host(target.host)}", target.address, self.stop)
         elif kind in lessons.SCANS:
             result = {"text": self._nmap(kind, target)}
         else:
@@ -116,7 +116,7 @@ class SecurityService:
     def _nmap(self, kind: str, target: Target) -> str:
         path = programs.find(next(item for item in lessons.PROGRAMS if item.key == "nmap"))
         if not path:
-            raise ValidationError("O Nmap não está instalado. O link do site oficial está em Laboratório.")
+            raise ValidationError("O Nmap não está instalado. O link do site oficial está em Cibersegurança, Guia das ferramentas.")
         return programs.nmap(path, lessons.SCANS[kind][1], target.address, self.stop)
 
     def _remember(self, kind: str, target: str, authorization: Authorization | None, result) -> None:
@@ -258,6 +258,8 @@ class SecurityService:
         self.stop_defense.clear()
         code, text = defense_tools.run(defense_tools.command(defense, path, folder, rule), self.stop_defense)
         checks = defenses.READERS[defense.key](code, text)
+        if defense.key == "secrets" and (folder / ".gitleaksignore").exists():
+            checks.append(defenses.IGNORES)
         return [replace(check, value=defenses.shown_inside(check.value, folder)) for check in checks] if folder else checks
 
     # OpenHack

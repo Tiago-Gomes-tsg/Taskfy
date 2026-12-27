@@ -32,6 +32,7 @@ from taskfy.ui.components.widgets import (
     toast,
 )
 from taskfy.ui.icons.icon_loader import icon
+from taskfy.ui.image_utils import read_image
 from taskfy.ui.utils.worker import run_in_background
 
 COVER_SIZE = (50, 70)
@@ -45,6 +46,9 @@ class Place:
     url: str = ""
     search: str = ""
     ready: bool = False  # the catalogs that come with Taskfy
+
+
+SHOWN_AT_ONCE = 100
 
 
 class CatalogPanel(QWidget):
@@ -319,11 +323,26 @@ class CatalogPanel(QWidget):
         self._search_url = feed.search_url or self._search_url
         self._next_url = feed.next_url
         first = self.items.count() == 0
-        for entry in feed.entries:
-            self.items.addWidget(self._row(entry, saved))
+        self._fill(feed.entries, saved)
         if first and not feed.entries:
             self.items.addWidget(EmptyState("Nada por aqui", "Volte ou tente outra busca."))
-        if self._next_url:
+
+    def _fill(self, entries: list[Entry], saved: dict[tuple[str, str], int]) -> None:
+        """A site may send thousands at once, and each one here is a dozen widgets."""
+        for entry in entries[:SHOWN_AT_ONCE]:
+            self.items.addWidget(self._row(entry, saved))
+        rest = entries[SHOWN_AT_ONCE:]
+        if rest:
+
+            def show_rest() -> None:
+                while (item := self.items.takeAt(self.items.count() - 1)) and not item.widget():
+                    pass
+                more.deleteLater()
+                self._fill(rest, saved)
+
+            more = button("Mostrar mais", show_rest, "download")
+            self.items.addWidget(more, 0, Qt.AlignmentFlag.AlignCenter)
+        elif self._next_url:
             more = button("Carregar mais", lambda: self._load_more(more), "download")
             self.items.addWidget(more, 0, Qt.AlignmentFlag.AlignCenter)
         self.items.addStretch(1)
@@ -363,7 +382,7 @@ class CatalogPanel(QWidget):
         def read() -> QImage:
             if visit != self._visit:
                 return QImage()
-            image = QImage.fromData(self.service.cover(repository_id, url))
+            image = read_image(self.service.cover(repository_id, url))
             if image.isNull():
                 return image
             width, height = (round(side * ratio) for side in COVER_SIZE)

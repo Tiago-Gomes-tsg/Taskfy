@@ -3,18 +3,24 @@ import * as academia from '../academia.js'
 import { fold, parseTask } from '../adicionar.js'
 import * as cadernos from '../cadernos.js'
 import * as conexao from '../conexao.js'
+import * as conquistas from '../conquistas.js'
 import * as dados from '../dados.js'
 import { parseCents } from '../extrato.js'
+import * as estudos from '../estudos.js'
 import * as financas from '../financas.js'
 import * as foco from '../foco.js'
 import * as github from '../github.js'
 import * as google from '../google.js'
+import * as notas from '../notas.js'
+import * as patrimonio from '../patrimonio.js'
 import * as regras from '../regras.js'
 import * as resumo from '../resumo.js'
-import { dayKey, endOfDay, formatDay, formatDuration, formatMoment, localIso } from '../tempo.js'
+import * as taxas from '../taxas.js'
+import { dayKey, endOfDay, formatDay, formatDue, formatDuration, formatMoment, localIso } from '../tempo.js'
+import * as cronograma from './cronograma.js'
 
 const PART = 20_000
-const SCREENS = ['hoje', 'tarefas', 'estudar', 'cadernos', 'arquivos', 'mundo', 'ler', 'musica', 'anime', 'camera', 'academia', 'financas', 'github', 'foco', 'calendario', 'agenda', 'relatorio', 'categorias', 'lixeira', 'ferramentas', 'seguranca', 'aparelhos']
+const SCREENS = ['hoje', 'tarefas', 'estudar', 'cadernos', 'notas', 'arquivos', 'mundo', 'ler', 'musica', 'anime', 'camera', 'academia', 'cronograma', 'financas', 'github', 'foco', 'calendario', 'agenda', 'relatorio', 'categorias', 'lixeira', 'ferramentas', 'seguranca', 'aparelhos']
 
 const text = (description, ...choices) => ({ type: 'string', description, ...(choices.length && { enum: choices }) })
 const number = (description) => ({ type: 'integer', description })
@@ -44,8 +50,8 @@ const words = (search = '') => fold(search).split(/\s+/).filter(Boolean)
 const matches = (title, search) => words(search).every((word) => fold(title).includes(word))
 
 function describe(task) {
-  const due = regras.dueOf(task)
-  return `${short(task.uid)}. ${task.title}${task.status === 'done' ? ' [concluída]' : ''}${due ? `, prazo ${formatMoment(due)}` : ''}`
+  const due = formatDue(task)
+  return `${short(task.uid)}. ${task.title}${task.status === 'done' ? ' [concluída]' : ''}${due ? `, prazo ${due}` : ''}`
 }
 
 tool('resumo_do_dia', 'read', 'Conta o dia da pessoa: tarefas, agenda, e-mails importantes, contas a vencer, treino, tempo na cidade dela e o que estudar.', {}, [], async () => {
@@ -68,7 +74,8 @@ tool('ver_agenda', 'read', 'Lista os compromissos da Google Agenda da pessoa, co
   async ({ dia, dias = 1 }) => {
     const first = dia?.trim() ? google.period(dia).begins : new Date()
     const found = await google.events(first, Math.max(1, Math.min(60, dias)))
-    return found.length ? [WARNING, ...found.map((event) => `[${event.id}] ${timeOf(event)}: ${event.title}${event.place ? `, em ${event.place}` : ''}${event.repeats ? ', se repete' : ''}${event.notes ? `\n  ${event.notes}` : ''}`)].join('\n') : 'Nenhum compromisso nesses dias.'
+    const more = found.length > 100 ? [`(Há mais ${found.length - 100} compromissos. Peça menos dias.)`] : []
+    return found.length ? part([WARNING, ...found.slice(0, 100).map((event) => `[${event.id}] ${timeOf(event)}: ${event.title}${event.place ? `, em ${event.place}` : ''}${event.repeats ? ', se repete' : ''}${event.notes ? `\n  ${event.notes}` : ''}`), ...more].join('\n')) : 'Nenhum compromisso nesses dias.'
   })
 
 tool('criar_evento', 'change', 'Cria um compromisso na Google Agenda da pessoa. Não convida ninguém. Confira antes, com ver_agenda, se o horário está livre.',
@@ -146,23 +153,95 @@ tool('apagar_tarefa', 'delete', 'Manda uma tarefa para a lixeira, de onde a pess
 // Estudo
 
 tool('listar_cadernos', 'read', 'Lista os cadernos de estudo, com as fontes de cada um.', {}, [],
-  () => lines(dados.list('notebook').map((item) => `${short(item.uid)}. ${item.name}: ${cadernos.sources(item.uid).map((source) => source.title).join(', ') || 'sem fontes'}`), 'Nenhum caderno ainda.'))
+  () => lines(dados.list('notebook').map((item) => `${short(item.uid)}. ${item.name}: ${cadernos.sources(item.uid).filter(cadernos.forAi).map((source) => source.title).join(', ') || 'sem fontes'}`), 'Nenhum caderno ainda.'))
 
 tool('ler_caderno', 'read', 'Lê o texto das fontes e as notas de um caderno, em partes.',
   { id: id('listar_cadernos'), inicio: number('Posição em que a leitura começa, dita no fim da parte anterior') }, ['id'],
   async ({ id: given, inicio }) => {
     const notebook = pick('notebook', given, 'caderno')
-    const found = (await cadernos.passagesOf(notebook.uid)).map((item) => `[${[item.title, item.place].filter(Boolean).join(', ')}] ${item.text}`)
-    found.push(...cadernos.entries(notebook.uid).map((entry) => `[Nota: ${entry.title}] ${entry.body}`))
+    const found = (await cadernos.passagesOf(notebook.uid, true)).map((item) => `[${[item.title, item.place].filter(Boolean).join(', ')}] ${item.text}`)
+    found.push(...cadernos.entriesForAi(notebook.uid).map((entry) => `[Nota: ${entry.title}] ${entry.body}`))
     return part(found.join('\n\n') || 'Este caderno está vazio.', inicio)
   })
 
 tool('buscar_no_caderno', 'read', 'Acha nas fontes de um caderno os trechos que mais combinam com uma pergunta.',
   { id: id('listar_cadernos'), pergunta: text('Pergunta ou palavras') }, ['id', 'pergunta'],
   async ({ id: given, pergunta }) => {
-    const found = cadernos.search(await cadernos.passagesOf(pick('notebook', given, 'caderno').uid), pergunta, 12)
+    const found = cadernos.search(await cadernos.passagesOf(pick('notebook', given, 'caderno').uid, true), pergunta, 12)
     return lines(found.map((item) => `[${[item.title, item.place].filter(Boolean).join(', ')}] ${item.text}\n`), 'Nenhum trecho encontrado.')
   })
+
+tool('resumo_do_caderno', 'read', 'Dá o resumo guardado de um caderno, ou uma amostra curta das fontes. Comece por aqui: custa muito menos do que ler_caderno.', { id: id('listar_cadernos') }, ['id'],
+  async ({ id: given }) => {
+    const notebook = pick('notebook', given, 'caderno')
+    const ready = cadernos.summary(notebook.uid)
+    if (ready) return ready.body
+    const found = await cadernos.outline(notebook.uid, 12)
+    if (!found.length) return 'Este caderno não tem fontes que você possa ler.'
+    return `Ainda não há resumo. Amostra das fontes:\n\n${found.map((item) => `[${[item.title, item.place].filter(Boolean).join(', ')}] ${item.text.slice(0, 300)}`).join('\n\n')}`
+  })
+
+function lesson(given) {
+  const item = pick('material', given, 'aula')
+  if (!estudos.forAi(item)) throw new Error(`Não existe aula com o id ${given}.`)
+  return item
+}
+
+tool('ver_materiais', 'read', 'Lista as videoaulas e os outros materiais de estudo, na ordem das aulas, com o caderno e o que já foi visto.', { curso: text('Nome do curso, se quiser só um') }, [],
+  ({ curso = '' }) => part(lines(estudos.courses().filter(([name]) => fold(name).includes(fold(curso.trim()))).flatMap(([name, items]) => {
+    const open = items.filter(estudos.forAi)
+    return open.length ? [`${name || 'Sem curso'}:`, ...open.map((item) => `- ${short(item.uid)}. ${estudos.titleOf(item)} (${[item.kind === 'video' ? (item.seen_at ? 'vista' : 'não vista') : item.kind, dados.find(item.notebook_id)?.name].filter(Boolean).join(', ')})`)] : []
+  }), 'Nenhum material. A pessoa escolhe a pasta no computador, em Cadernos, Materiais.')))
+
+tool('marcar_aula', 'change', 'Marca uma aula como vista ou não vista.', { id: id('ver_materiais'), vista: { type: 'boolean', description: 'Verdadeiro para vista' } }, ['id', 'vista'],
+  async ({ id: given, vista }) => {
+    const item = lesson(given)
+    await estudos.markSeen(item.uid, Boolean(vista))
+    return `${estudos.titleOf(item)}: ${vista ? 'vista' : 'não vista'}.`
+  }, ({ id: given }) => estudos.titleOf(lesson(given)))
+
+const HOMEWORK = Object.fromEntries(Object.entries(estudos.HOMEWORK).map(([key, name]) => [fold(name), key]))
+function moment(value) {
+  const found = /^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(value) ? new Date(value.slice(0, 16)) : null
+  if (!found || Number.isNaN(found.getTime())) throw new Error('O início precisa ser AAAA-MM-DDTHH:MM.')
+  return found
+}
+
+tool('ver_deveres', 'read', 'Mostra os deveres de casa abertos e os próximos horários livres da pessoa para um novo.',
+  { tipo: text('Tipo do novo dever', ...Object.keys(HOMEWORK)), minutos: number('Duração do novo dever') }, [],
+  ({ tipo = '', minutos = 0 }) => {
+    const slots = estudos.suggest(HOMEWORK[fold(tipo)] ?? 'exercises', minutos).slice(0, 8)
+    return [
+      lines(estudos.homework().filter((item) => !estudos.isDone(item)).map((item) => `${short(item.uid)}. ${item.task.title}: ${formatMoment(estudos.startOf(item))}${estudos.isLate(item) ? ', atrasado' : ''}`), 'Nenhum dever aberto.'),
+      slots.length ? `Horários livres:\n${slots.map((slot) => `- ${localIso(slot.start).slice(0, 16)} ${slot.label}`.trimEnd()).join('\n')}` : 'Sem horários livres conhecidos. Pergunte à pessoa quando ela prefere.',
+    ].join('\n')
+  })
+
+tool('passar_dever', 'add', 'Passa um dever de casa, como um professor: cria uma tarefa com dia e hora, ligada ao caderno. Veja antes ver_deveres e combine o horário. Intervalo curto fora de casa serve só para cartões. Escreva os exercícios em o_que, a partir das fontes.',
+  { caderno: text('Nome do caderno'), tipo: text('O que fazer', ...Object.keys(HOMEWORK)), inicio: text('Dia e hora locais: AAAA-MM-DDTHH:MM'), minutos: number('Duração'), o_que: text('Os exercícios ou a instrução'), aula: id('ver_materiais') }, ['caderno', 'tipo', 'inicio'],
+  async ({ caderno, tipo, inicio, minutos, o_que: what = '', aula }) => {
+    const notebook = byName('notebook', caderno.trim())
+    if (!notebook) throw new Error(`Não existe o caderno ${caderno}.`)
+    const uid = await estudos.give(notebook.uid, HOMEWORK[fold(tipo)], moment(inicio), { minutes: minutos, what, material: aula ? lesson(aula) : null })
+    const made = estudos.homework().find((item) => item.uid === uid)
+    return `Dever marcado para ${formatMoment(estudos.startOf(made))}: ${made.task.title}. A pessoa pode mudar o horário.`
+  })
+
+function given(value) {
+  const item = estudos.homework().find((known) => known.uid === pick('homework', value, 'dever de casa').uid)
+  if (!item) throw new Error('Este dever de casa não existe mais.')
+  return item
+}
+tool('mudar_dever', 'change', 'Muda o dia e a hora de um dever de casa, mesmo atrasado, ou marca como feito.',
+  { id: id('ver_deveres'), inicio: text('Novo dia e hora locais: AAAA-MM-DDTHH:MM'), feito: { type: 'boolean', description: 'Verdadeiro se já foi feito' } }, ['id'],
+  async ({ id: value, inicio = '', feito }) => {
+    if (inicio.trim()) await estudos.changeTime(given(value), moment(inicio))
+    if (feito !== undefined && feito !== estudos.isDone(given(value))) await estudos.setDone(given(value), feito)
+    const item = given(value)
+    return `${item.task.title}: ${estudos.isDone(item) ? 'feito' : formatMoment(estudos.startOf(item))}.`
+  }, ({ id: value }) => given(value).task.title)
+
+tool('ver_estudos', 'read', 'Conta como vão os estudos: revisões por baralho, cartões mais errados, aulas vistas e deveres. Use antes de sugerir o que estudar ou de criar conquistas de estudo.', {}, [], () => estudos.progress())
 
 tool('anotar_no_caderno', 'add', 'Salva uma nota em um caderno, que é criado se não existir.',
   { caderno: text('Nome do caderno'), titulo: text('Título da nota'), texto: text('Conteúdo') }, ['caderno', 'titulo', 'texto'],
@@ -172,6 +251,36 @@ tool('anotar_no_caderno', 'add', 'Salva uma nota em um caderno, que é criado se
     const uid = byName('notebook', name)?.uid ?? await dados.save(await dados.uidOf('notebook', '', fold(name)), 'notebook', { name })
     await cadernos.saveNote(uid, null, titulo.slice(0, 120), texto)
     return `Nota salva no caderno ${name}.`
+  })
+
+tool('adicionar_ao_caderno', 'add', 'Adiciona um texto como fonte de um caderno, que é criado se não existir. PDFs e livros a pessoa adiciona na tela Cadernos.',
+  { caderno: text('Nome do caderno'), titulo: text('Título do texto'), texto: text('Texto da fonte') }, ['caderno', 'titulo', 'texto'],
+  async ({ caderno, titulo, texto }) => {
+    const name = caderno.trim().split(/\s+/).join(' ').slice(0, 80)
+    if (!name || !texto.trim()) throw new Error('A fonte precisa do nome do caderno e de um texto.')
+    const uid = byName('notebook', name)?.uid ?? await dados.save(await dados.uidOf('notebook', '', fold(name)), 'notebook', { name })
+    await cadernos.addSource(uid, titulo.trim().slice(0, 120) || texto.trim().slice(0, 60), 'text', cadernos.split(texto), 1)
+    return `Fonte adicionada ao caderno ${name}.`
+  })
+
+tool('listar_cartoes', 'read', 'Lista os cartões de um baralho, com id.',
+  { baralho: text('Nome do baralho'), so_para_hoje: { type: 'boolean', description: 'Só os que estão para revisar' } }, ['baralho'],
+  ({ baralho, so_para_hoje: due = false }) => {
+    const deck = byName('deck', baralho.trim())
+    if (!deck) throw new Error(`Não existe o baralho ${baralho}.`)
+    const found = due ? regras.dueCards(deck.uid) : regras.cards(deck.uid)
+    return part(lines(found.slice(0, 200).map((item) => `${short(item.uid)}. ${item.front} = ${item.back}`), 'Nenhum cartão.'))
+  })
+
+const RATINGS = { errei: 'again', dificil: 'hard', bom: 'good', facil: 'easy' }
+tool('responder_cartao', 'add', 'Registra como a pessoa se saiu em um cartão de estudo, e marca a próxima revisão. Use só depois que ela responder à pergunta do cartão.',
+  { id: id('listar_cartoes'), resultado: text('Como ela se saiu', ...Object.keys(RATINGS)) }, ['id', 'resultado'],
+  async ({ id: given, resultado }) => {
+    if (!Object.hasOwn(RATINGS, resultado)) throw new Error(`O resultado é um destes: ${Object.keys(RATINGS).join(', ')}.`)
+    const card = pick('card', given, 'cartão')
+    await regras.review(card, RATINGS[resultado])
+    const days = dados.find(card.uid).interval_days
+    return `Registrado. O cartão volta ${!days ? 'ainda hoje' : days === 1 ? 'amanhã' : `em ${days} dias`}.`
   })
 
 tool('listar_baralhos', 'read', 'Lista os baralhos de cartões e quantos cartões há para revisar hoje.', {}, [],
@@ -188,6 +297,49 @@ tool('criar_cartoes', 'add', 'Adiciona cartões de estudo a um baralho, criado s
       .filter(([front, back]) => front && back && !known.has(fold(front)) && known.add(fold(front)))
     await dados.saveAll(fresh.map(([front, back]) => [null, 'card', { deck_id: deck, front, back, interval_days: 0, due_at: null, archived_at: null }]))
     return `${fresh.length} cartões adicionados ao baralho ${name}.`
+  })
+
+// Notas e memória. Os nomes são os de taskfy/integrations/agents/tools_notes.py, porque a memória é a mesma.
+
+tool('buscar_notas', 'read', 'Procura nas notas da pessoa (Markdown, as mesmas do Obsidian). Responde o caminho, a seção e a linha encontrada, as melhores primeiro. Sem texto, mostra as mais recentes.',
+  { texto: text('Palavras que a nota deve ter. #assunto procura uma etiqueta'), limite: number('Quantas mostrar, até 20. O normal é 8') }, [],
+  ({ texto = '', limite = 8 }) => lines(notas.search(texto, Math.max(1, Math.min(20, limite))).map((hit) => `${hit.note.path}${hit.heading ? ` > ${hit.heading}` : ''}: ${hit.line}`), 'Nenhuma nota encontrada.'))
+
+tool('ler_nota', 'read', 'Lê uma nota. Se só uma parte interessa, peça a seção: gasta menos.',
+  { nota: text('Caminho ou nome da nota'), secao: text('Título da seção, como mostrado por buscar_notas'), inicio: number('Posição em que a leitura começa, dita no fim da parte anterior') }, ['nota'],
+  ({ nota, secao = '', inicio = 0 }) => {
+    const note = notas.find(nota)
+    const found = secao.trim() ? notas.section(note.text, secao) : note.text
+    if (found === null) throw new Error(`A nota ${note.path} não tem a seção “${secao}”.`)
+    return found ? part(found, inicio) : 'A nota está vazia.'
+  })
+
+tool('escrever_nota', 'change', 'Cria, completa ou substitui uma nota em Markdown, com links [[assim]].',
+  { nota: text('Caminho da nota, como Ideias/App'), texto: text('Conteúdo'), modo: text('O que fazer se a nota existir. O normal é criar, que não mexe nela', 'criar', 'acrescentar', 'substituir') }, ['nota', 'texto'],
+  async ({ nota, texto, modo = 'criar' }) => {
+    const path = notas.pathFrom(nota)
+    const old = notas.byPath(path)
+    if (old && modo === 'criar') throw new Error(`A nota ${path} já existe. Use acrescentar ou substituir.`)
+    if (!old) await notas.create(path, texto)
+    else await notas.save(old.uid, modo === 'substituir' ? texto : `${old.text}${!old.text || old.text.endsWith('\n') ? '' : '\n'}${texto}`)
+    return `Nota salva: ${path}`
+  })
+
+tool('apagar_nota', 'delete', 'Apaga uma nota em todos os aparelhos. No computador ela fica na lixeira da pasta de notas.', { nota: text('Caminho da nota') }, ['nota'],
+  async ({ nota }) => {
+    const note = notas.find(nota)
+    await notas.remove(note)
+    return `Nota apagada: ${note.path}`
+  }, ({ nota }) => notas.find(nota).path)
+
+tool('lembrar', 'add', 'Guarda na sua memória, para as próximas conversas, um assunto que a pessoa contou ou decidiu. Um assunto por nota. Se ele já existe, é trocado.',
+  { assunto: text('Nome curto, como Projeto Taskfy'), resumo: text('Uma linha de até 160 letras, que você verá no começo de toda conversa'), texto: text('O que lembrar, em Markdown, com links [[assim]]'), completar: { type: 'boolean', description: 'Mantém o texto que já existe e acrescenta este no fim' } }, ['assunto', 'resumo', 'texto'],
+  async ({ assunto, resumo: about, texto, completar }) => `Guardado: ${await notas.remember(assunto, about, texto, completar)}`)
+
+tool('esquecer', 'delete', 'Tira um assunto da sua memória.', { assunto: text('O assunto, como aparece na lista') }, ['assunto'],
+  async ({ assunto }) => {
+    await notas.forget(assunto)
+    return 'Esquecido.'
   })
 
 // Academia
@@ -226,6 +378,44 @@ tool('montar_treino', 'add', 'Cria um treino da academia com seus exercícios. E
     return `Treino ${nome} montado com ${Math.min(20, exercicios.length)} exercícios.`
   })
 
+// Conquistas
+
+const AREAS = Object.fromEntries(Object.entries(conquistas.AREAS).map(([key, name]) => [fold(name), key]))
+
+tool('ver_conquistas', 'read', 'Mostra as conquistas ganhas, as metas em andamento e as medidas que podem contar uma meta nova.',
+  { area: text('Vazio mostra todas', ...Object.keys(AREAS)) }, [],
+  async ({ area }) => {
+    const key = AREAS[area] ?? null
+    await conquistas.settle(key)
+    return [
+      `Conquistadas:\n${lines(conquistas.earned(key).slice(0, 60).map((item) => `- ${item.title}: ${item.detail}`), 'nenhuma ainda')}`,
+      `Em andamento:\n${lines(conquistas.waiting(key).map((item) => `- ${item.title}: ${item.progressText}. ${item.detail}`), 'nenhuma')}`,
+      `Medidas que podem contar uma meta:\n${lines(conquistas.measures(key).map((item) => `- ${item.key}: ${item.title}${item.unit ? ` (${item.unit})` : ''}${
+        item.subjects ? `, de um destes: ${item.subjects().join('; ') || 'nada ainda'}` : `, hoje em ${conquistas.numberText(item.value(''))}`}`), 'nenhuma')}`,
+    ].join('\n\n')
+  })
+
+tool('criar_conquista', 'add', 'Cria uma conquista com meta, para motivar a pessoa. Ela é ganha sozinha quando a medida chega à meta. Sem medida, ela fica esperando a pessoa marcar que conseguiu.',
+  {
+    area: text('Área', ...Object.keys(AREAS)), titulo: text('Nome curto da conquista'), descricao: text('O que fazer para ganhar'),
+    medida: text('O que conta para a meta, como em ver_conquistas. Vazio é marcada à mão'), assunto: text('Do que contar, quando a medida pede, como o nome do exercício'),
+    meta: { type: 'number', description: 'Quanto a medida precisa alcançar' }, a_partir_de_agora: { type: 'boolean', description: 'Conta só o que for feito depois de criada' },
+  }, ['area', 'titulo'],
+  async ({ area, titulo, descricao, medida, assunto, meta, a_partir_de_agora: fromNow }) => {
+    await conquistas.create({ area: AREAS[area], title: titulo, detail: descricao, measure: medida, subject: assunto, target: meta, fromNow })
+    return `Conquista criada: ${titulo}`
+  })
+
+tool('desfazer_conquista', 'change', 'Desfaz uma conquista ganha por engano. Em um recorde da Academia, a carga volta para a anterior.',
+  { titulo: text('Nome completo, como em ver_conquistas') }, ['titulo'],
+  async ({ titulo }) => {
+    const item = conquistas.earned().find((known) => fold(known.title) === fold(titulo))
+    if (!item) throw new Error(`Não existe a conquista ${titulo}.`)
+    if (!item.undo) throw new Error('Esta conquista conta o que já foi feito, então não há o que desfazer.')
+    await conquistas.undo(item)
+    return `Desfeita: ${item.title}`
+  })
+
 // Finanças
 
 const EVERY = { nunca: '', semana: 'week', mes: 'month', ano: 'year' }
@@ -252,7 +442,8 @@ tool('ver_financas', 'read', 'Mostra o mês em dinheiro: entradas, gastos por ca
       'Lançamentos:', lines(found.slice(0, 60).map((item) => `- ${item.day}, ${item.title} (${item.category}): ${money(item.cents)}`), '- nenhum'),
       ...(found.length > 60 ? [`(e mais ${found.length - 60})`] : []),
       'Contas a vencer:', lines(financas.bills().slice(0, 60).map((item) => `- ${item.title}, ${item.due}: ${item.cents ? money(item.cents) : 'valor muda'}${item.repeats ? `, ${repeats[item.repeats].toLowerCase()}` : ''}${item.times ? `, faltam ${item.times}` : ''}`), '- nenhuma'),
-      'Metas:', lines(financas.goals().map((item) => `- ${item.name}: ${money(item.now)} de ${money(item.cents)}${item.kind === 'limit' ? ' neste mês' : ''}`), '- nenhuma')].join('\n')
+      'Metas:', lines(financas.goals().flatMap((item) => [`- ${item.name}: ${money(item.now)} de ${money(item.cents)}${item.kind === 'limit' ? ' neste mês' : ''}`,
+        ...financas.savings(item.uid).slice(0, 5).map((saving) => `  - ${saving.day}: ${money(saving.cents, true)}${saving.note ? `, ${saving.note}` : ''}`)]), '- nenhuma')].join('\n')
   })
 
 tool('lancar_dinheiro', 'money', 'Anota um gasto ou uma entrada em Finanças. Não move dinheiro.',
@@ -287,10 +478,40 @@ tool('criar_meta', 'money', 'Cria uma meta: juntar um valor, ou um limite de gas
   })
 
 tool('guardar_na_meta', 'money', 'Anota quanto a pessoa guardou em uma meta de juntar. Não move dinheiro.',
-  { meta: text('Nome da meta'), valor: text('Valor em reais. Negativo tira da meta') }, ['meta', 'valor'],
-  async ({ meta, valor }) => {
+  { meta: text('Nome da meta'), valor: text('Valor em reais. Negativo tira da meta'), descricao: text('De onde veio o dinheiro, ou o motivo da retirada, que é obrigatório para tirar'), onde: text('Lugar onde o dinheiro fica, ou de onde sai, como em ver_patrimonio. Vazio não diz onde'), dia: text('Dia, como 2026-12-24. Vazio é hoje') }, ['meta', 'valor'],
+  async ({ meta, valor, descricao = '', onde = '', dia = '' }) => {
     const goal = named(financas.goals().filter((item) => item.kind === 'save'), meta, 'Meta', (item) => item.name)
-    return `${goal.name}: ${financas.moneyText(await financas.putInGoal(goal.uid, parseCents(valor)))} de ${financas.moneyText(goal.cents)}`
+    const place = onde.trim() ? named(patrimonio.held().filter((item) => !patrimonio.isGood(item)), onde, 'Lugar', (item) => item.name).uid : null
+    return `${goal.name}: ${financas.moneyText(await financas.putInGoal(goal.uid, parseCents(valor), { note: descricao, day: dia, place }))} de ${financas.moneyText(goal.cents)}`
+  })
+
+tool('ver_patrimonio', 'read', 'Mostra o patrimônio que a pessoa anotou: o total, o dinheiro por lugar, banco e tipo, os bens, e as últimas taxas guardadas (Selic, CDI, IPCA e poupança). Só mostra: não recomende investimentos.', {}, [], () => {
+  const money = financas.moneyText
+  const found = patrimonio.worth()
+  const pairs = (title, list) => (list.length ? [`${title}: ${list.map(([name, cents]) => `${name} ${money(cents)}`).join(', ')}`] : [])
+  const { rates } = taxas.kept()
+  return [`Patrimônio: ${money(found.total)}. Guardado ${money(found.kept)}, investido ${money(found.invested)}, bens ${money(found.goods)}`,
+    ...(found.change === null ? [] : [`Neste mês: ${money(found.change, true)}`]), ...pairs('Por banco', found.banks), ...pairs('Por tipo', found.kinds),
+    'Lugares e bens:', lines(found.held.slice(0, 60).map((item) => `- ${item.name} (${[item.kind.name, item.bank, item.detail].filter(Boolean).join(', ')}): ${money(item.now)}${item.put === null ? '' : `, posto ou pago ${money(item.put)}`}`), '- nenhum'),
+    ...found.loose.map((item) => `- Meta ${item.name}, sem dizer onde: ${money(item.now)}`),
+    ...(rates.length ? ['Taxas:'] : []), ...rates.map((rate) => `- ${rate.name}: ${taxas.rateText(rate)}, ${taxas.whenText(rate)}`)].join('\n')
+})
+
+tool('anotar_patrimonio', 'money', 'Anota um lugar onde a pessoa tem dinheiro, um investimento ou um bem. Não move dinheiro.',
+  { nome: text('Nome, como CDB para emergências'), tipo: text('Tipo', ...patrimonio.KINDS.map((item) => item.name)), banco: text('Banco ou corretora'), pago: text('Quanto foi posto ali, ou quanto o bem custou, em reais'), dia: text('Dia em que pôs ou comprou, como 2026-12-24. Vazio é hoje'), vale: text('Quanto há ou vale hoje, se for diferente'), detalhe: text('Detalhe, como 110% do CDI') }, ['nome', 'tipo'],
+  async ({ nome, tipo, banco, pago = '', dia, vale = '', detalhe }) => {
+    const kind = patrimonio.KINDS.find((item) => fold(item.name) === fold(tipo))?.key
+    const found = patrimonio.one(await patrimonio.add({ name: nome, kind, bank: banco, detail: detalhe, put: pago.trim() ? reais(pago) : 0, day: dia, now: vale.trim() ? reais(vale) : null }))
+    return `Anotado: ${found.name}, ${financas.moneyText(found.now)}`
+  })
+
+tool('atualizar_patrimonio', 'money', 'Anota dinheiro que entrou em um lugar ou saiu dele, ou quanto o lugar ou o bem vale agora. Não move dinheiro.',
+  { nome: text('Nome, como em ver_patrimonio'), acao: text('O que aconteceu', 'entrou', 'saiu', 'vale'), valor: text('Valor em reais'), descricao: text('Descrição ou motivo'), dia: text('Dia, como 2026-12-24. Vazio é hoje') }, ['nome', 'acao', 'valor'],
+  async ({ nome, acao, valor, descricao, dia }) => {
+    if (!['entrou', 'saiu', 'vale'].includes(acao)) throw new Error('Ações: entrou, saiu, vale.')
+    const item = named(patrimonio.held(), nome, 'Lugar ou bem', (one) => one.name)
+    const now = await patrimonio.saveMove(item.uid, { kind: acao === 'vale' ? 'value' : 'move', cents: acao === 'saiu' ? -reais(valor) : reais(valor), note: descricao, day: dia })
+    return `${item.name}: ${financas.moneyText(now)}`
   })
 
 // GitHub
@@ -305,15 +526,19 @@ tool('ver_github', 'read', 'Mostra o GitHub da pessoa: avisos não lidos, issues
     }).join('\n')
   })
 
+cronograma.addTools(tool, text, number)
+
 // O resto do Taskfy
 
-tool('foco', 'add', 'Começa ou encerra a sessão de foco, ou diz como ela está.',
+tool('foco', ({ acao }) => (acao === 'ver' ? 'read' : 'change'), 'Começa ou encerra a sessão de foco, ou diz como ela está.',
   { acao: text('O que fazer', 'ver', 'iniciar', 'encerrar'), minutos: number('Duração, ao iniciar'), tarefa: id('listar_tarefas') }, ['acao'],
   async ({ acao, minutos = 25, tarefa }) => {
     const now = foco.session()
     if (acao === 'iniciar') {
       if (now) throw new Error('Já existe uma sessão aberta.')
-      await foco.start(tarefa && pick('task', tarefa, 'tarefa').uid, Math.min(600, Math.max(1, minutos)))
+      const task = tarefa && pick('task', tarefa, 'tarefa')
+      if (task?.status === 'done') throw new Error('Esta tarefa já foi concluída.')
+      await foco.start(task && task.uid, Math.min(600, Math.max(1, minutos)))
       return 'Foco iniciado.'
     }
     if (!now) return 'Nenhuma sessão de foco aberta.'
@@ -322,13 +547,13 @@ tool('foco', 'add', 'Começa ou encerra a sessão de foco, ou diz como ela está
   })
 
 tool('buscar_arquivos', 'read', 'Procura arquivos em todos os aparelhos da pessoa e diz onde cada um está.', { busca: text('Palavras do nome') }, [],
-  async ({ busca }) => lines((await conexao.library()).filter((item) => matches(item.title, busca)).slice(0, 80)
+  async ({ busca }) => lines(estudos.openToAi(await conexao.library()).filter((item) => matches(item.title, busca)).slice(0, 80)
     .map((item) => `${item.sha256.slice(0, 8)}. ${item.name}: ${conexao.places(item).join(' e ')}`), 'Nenhum arquivo encontrado.'))
 
 tool('ler_arquivo', 'read', 'Lê o texto de um PDF, EPUB, Word ou texto da pessoa, em partes. Um arquivo de um aparelho desligado não abre.',
   { id: id('buscar_arquivos'), inicio: number('Posição em que a leitura começa, dita no fim da parte anterior') }, ['id'],
   async ({ id: given, inicio }) => {
-    const item = String(given).length >= 6 && (await conexao.library()).find((file) => file.sha256.startsWith(given))
+    const item = String(given).length >= 6 && estudos.openToAi(await conexao.library()).find((file) => file.sha256.startsWith(given))
     if (!item) throw new Error(`Não existe arquivo com o id ${given}.`)
     const reply = await fetch(await conexao.urlOf(item))
     if (!reply.ok) throw new Error('Não consegui ler o arquivo.')
@@ -367,14 +592,25 @@ tool('abrir_tela', 'add', 'Mostra uma tela do Taskfy neste celular.', { tela: te
   })
 
 export const schemas = Object.values(TOOLS).map((item) => item.schema)
-export const levelOf = (name) => TOOLS[name]?.level ?? 'read'
+export function levelOf(name, input) {
+  const level = TOOLS[name]?.level ?? 'read'
+  return typeof level === 'function' ? level(input ?? {}) : level
+}
+
+const SHOWN = 2000
+/** Um valor inteiro, ou com o aviso do corte. As linhas de dentro ficam recuadas, para não parecerem outro campo. */
+function shown(value) {
+  const all = typeof value === 'string' ? value : JSON.stringify(value)
+  return (all.length > SHOWN ? `${all.slice(0, SHOWN)}… (cortado, são ${all.length} letras no total)` : all).replace(/\r\n?|[\n\u2028\u2029]/g, '\n    ')
+}
 
 /** O que a pessoa lê sobre um pedido do agente. */
 export function explain(name, input) {
   let about = ''
   try { about = TOOLS[name]?.about?.(input) ?? '' } catch { /* O id não existe: a própria ferramenta vai dizer. */ }
-  const rest = Object.entries(input ?? {}).filter(([key]) => !(about && key === 'id')).map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
-  return [about, ...rest].filter(Boolean).join('\n').slice(0, 3000)
+  const rest = Object.entries(input ?? {}).filter(([key]) => !(about && key === 'id')).map(([key, value]) => `${key}: ${shown(value)}`)
+    .sort((a, b) => a.length - b.length) // Um texto longo não esconde os campos curtos.
+  return [about, ...rest].filter(Boolean).join('\n')
 }
 
 function check(value, schema, name) {

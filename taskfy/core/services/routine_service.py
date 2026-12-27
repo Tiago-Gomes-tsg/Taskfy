@@ -60,6 +60,10 @@ class Routine:
     mic: str = ""  # A key of MICS.
     home: tuple[dict, ...] = ()  # Each one with id, name and on.
 
+    def is_quiet(self) -> bool:
+        """Whether it only touches the screen and the sound of this computer, and nobody is heard or recorded."""
+        return not (self.home or self.record or self.mic == "unmute")
+
     def summary(self) -> str:
         names = [item["name"] for item in self.programs]
         parts = []
@@ -93,7 +97,12 @@ class RoutineService:
         try:
             kept = json.loads(self.settings.get(KEPT) or "[]")
             return [
-                Routine(**item | {"programs": tuple(item["programs"]), "home": tuple(item.get("home") or ())}) for item in kept
+                Routine(
+                    **item
+                    | {"programs": tuple(item["programs"]), "home": tuple(item.get("home") or ())}
+                    | ({} if item.get("icon") in ICONS else {"icon": next(iter(ICONS))})
+                )
+                for item in kept
             ]
         except (ValueError, TypeError, KeyError):
             logger.warning("As rotinas guardadas não puderam ser lidas.", exc_info=True)

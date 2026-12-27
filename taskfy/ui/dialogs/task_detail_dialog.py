@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QCheckBox, QLabel, QTextEdit, QVBoxLayout, QWidget
 
 from taskfy.core.enums import TaskStatus
@@ -17,6 +16,7 @@ from taskfy.ui.components.widgets import (
     scroll_column,
 )
 from taskfy.ui.image_utils import pixmap_from_file
+from taskfy.ui.utils.outside import open_book_file
 from taskfy.ui.utils.worker import run_in_background
 
 SYNC_LABELS = {"pending": "aguardando envio", "synced": "sincronizada", "error": "erro ao sincronizar"}
@@ -131,7 +131,7 @@ class TaskDetailDialog(QWidget):
             run_in_background(preview, lambda: service.extract_preview(book.id, 8_000), show, show)
 
         open_file = button(
-            "Abrir arquivo", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(book.file_path)), "book"
+            "Abrir arquivo", lambda: open_book_file(self, book.file_path), "book"
         )
         self._section("Documento", label(book.title, ""), row(open_file, button("Ver prévia", load), 1), preview)
 

@@ -12,8 +12,13 @@ from taskfy.core.time_utils import local_today
 
 
 @pytest.fixture
-def gym(tmp_path):
-    return build_services(AppConfig.for_testing(tmp_path)).gym_service
+def services(tmp_path):
+    return build_services(AppConfig.for_testing(tmp_path))
+
+
+@pytest.fixture
+def gym(services):
+    return services.gym_service
 
 
 def past_set(gym, exercise_id, days, reps, weight):
@@ -117,10 +122,82 @@ def test_texts():
     assert set_text("time", 0, 90) == "1min 30s"
 
 
-def test_page_logs_a_set_and_keeps_what_was_being_typed(gym, tmp_path, monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from types import SimpleNamespace
+def test_a_greater_load_is_an_achievement_that_can_be_undone(gym):
+    service = gym.achievements
+    exercise = gym.save_exercise("Supino", "Peito")
+    past_set(gym, exercise, 7, 10, 40)
+    past_set(gym, exercise, 3, 10, 35)
+    assert [item.title for item in service.earned("gym")] == ["Primeiro treino"]  # The first load is where it starts.
+    service.fresh("gym")
+    gym.log(exercise, 10, 42.5)
+    gym.log(exercise, 8, 425)
+    [record] = [item for item in service.fresh("gym") if item.undo]
+    assert (record.title, record.detail) == ("Supino: 425 kg", "385 kg acima do recorde anterior, de 40 kg")
+    service.undo(record, 45)
+    assert [item.weight for item in gym.today()[exercise]] == [42.5, 45]
+    [record] = [item for item in service.fresh("gym") if item.undo]
+    service.undo(record)  # Back to the load of the previous day.
+    assert [item.weight for item in gym.today()[exercise]] == [42.5, 35]
+    assert [item.title for item in service.fresh("gym") if item.undo] == ["Supino: 42,5 kg"]
+    with pytest.raises(ValidationError):
+        service.undo(service.earned("gym")[-1])
 
+
+def test_a_load_written_by_hand(gym):
+    exercise = gym.save_exercise("Supino", "Peito")
+    past_set(gym, exercise, 7, 10, 40)
+    gym.set_load(exercise, 60)
+    assert gym.guess(exercise) == (60, 10)
+    gym.set_load(exercise, 62.5)  # The same day, the same line.
+    [record] = [item for item in gym.achievements.earned("gym") if item.undo]
+    assert record.title == "Supino: 62,5 kg"
+    gym.achievements.undo(record)
+    assert gym.guess(exercise) == (40, 10) and gym.gym.loads() == []
+    gym.set_load(exercise, 60)
+    gym.achievements.undo(next(item for item in gym.achievements.earned("gym") if item.undo), 50)
+    assert [best.value for best in gym.bests()[exercise]] == [40, 50]
+    with pytest.raises(ValidationError):
+        gym.set_load(gym.save_exercise("Prancha", "Abdômen", "time"), 10)
+    assert gym.remove_exercise(exercise) is True
+
+
+def test_a_goal_of_load_follows_the_exercise(gym):
+    exercise = gym.save_exercise("Supino", "Peito")
+    gym.achievements.create("gym", "Supino com 60", measure="gym.load", target=60, subject="supino")
+    gym.save_exercise("Supino reto", "Peito", exercise_id=exercise)
+    past_set(gym, exercise, 2, 5, 45)
+    assert gym.achievements.waiting()[0].progress_text == "45 de 60 kg"
+    gym.set_load(exercise, 60)
+    assert "Supino com 60" in [item.title for item in gym.achievements.earned()]
+    gym.achievements.undo(next(item for item in gym.achievements.earned() if item.goal_id is None and item.undo))
+    assert [item.title for item in gym.achievements.waiting()] == ["Supino com 60"]
+
+
+def test_the_next_load_is_suggested_when_all_was_done(gym):
+    exercise, workout = gym.save_exercise("Supino", "Peito"), gym.save_workout("A", [])
+    gym.add_item(workout, exercise, 2, 10)
+    [(item, _exercise)] = gym.items(workout)
+    assert gym.suggestion(item) is None
+    past_set(gym, exercise, 3, 10, 40)
+    assert gym.suggestion(item) is None
+    past_set(gym, exercise, 3, 11, 40)
+    assert gym.suggestion(item) == 42.5
+
+
+def test_photo_and_notes(gym):
+    exercise = gym.save_exercise("Aparelho azul", "Peito", notes=" Banco no 4 ")
+    gym.save_exercise("Aparelho azul", "Peito", exercise_id=exercise)  # What is not told stays.
+    assert gym.exercise(exercise).notes == "Banco no 4"
+    gym.set_photo(exercise, b"\xff\xd8\xffabc")
+    assert gym.photos() == {exercise: b"\xff\xd8\xffabc"}
+    gym.set_photo(exercise, None)
+    assert gym.photos() == {}
+    with pytest.raises(ValidationError):
+        gym.set_photo(exercise, b"<svg>")
+
+
+def test_page_logs_a_set_and_keeps_what_was_being_typed(services, gym, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
@@ -131,7 +208,7 @@ def test_page_logs_a_set_and_keeps_what_was_being_typed(gym, tmp_path, monkeypat
     workout = gym.save_workout("A", [local_today().weekday()])
     gym.add_item(workout, first)
     gym.add_item(workout, second)
-    page = GymPage(SimpleNamespace(gym_service=gym))
+    page = GymPage(services)
     page.refresh()
     page.inputs[second].reps.setValue(7)
     field = page.inputs[first].weight
@@ -142,6 +219,9 @@ def test_page_logs_a_set_and_keeps_what_was_being_typed(gym, tmp_path, monkeypat
     assert (done.weight, done.reps, done.workout_id) == (22.5, 10, workout)
     assert page.inputs[first].values() == {"weight": 22.5, "reps": 10}
     assert page.inputs[second].values()["reps"] == 7
+    services.body_service.save({"weight": 80, "height": 180})
+    gym.set_photo(first, b"\xff\xd8\xffbroken")  # From another device, for example.
+    gym.achievements.create("gym", "Meta")
     for view in page.tabs:
         page.open_view(view)
     page.close()

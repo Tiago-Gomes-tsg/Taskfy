@@ -5,45 +5,34 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
-import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
-import android.os.Bundle;
+import android.widget.ImageView;
 import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
 /**
- * Manda ao computador o que a pessoa compartilhou, selecionou ou copiou. O Android só deixa ler o que está copiado
- * quando o aplicativo está na frente, então esta tela transparente abre por um instante.
+ * Manda ao computador o que a pessoa copiou. O Android só deixa ler o que está copiado quando o aplicativo está na
+ * frente, então esta tela transparente abre por um instante. Só o Taskfy abre esta: o botão do painel e o do aviso.
  */
 public class CopiarActivity extends Activity {
 
     private static final int MAIOR = 30_000_000;
+    private static final int MOSTRADO = 600;
     private boolean leu;
 
-    @Override
-    protected void onCreate(Bundle saved) {
-        super.onCreate(saved);
-        Intent intent = getIntent();
-        String action = intent.getAction() == null ? "" : intent.getAction();
-        if (action.equals(Intent.ACTION_PROCESS_TEXT)) {
-            leu = true;
-            texto(intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT), false);
-        } else if (action.equals(Intent.ACTION_SEND)) {
-            leu = true;
-            Uri picture = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-            if (picture != null) imagem(picture);
-            else texto(intent.getCharSequenceExtra(Intent.EXTRA_TEXT), false);
-        }
+    /** Se outro aplicativo pode ter aberto esta tela. Aí a pessoa vê o que vai antes de ir. */
+    protected boolean deFora() {
+        return false;
     }
 
     @Override
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (!focused || leu) return;
+        if (!focused || leu || deFora()) return;
         leu = true;
         ClipboardManager clipboard = getSystemService(ClipboardManager.class);
         ClipData clip = clipboard.getPrimaryClip();
@@ -61,30 +50,69 @@ public class CopiarActivity extends Activity {
         texto(item.coerceToText(this), secret);
     }
 
-    private void texto(CharSequence given, boolean secret) {
+    protected void texto(CharSequence given, boolean secret) {
         String text = given == null ? "" : given.toString();
         if (text.isBlank()) {
             terminar("Não há texto para copiar.");
             return;
         }
-        if (!secret && !Segredos.reservado(text)) {
+        boolean reserved = secret || Segredos.reservado(text);
+        if (!reserved && !deFora()) {
             mandar((line) -> line.mandarTexto(text));
             return;
         }
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Copiar para o PC?")
-            .setMessage("Parece ser uma senha, um código ou um número de cartão.")
-            .setPositiveButton("Copiar", (dialog, which) -> mandar((line) -> line.mandarTexto(text)))
-            .setNegativeButton("Cancelar", (dialog, which) -> finish())
-            .setOnCancelListener((dialog) -> finish())
-            .show();
+        String shown = text.length() > MOSTRADO ? text.substring(0, MOSTRADO) + "… (" + text.length() + " letras no total)" : text;
+        String warning = reserved ? "Parece ser uma senha, um código ou um número de cartão." : "";
+        perguntar(deFora() ? (warning + "\n\n" + shown).strip() : warning, null, (line) -> line.mandarTexto(text));
     }
 
-    private void imagem(Uri uri) {
+    private void perguntar(String message, Bitmap picture, Ligacao.Envio envio) {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Copiar para o PC?")
+            .setPositiveButton("Copiar", (dialog, which) -> mandar(envio))
+            .setNegativeButton("Cancelar", (dialog, which) -> finish())
+            .setOnCancelListener((dialog) -> finish());
+        if (picture == null) {
+            builder.setMessage(message);
+        } else {
+            ImageView view = new ImageView(this);
+            view.setImageBitmap(picture);
+            view.setContentDescription("Foto que vai para o PC");
+            builder.setView(view);
+        }
+        builder.show();
+    }
+
+    /** Uma cópia pequena, só para a pergunta. */
+    private static Bitmap miniatura(byte[] data) throws IOException {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, options);
+        options.inJustDecodeBounds = false;
+        options.inSampleSize = Math.max(1, Math.max(options.outWidth, options.outHeight) / 800);
+        Bitmap picture = BitmapFactory.decodeByteArray(data, 0, data.length, options);
+        if (picture == null) throw new IOException("Não consegui ler esta foto.");
+        return picture;
+    }
+
+    protected void imagem(Uri uri) {
+        // Outro aplicativo escolhe este endereço, e ele seria aberto com as permissões do Taskfy.
+        boolean own = uri.getAuthority() != null && uri.getAuthority().contains(getPackageName());
+        if (!"content".equals(uri.getScheme()) || own) {
+            terminar("Não consegui ler esta foto.");
+            return;
+        }
         // A permissão para ler a foto vale enquanto esta tela existe.
         new Thread(() -> {
             try {
                 byte[] data = preparar(uri);
+                if (deFora()) {
+                    Bitmap small = miniatura(data);
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) perguntar("", small, (line) -> line.mandarImagem(data));
+                    });
+                    return;
+                }
                 terminar("Copiado para " + Ligacao.de(this).mandar((line) -> line.mandarImagem(data)) + ".");
             } catch (IOException error) {
                 terminar(error.getMessage());
@@ -125,7 +153,7 @@ public class CopiarActivity extends Activity {
         }).start();
     }
 
-    private void terminar(String text) {
+    protected void terminar(String text) {
         runOnUiThread(() -> {
             Toast.makeText(getApplicationContext(), text, Toast.LENGTH_LONG).show();
             finish();

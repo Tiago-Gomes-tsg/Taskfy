@@ -26,6 +26,9 @@ final class Linha {
 
         /** Faz um pedido do computador. Devolve o que deu errado, ou nulo. */
         String fazer(Linha linha, JSONObject pedido) throws Exception;
+
+        /** Aparelhos que saíram do grupo, com o momento de cada um. */
+        default void sairam(Linha linha, JSONObject removidos) {}
     }
 
     /** O computador respondeu, e a resposta foi não. */
@@ -56,6 +59,7 @@ final class Linha {
     private volatile JSONObject quer = new JSONObject();
     private JSONArray resultados = new JSONArray();
     private volatile HttpsURLConnection aberta;
+    private volatile boolean encerrada;
 
     Linha(JSONObject peer, String eu, Casa casa) throws JSONException {
         this.id = peer.getString("id");
@@ -74,8 +78,18 @@ final class Linha {
         return list;
     }
 
-    /** O roteador pode ter dado outro endereço ao computador. A impressão digital continua valendo. */
-    synchronized void mudou(String address, int port) {
+    /** O roteador pode ter dado outro endereço ao computador. Só vale o lugar que mostrar a impressão digital dele. */
+    boolean achou(String address, int port) {
+        try {
+            if (!impressao.equals(Conexao.ver(address, port))) return false;
+        } catch (IOException error) {
+            return false;
+        }
+        mudou(address, port);
+        return true;
+    }
+
+    private synchronized void mudou(String address, int port) {
         enderecos.remove(address);
         enderecos.add(0, address);
         porta = port;
@@ -93,6 +107,9 @@ final class Linha {
             for (int i = 0; i < events.length(); i++) atender(events.getJSONObject(i));
         } catch (JSONException error) {
             throw new IOException("O computador enviou uma resposta inválida.", error);
+        } catch (StackOverflowError error) {
+            // Uma resposta com milhares de partes uma dentro da outra.
+            throw new IOException("O computador enviou uma resposta inválida.");
         }
     }
 
@@ -130,10 +147,13 @@ final class Linha {
                 feito = 0;
             }
         }
+        JSONObject removed = answer.optJSONObject("removed");
+        if (removed != null && removed.length() > 0) casa.sairam(this, removed);
         return answer.getJSONArray("events");
     }
 
     private void atender(JSONObject event) throws JSONException {
+        if (encerrada) return;
         synchronized (this) {
             int number = event.getInt("n");
             // O mesmo pedido volta quando uma resposta se perde. Ele só é feito uma vez.
@@ -150,6 +170,12 @@ final class Linha {
         synchronized (this) {
             resultados.put(new JSONObject().put("ok", false).put("text", wrong));
         }
+    }
+
+    /** Daqui em diante nada mais é pedido nem atendido. */
+    void encerrar() {
+        encerrada = true;
+        cortar();
     }
 
     /** Fecha a pergunta que espera, quando a rede mudou por baixo dela. */
@@ -186,6 +212,7 @@ final class Linha {
         }
         IOException last = new IOException(Conexao.SEM_RESPOSTA);
         for (String address : known) {
+            if (encerrada) throw new IOException("A conexão com este computador foi encerrada.");
             Recusa refused = null;
             for (String token : senhas) {
                 try {

@@ -12,10 +12,13 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 
+from taskfy.link.knock import is_near
+
 logger = logging.getLogger(__name__)
 
 DISCOVERY_PORT = 47811
 TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
+MOST_ANSWERS = 64
 QUESTION = b"taskfy-quem-esta-ai-1"
 
 
@@ -52,7 +55,8 @@ class Beacon:
         while not self._closed:
             try:
                 data, sender = self._socket.recvfrom(256)
-                if data == QUESTION:
+                # Devices are only looked for on the local network, so nobody else is told the name of this one.
+                if data == QUESTION and is_near(sender[0]):
                     self._socket.sendto(json.dumps(self._describe()).encode(), sender)
             except OSError:
                 if not self._closed:
@@ -78,7 +82,8 @@ def find_devices(
                 QUESTION, ("127.0.0.1" if address == "127.0.0.1" else "255.255.255.255", port)
             )
             sockets.append(asking)
-    found: dict[str, dict] = {}
+    # Anybody can answer with the id of another device, so each place that answers is kept.
+    found: dict[tuple, dict] = {}
     limit = time.monotonic() + seconds
     while sockets and time.monotonic() < limit:
         for asking in sockets:
@@ -87,7 +92,9 @@ def find_devices(
                 answer = json.loads(data)
                 device_id, answered_port = str(answer["id"]), int(answer["port"])
                 if re.fullmatch(r"[0-9a-f]{32}", device_id) and 0 < answered_port < 65536:
-                    found[device_id] = {
+                    if len(found) >= MOST_ANSWERS:
+                        break
+                    found[device_id, sender[0], answered_port] = {
                         "id": device_id,
                         "name": str(answer["name"])[:60],
                         "address": sender[0],

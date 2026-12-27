@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication
 
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
-from taskfy.core.cyber import lessons, rooms
+from taskfy.core.cyber import lessons, rooms, tools_guide
 from taskfy.integrations.cyber.practice import query_problem
 from taskfy.ui.components.training_rooms import RoomView
 from taskfy.ui.windows.main_window import MainWindow
@@ -30,6 +30,45 @@ def test_both_sides_have_rooms_and_every_goal_can_be_reached():
         for task in room.tasks:
             assert task.guide and task.hints and task.explain
             assert sum(map(bool, (task.answers, task.challenge, task.check))) == 1
+
+
+def test_every_room_explains_itself_before_beginning():
+    for room in rooms.ROOMS:
+        before = dict(room.before)
+        assert room.what and room.start and len(room.words) >= 3
+        assert all(task.goal in before["O que você vai fazer"] for task in room.tasks)
+        assert ("faixa verde" in before["Como saber que terminou"]) == any(task.challenge for task in room.tasks)
+        assert all(isinstance(task.guide, tuple) and len(task.guide) >= 2 for task in room.tasks)
+
+
+def test_the_guide_only_points_to_official_pages_and_teaches_the_first_ones():
+    first = [tool.key for tool in tools_guide.TOOLS if tool.install]
+    assert first[:3] == ["nmap", "wireshark", "harvester"]
+    for tool in tools_guide.TOOLS:
+        assert tool.page.startswith("https://") and tool.system
+        assert bool(tool.install) == bool(tool.first) == bool(tool.defense) == bool(tool.manual) != bool(tool.later)
+
+
+def test_study_and_protection_are_apart_and_lead_to_each_other(services):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(services)
+    window.show_page("cyber")
+    page, security = window.pages["cyber"], window.pages["security"]
+    page.set_mode("guide")
+    _title, steps, toggle = page.guide.tools["nmap"]
+    toggle.click()
+    assert not steps.isHidden()
+    page.practise("lab")
+    assert window.stack.currentWidget() is page and page.mode == "lab"
+    page.practise("protection")
+    assert window.stack.currentWidget() is security and security.mode == "protection"
+    page.practise("ports")
+    assert security.mode == "pentest" and security.pentest.stack.currentWidget() is security.pentest.panels["ports"][2]
+    security.navigate_requested.emit("cyber")
+    assert window.stack.currentWidget() is page
+    window.force_quit = True
+    window.close()
+    app.processEvents()
 
 
 def test_the_answers_are_in_the_files():
@@ -95,7 +134,7 @@ def test_hints_open_one_by_one_and_the_progress_is_kept(services):
 def test_the_training_site_fulfils_a_goal(services, monkeypatch):
     app = QApplication.instance() or QApplication([])
     window = MainWindow(services)
-    page = window.pages["security"]
+    page = window.pages["cyber"]
     monkeypatch.setattr(page, "open_practice", lambda: None)
     page.service.practice.port = 0
     page.set_mode("lab")

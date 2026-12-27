@@ -235,10 +235,13 @@ def file(name: str, digest: str, found: dict) -> list[Check]:
         checks.append(Check("signature", "Assinatura", "ok", f"válida, de {signed_by}", why))
     elif status == "HashMismatch":
         checks.append(Check("signature", "Assinatura", "bad", "o arquivo mudou depois de assinado", why, "Não abra. Baixe de novo do site oficial."))
+    elif status == "NotTrusted":
+        checks.append(Check("signature", "Assinatura", "bad", "o Windows não confia em quem assinou", why, "Não abra. Baixe de novo do site oficial."))
     elif status in {"NotSigned", "UnknownError"}:
         checks.append(Check("signature", "Assinatura", "warn", "sem assinatura", why, "É comum em programas pequenos e documentos. Confira de onde veio."))
     else:
-        checks.append(Check("signature", "Assinatura", "unknown", "não foi possível confirmar", why))
+        state = "warn" if status else "unknown"
+        checks.append(Check("signature", "Assinatura", state, "não foi possível confirmar", why))
     return checks
 
 

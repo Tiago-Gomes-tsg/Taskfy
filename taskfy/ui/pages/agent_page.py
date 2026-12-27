@@ -20,12 +20,14 @@ from PySide6.QtWidgets import (
 )
 
 from taskfy.core.errors import TaskfyError, ValidationError
+from taskfy.core.file_validation import is_far
 from taskfy.core.models.entities import AgentMessage, AgentProject, AgentThread
-from taskfy.core.services.agent_service import ATTACHMENT_LIMIT, MODES
+from taskfy.core.services.agent_service import ATTACHMENT_LIMIT, FREE, MODES
 from taskfy.core.text import fold
 from taskfy.core.time_utils import format_moment
 from taskfy.integrations.agents.engines import ENGINES
 from taskfy.integrations.agents.events import Command, PermissionAsked
+from taskfy.integrations.agents.limits import name_of, warning
 from taskfy.integrations.agents.sessions import Session
 from taskfy.ui.agent_remote import AgentDoor, RemoteComputer
 from taskfy.ui.agent_runner import AgentRunner
@@ -58,11 +60,14 @@ from taskfy.ui.motion import Dots
 from taskfy.ui.pages.agent_panels import ConnectionsPanel, SpendingPanel
 from taskfy.ui.pages.agent_plugins import PluginsPanel
 from taskfy.ui.pages.agent_profiles import ProfilesPanel
+from taskfy.ui.pages.agent_servers import ServersPanel
 from taskfy.ui.pages.deck_panel import show_menu
 from taskfy.ui.themes import theme
 from taskfy.ui.utils.file_picker import pick_any_files, pick_folder
+from taskfy.ui.utils.outside import plain_tip
 from taskfy.ui.utils.worker import run_in_background
 
+READ_MS = 700  # Before an action can be allowed, so that its card is seen first.
 SHOWN = 30  # Messages drawn at first. Long conversations show the rest on request.
 
 
@@ -84,7 +89,9 @@ class Composer(QPlainTextEdit):
         return source.hasImage() or source.hasUrls() or super().canInsertFromMimeData(source)
 
     def insertFromMimeData(self, source) -> None:  # noqa: N802
-        files = [Path(url.toLocalFile()) for url in source.urls() if url.isLocalFile()]
+        # A link to another computer would send it the name and the password proof of who is using Windows.
+        files = [Path(url.toLocalFile()) for url in source.urls() if url.isLocalFile() and not url.host()]
+        files = [path for path in files if not is_far(path)]
         if files:
             self.given.emit([(path.name, path) for path in files])
         elif source.hasImage() and not source.hasText():
@@ -98,16 +105,18 @@ class Composer(QPlainTextEdit):
 
 
 class SessionDialog(QWidget):
-    """Conversations with Claude Code that began outside Taskfy, to go on with one here."""
+    """Conversations with Claude Code that began outside Taskfy, to go on with them here."""
 
     closed = Signal()
-    chosen = Signal(str)
+    chosen = Signal(list)
 
     def __init__(self, sessions: list[Session], place: str, parent=None):
         super().__init__(parent)
         self.setObjectName("InlineModal")
         self.setFixedSize(620, 500)
         self.sessions = sessions
+        self.wanted: set[str] = set()
+        self._filling = False
         self.search = QLineEdit()
         self.search.setPlaceholderText("Buscar pelo começo da conversa ou pela pasta")
         self.search.setAccessibleName("Buscar conversas")
@@ -116,25 +125,56 @@ class SessionDialog(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 18)
         root.setSpacing(12)
-        root.addWidget(label("Trazer uma conversa", "DialogTitle"))
+        root.addWidget(label("Trazer conversas", "DialogTitle"))
         root.addWidget(
             label(
                 f"São as conversas com o Claude Code feitas {place}, no terminal ou no aplicativo do Claude. O Taskfy"
-                " continua em uma cópia, e a original fica como está."
+                " continua em uma cópia, e a original fica como está. As do site claude.ai não ficam no computador e não"
+                " podem vir."
             )
         )
         root.addWidget(self.search)
         root.addWidget(scroll, 1)
-        root.addLayout(row(1, button("Fechar", self.closed.emit)))
+        self.everything = QCheckBox("Selecionar todas")
+        self.everything.clicked.connect(self._choose_all)
+        self.bring = button("Trazer", self._bring, "download", primary=True)
+        root.addLayout(row(self.everything, 1, button("Fechar", self.closed.emit), self.bring))
         self.initial_focus = self.search
         self._fill()
 
+    def _bring(self) -> None:
+        if self.wanted:
+            self.chosen.emit([item.id for item in self.sessions if item.id in self.wanted])
+
+    def _found(self) -> list[Session]:
+        words = fold(self.search.text()).split()
+        return [item for item in self.sessions if all(word in fold(f"{item.title} {item.folder}") for word in words)]
+
+    def _choose_all(self, on: bool) -> None:
+        found = {item.id for item in self._found()}
+        self.wanted = self.wanted | found if on else self.wanted - found
+        self._fill()
+
+    def _choose(self, session_id: str, on: bool) -> None:
+        (self.wanted.add if on else self.wanted.discard)(session_id)
+        self._count()
+
+    def _count(self) -> None:
+        found = {item.id for item in self._found()}
+        self.everything.setChecked(bool(found) and found <= self.wanted)
+        self.everything.setEnabled(bool(found))
+        self.bring.setEnabled(bool(self.wanted))
+        self.bring.setText(f"Trazer {len(self.wanted)}" if len(self.wanted) > 1 else "Trazer")
+
     def _fill(self, *_args) -> None:
         clear_layout(self.items)
-        words = fold(self.search.text()).split()
-        found = [item for item in self.sessions if all(word in fold(f"{item.title} {item.folder}") for word in words)]
+        self._count()
+        found = self._found()
         for item in found:
-            use = button("Trazer", lambda chosen=item.id: self.chosen.emit(chosen), "download")
+            use = QCheckBox()
+            use.setAccessibleName(f"Trazer {item.title}")
+            use.setChecked(item.id in self.wanted)
+            use.toggled.connect(lambda on, chosen=item.id: self._choose(chosen, on))
             when = format_moment(item.updated_at)
             self.items.addWidget(PluginsPanel._line(item.title, when, item.folder, use))
         if not found:
@@ -211,7 +251,11 @@ class PermissionCard(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 11, 16, 13)
         layout.setSpacing(8)
+        self.waiting = label("", "Muted")
+        self.waiting.hide()
+        self._allow: list[QWidget] = []
         layout.addWidget(label(request.title, "SectionTitle"))
+        layout.addWidget(self.waiting)
         if request.detail:
             detail = QPlainTextEdit(request.detail)
             detail.setObjectName("CodeText")
@@ -233,8 +277,24 @@ class PermissionCard(QFrame):
                 "check" if option.allow else "close",
                 primary=option.allow and option is next(item for item in request.options if item.allow),
             )
+            if option.allow:
+                choice.setEnabled(False)
+                self._allow.append(choice)
             buttons.addWidget(choice)
         layout.addLayout(buttons)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        """The second click on the card before this one must not allow what nobody has read."""
+        super().showEvent(event)
+        QTimer.singleShot(READ_MS, self, self._let_allow)
+
+    def _let_allow(self) -> None:
+        for choice in self._allow:
+            choice.setEnabled(True)
+
+    def show_waiting(self, count: int) -> None:
+        self.waiting.setText("Há mais 1 pedido esperando depois deste." if count == 1 else f"Há mais {count} pedidos esperando depois deste.")
+        self.waiting.setVisible(count > 0)
 
     def _add_questions(self, layout: QVBoxLayout) -> None:
         for question in self.request.questions:
@@ -293,6 +353,7 @@ class AgentPage(QWidget):
         self.project_id: int | None = None  # Of the conversation that is open or about to start.
         self.engine = ""
         self._agent = ""  # Of the user, for the conversation that is about to start.
+        self._mode = "ask"  # For the conversation that is about to start.
         self._opening: int | None = None
         self._views: dict[int, ToolStep] = {}
         self._writing: AgentText | None = None
@@ -313,6 +374,7 @@ class AgentPage(QWidget):
                 ("chat", "Conversas", "agent"),
                 ("profiles", "Agentes", "profile"),
                 ("plugins", "Plugins", "tools"),
+                ("servers", "MCP", "globe"),
                 ("spending", "Gastos", "wallet"),
                 ("connections", "Conexões", "devices"),
             ),
@@ -323,8 +385,13 @@ class AgentPage(QWidget):
             "profiles": ProfilesPanel(self.service.profiles),
             "spending": SpendingPanel(self.service),
             "plugins": PluginsPanel(self.service.plugins),
+            "servers": ServersPanel(self.service),
             "connections": ConnectionsPanel(self.service, services.voice_service),
         }
+        self.panels["servers"].changed.connect(lambda: self.local_runner.close_idle(engine="claude"))
+        self.panels["connections"].reopen.connect(lambda: self.local_runner.close_idle(engine="claude"))
+        self.panels["spending"].checked.connect(self.local_runner.tell_limits)
+        self.local_runner.limits_changed.connect(self._show_limits)
         self.panels["plugins"].changed.connect(lambda: self.local_runner.close_idle(engine="claude"))
         self.panels["profiles"].changed.connect(lambda: self.local_runner.close_idle(engine="claude"))
         self.panels["profiles"].talk.connect(self.talk_to)
@@ -360,9 +427,12 @@ class AgentPage(QWidget):
         self.eye.setFixedHeight(132)
         self.eye.hide()  # The conversation shows it. Before one, the big one is in the middle.
         side_layout.addWidget(self.eye)
+        self.limits = label("", "Muted")
+        self.limits.setAccessibleName("Limites do seu plano")
+        side_layout.addWidget(self.limits)
         side_layout.addWidget(button("Novo projeto", lambda: self.edit_project(None), "folder"))
         side_layout.addWidget(
-            button("Trazer conversa", self.show_sessions, "download", tooltip="Continuar aqui uma conversa do Claude Code")
+            button("Trazer conversas", self.show_sessions, "download", tooltip="Continuar aqui conversas do Claude Code")
         )
 
         self.title = ElidedLabel("", "SectionTitle")
@@ -371,8 +441,6 @@ class AgentPage(QWidget):
         self.model_combo = self._combo("Modelo", self._model_chosen)
         self.agent_combo = self._combo("Agente", self._agent_chosen)
         self.mode_combo = self._combo("Permissões", self._mode_chosen)
-        for key, text in MODES.items():
-            self.mode_combo.addItem(text, key)
         # What the conversation runs on goes beside its title, so nothing is cut in a small window.
         header = row(self.title, self.engine_combo, self.model_combo, self.more)
         for index, weight in enumerate((3, 2, 2)):
@@ -383,6 +451,10 @@ class AgentPage(QWidget):
         bar.rangeChanged.connect(lambda _low, high: bar.setValue(high) if self._following else None)
         bar.valueChanged.connect(self._scrolled)
         self.permissions = QVBoxLayout()
+        self.limit_note = label("", "GroupTitle")
+        self.limit_note.setProperty("tone", "danger")
+        self.limit_note.setAccessibleName("Aviso do limite do plano")
+        self.limit_note.hide()
         self.status = label()
         self.status.setAccessibleName("Situação")
         self.dots = Dots()
@@ -430,6 +502,7 @@ class AgentPage(QWidget):
         situation = row(self.dots, self.status, spacing=6)
         situation.setStretch(1, 1)
         right.addLayout(situation)
+        right.addWidget(self.limit_note)
         right.addWidget(self.voice_level)
         right.addWidget(self.files_line)
         right.addWidget(self.composer)
@@ -444,7 +517,7 @@ class AgentPage(QWidget):
     def _combo(name: str, chosen) -> QComboBox:
         combo = QComboBox()
         combo.setAccessibleName(name)
-        combo.setToolTip(name)
+        combo.setToolTip(plain_tip(name))
         combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         combo.setMinimumContentsLength(5)
         combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -726,6 +799,8 @@ class AgentPage(QWidget):
         project = next((item for item in self.service.list_projects() if item.id == project_id), None)
         self._agent = project.agent if project else ""
         self.engine = ""
+        # What was allowed in the last conversation stays there.
+        self._mode = self.service.start_mode()
         self._be_silent()
         if self.remote:
             self.remote.watch(None)
@@ -835,9 +910,28 @@ class AgentPage(QWidget):
         self.engine_combo.setEnabled(not thread and len(engines) > 1)
         self._fill_models(thread.model if thread else "")
         self._fill_agents(thread.agent if thread else self._agent)
-        if thread:
-            self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(thread.mode)))
+        self._fill_modes(thread.mode if thread else self._mode)
+        self._show_limits()
         self._refresh_state()
+
+    def _fill_modes(self, chosen: str) -> None:
+        modes = self.service.modes(self.engine or "claude")
+        self.mode_combo.clear()
+        for key, text in modes.items():
+            self.mode_combo.addItem(text, key)
+        if chosen == FREE and chosen not in modes:  # Turned on in the other computer.
+            self.mode_combo.addItem(MODES[FREE], FREE)
+        self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(chosen)))
+
+    def _show_limits(self) -> None:
+        found = self.service.plan_limits() if self.engine in {"", "claude"} else []
+        short = {"five_hour": "5 horas", "seven_day": "Semana"}
+        self.limits.setText("  ·  ".join(f"{short[item.kind]}: {item.percent:.0f}%" for item in found if item.kind in short))
+        self.limits.setToolTip(plain_tip("\n".join(f"{name_of(item)}: {item.percent:.0f}% usado" for item in found)))
+        self.limits.setVisible(bool(self.limits.text()))
+        near = " ".join(filter(None, map(warning, found)))
+        self.limit_note.setText(near)
+        self.limit_note.setVisible(bool(near))
 
     def _agents(self, chosen: str = "") -> list[tuple[str, str]]:
         """Id and name of each agent. The one of Taskfy itself has no id."""
@@ -904,6 +998,8 @@ class AgentPage(QWidget):
     def _refresh_permissions(self, asked: list[PermissionAsked]) -> None:
         # One at a time, oldest first. The card stays as it is while its request waits.
         if [item.request for item in self._cards] == asked[:1]:
+            for item in self._cards:
+                item.show_waiting(len(asked) - 1)
             return
         clear_layout(self.permissions)
         self._cards = [PermissionCard(request) for request in asked[:1]]
@@ -912,6 +1008,7 @@ class AgentPage(QWidget):
             if self._aloud:
                 self.voice.say(f"Preciso da sua confirmação na tela: {item.request.title}")
             self.permissions.addWidget(item)
+            item.show_waiting(len(asked) - 1)
 
     # Voice
 
@@ -1097,11 +1194,23 @@ class AgentPage(QWidget):
         if not self.remote:
             self.service.settings.set("agent.engine", self.engine)
         self._fill_models("")
+        self._mode = self.service.start_mode(self.engine)
+        self._fill_modes(self._mode)
+        self._show_limits()
         self._refresh_state()
 
     def _model_chosen(self) -> None:
         if self.thread_id:
             self.runner.set_model(self.thread_id, self.model_combo.currentData() or "")
+
+    def prepare(self, text: str) -> None:
+        """A new conversation of this computer with this already written, for the person to read and send."""
+        self.use_computer("")
+        self.new_conversation()
+        self.show_tab("chat")
+        self.composer.setPlainText(text)
+        self.composer.moveCursor(self.composer.textCursor().MoveOperation.End)
+        self.composer.setFocus()
 
     def talk_to(self, agent: str) -> None:
         """A new conversation of this computer with one of the user's agents."""
@@ -1111,6 +1220,14 @@ class AgentPage(QWidget):
         self._show_welcome()
         self.show_tab("chat")
         self.composer.setFocus()
+
+    def study(self, text: str) -> None:
+        """A new conversation of this computer that starts with this request."""
+        self.use_computer("")
+        self.new_conversation()
+        self.show_tab("chat")
+        self.composer.setPlainText(text)
+        self.send()
 
     def _agent_chosen(self) -> None:
         self._agent = self.agent_combo.currentData()
@@ -1124,8 +1241,39 @@ class AgentPage(QWidget):
             self._show_welcome()
 
     def _mode_chosen(self) -> None:
-        if self.thread_id:
-            self.runner.set_mode(self.thread_id, self.mode_combo.currentData())
+        chosen, thread = self.mode_combo.currentData(), self._thread()
+        before = thread.mode if thread else self._mode
+        if chosen == before:
+            return
+        if chosen != FREE:
+            self._use_mode(self.thread_id, chosen)
+            return
+        self._fill_modes(before)  # Until it is confirmed.
+        thread_id = self.thread_id
+        confirm(
+            self,
+            "Deixar o Claude livre nesta conversa?",
+            "Ele não vai perguntar nada: pode apagar arquivos, instalar programas, enviar dados pela internet e usar tudo o que"
+            " está conectado. Um texto com más intenções em uma página ou arquivo também pode enganá-lo. Se quiser menos"
+            " perguntas com uma proteção, use o Automático. Vale só para esta conversa.",
+            "Deixar livre",
+            lambda: self._use_mode(thread_id, FREE),
+        )
+
+    def _use_mode(self, thread_id: int | None, mode: str) -> None:
+        if thread_id != self.thread_id:
+            return
+        if not thread_id:
+            self._mode = mode
+        else:
+            try:
+                self.runner.set_mode(thread_id, mode)
+            except TaskfyError as exc:
+                toast(self, str(exc))
+                mode = self._thread().mode
+            if mode == FREE and self.runner.busy(thread_id):
+                toast(self, "O modo livre começa na próxima mensagem.")
+        self._fill_modes(mode)
 
     def show_commands(self, *, asked: bool = False) -> None:
         commands = self.runner.commands(self.engine)
@@ -1195,14 +1343,19 @@ class AgentPage(QWidget):
             overlay = open_modal(self, dialog)
             dialog.closed.connect(overlay.close)
 
-            def bring(session_id: str) -> None:
+            def bring(session_ids: list[str]) -> None:
                 overlay.close()
+                many = len(session_ids) > 1
                 run_busy(
                     self,
-                    "Trazendo a conversa...",
-                    lambda: service.bring_session(session_id),
-                    lambda thread: self._open_copy(service, thread, "Conversa trazida. Escreva para continuar."),
-                    "A conversa não foi trazida.",
+                    f"Trazendo {len(session_ids)} conversas..." if many else "Trazendo a conversa...",
+                    lambda: service.bring_sessions(session_ids),
+                    lambda threads: self._open_copy(
+                        service,
+                        threads[0],
+                        f"{len(threads)} conversas trazidas." if len(threads) > 1 else "Conversa trazida. Escreva para continuar.",
+                    ),
+                    "Nenhuma conversa foi trazida.",
                 )
 
             dialog.chosen.connect(bring)

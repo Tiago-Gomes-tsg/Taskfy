@@ -15,6 +15,9 @@ export const actions = (device, id) => id !== 'nova' && iconButton('Opções da 
 // A conversa em que a última pergunta foi falada. A resposta dela também é.
 let aloud = ''
 const HERE = 'aqui'
+// O pedido que outra tela deixou pronto para a próxima conversa. A pessoa confere e envia.
+let prepared = ''
+export const prepare = (text) => { prepared = text }
 const goBack = () => { location.hash = '#/agente' }
 
 export async function render(place, device, id, chosenProject, chosenAgent) {
@@ -27,7 +30,13 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
   const status = h('p', { class: 'situacao', role: 'status' })
   const problem = h('p', { class: 'situacao atrasada', role: 'alert' })
   const text = textarea({ rows: 1, 'aria-label': 'Mensagem', placeholder: 'Mensagem' })
+  if (id === 'nova') {
+    text.value = prepared
+    text.rows = prepared ? 5 : 1
+    prepared = ''
+  }
   const views = new Map()
+  const limits = h('p', { class: 'situacao atrasada', role: 'status' })
   let next = 0
   let busy = false
   let asked = ''
@@ -52,7 +61,14 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
   }
   engine.addEventListener('change', fillModels)
   fillModels()
-  const mode = select(about.modes, 'ask')
+  const mode = select([], '')
+  const fillModes = () => {
+    const all = modesOf(about, engine.value)
+    mode.replaceChildren(...all.map(([value, name]) => h('option', { value }, name)))
+    mode.value = all.some(([value]) => value === about.mode) ? about.mode : 'ask'
+  }
+  engine.addEventListener('change', fillModes)
+  fillModes()
   const own = about.projects.find((item) => String(item.id) === project)
   const agent = select(agentsOf(about), chosenAgent ?? own?.agent ?? '')
   const files = attachments(device)
@@ -64,8 +80,8 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
     greet()
     messages.append(bigEye(), heading, h('p', { class: 'text-secondary' }, device === HERE
       ? 'Eu trabalho neste celular, com a sua chave, e peço a sua confirmação antes de apagar algo.'
-      : `${name ? `Projeto ${name}. ` : ''}Eu trabalho no computador e peço a sua confirmação antes de apagar algo ou enviar para a internet.`),
-      ...(device === HERE ? [] : [field('IA', engine)]), about.agents?.length > 0 && field('Agente', agent), field('Modelo', model), field('Permissões', mode))
+      : `${name ? `Projeto ${name}. ` : ''}Eu trabalho no computador, e em Permissões você escolhe quando eu pergunto antes de agir.`),
+      ...(device === HERE ? [] : [field('IA', engine)]), ...(about.agents?.length ? [field('Agente', agent)] : []), field('Modelo', model), field('Permissões', mode))
   }
 
   const sendButton = button('Enviar', () => send(), { kind: 'primary', class: 'btn btn-primary' })
@@ -92,7 +108,7 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
     // Com algo já escrito, ou com o agente trabalhando, a pessoa decide quando enviar.
     done: (started) => (started || busy ? text.focus() : send(true)),
   })
-  const foot = h('div', { class: 'escrever' }, problem, asking, status, talk.meter, files.view, text, h('div', { class: 'botoes' }, skills, attach, h('span', {}), talk.button, stopButton, sendButton))
+  const foot = h('div', { class: 'escrever' }, problem, limits, asking, status, talk.meter, files.view, text, h('div', { class: 'botoes' }, skills, attach, h('span', {}), talk.button, stopButton, sendButton))
   text.addEventListener('input', () => {
     text.style.height = 'auto'
     text.style.height = `${Math.min(160, text.scrollHeight + 2)}px`
@@ -151,8 +167,10 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
     writing.hidden = !answer.writing
     if (answer.writing) writing.replaceChildren(...marcacao(answer.writing))
     const request = answer.asked[0]
-    if ((request?.id ?? '') !== asked) {
-      asked = request?.id ?? ''
+    // O pedido inteiro é comparado: o que está na tela é sempre o que a resposta aceita.
+    const now = request ? JSON.stringify(request) : ''
+    if (now !== asked) {
+      asked = now
       asking.replaceChildren(...(request ? [permission(request, reply)] : []))
       if (request && aloud === id) talk.say(`Preciso da sua confirmação na tela: ${request.title}`)
     }
@@ -162,6 +180,7 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
     estado.show(failed ? 'error' : !busy ? 'idle' : request ? 'waiting' : answer.writing ? 'speaking' : 'thinking', { agent: engineNow(), source: 'agent', where: here })
     working = !busy ? '' : request ? 'Esperando a sua resposta.' : answer.opening ? 'Abrindo…' : 'Trabalhando…'
     showStatus()
+    showLimits()
     stopButton.hidden = !busy
     sendButton.hidden = busy || Boolean(hearing)
     if (follow) toEnd()
@@ -169,6 +188,12 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
       aloud = ''
       talk.say(last.role === 'agent' ? last.text : 'Não deu certo. O motivo está na tela.')
     }
+  }
+
+  function showLimits() {
+    const engineUsed = thread(device, id)?.engine ?? engine.value
+    const found = engineUsed === 'claude' ? (overview(device) ?? about).limits ?? [] : []
+    limits.textContent = found.map((limit) => limit.warning).filter(Boolean).join(' ')
   }
 
   function showStatus() {
@@ -204,6 +229,7 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
   }
 
   const seen = () => document.hidden || update()
+  showLimits()
   place.classList.add('bate-papo')
   place.append(messages, writing, foot)
   if (!fresh) {
@@ -236,8 +262,12 @@ function permission(request, reply) {
   if (!request.questions.length) {
     const main = request.options.find((option) => option.allow)
     const options = [...request.options].sort((a, b) => a.allow - b.allow)
-    box.append(h('div', { class: 'acoes' }, options.map((option) =>
-      button(option.text, () => reply(request, option.id), { kind: option === main ? 'primary' : 'secondary' }))))
+    const buttons = options.map((option) => button(option.text, () => reply(request, option.id), { kind: option === main ? 'primary' : 'secondary' }))
+    box.append(h('div', { class: 'acoes' }, buttons))
+    // Um segundo toque, dado para o pedido de antes, não pode aceitar este.
+    const allow = buttons.filter((_, index) => options[index].allow)
+    allow.forEach((item) => { item.disabled = true })
+    setTimeout(() => allow.forEach((item) => { item.disabled = false }), 700)
     return box
   }
   const fields = request.questions.map((question, index) => {
@@ -260,6 +290,12 @@ function permission(request, reply) {
   return box
 }
 
+// O Livre só é ligado no computador, mas quem já está nele aparece e pode sair.
+const modesOf = (about, engine, now) => {
+  const own = about.engines.find((item) => item.key === engine)?.modes
+  const found = about.modes.filter(([key]) => !own || own.includes(key))
+  return now === 'free' ? [...found, ['free', 'Livre, sem perguntar']] : found
+}
 const agentsOf = (about) => [['', persona.name()], ...(about.agents ?? []).map((item) => [item.id, item.title])]
 
 /** Arquivos do celular que vão com a próxima mensagem. Eles são guardados no computador, onde o agente lê. */
@@ -325,7 +361,7 @@ function menu(device, id) {
   if (!now) return toast('Esta conversa ainda não abriu.')
   const about = overview(device)
   const name = input({ value: now.title, maxlength: 120, required: true })
-  const mode = select(about.modes, now.mode)
+  const mode = select(modesOf(about, now.engine, now.mode), now.mode)
   const models = about.engines.find((item) => item.key === now.engine)?.models ?? []
   const model = select([...(models.some(([value]) => value === now.model) ? [] : [[now.model, now.model || 'Modelo padrão']]), ...models], now.model)
   const claude = now.engine === 'claude' && Boolean(about.agents)

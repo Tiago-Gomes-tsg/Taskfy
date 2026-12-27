@@ -343,6 +343,31 @@ CREATE TABLE IF NOT EXISTS notebook_entries (
 
 CREATE INDEX IF NOT EXISTS idx_notebook_entries_notebook ON notebook_entries(notebook_id);
 
+-- Files of the folder of study materials. `key` is the path inside that folder, equal on every device.
+CREATE TABLE IF NOT EXISTS study_materials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    size INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL DEFAULT '',
+    notebook_id INTEGER REFERENCES notebooks(id) ON DELETE SET NULL,
+    for_ai INTEGER NOT NULL DEFAULT 1,
+    position INTEGER,
+    stopped_at INTEGER NOT NULL DEFAULT 0,
+    seen_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS study_homework (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+    notebook_id INTEGER REFERENCES notebooks(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL,
+    material TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS agent_projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
@@ -399,6 +424,7 @@ CREATE TABLE IF NOT EXISTS gym_exercises (
     muscle TEXT NOT NULL DEFAULT '',
     kind TEXT NOT NULL DEFAULT 'weight',
     rest_seconds INTEGER NOT NULL DEFAULT 90,
+    notes TEXT NOT NULL DEFAULT '',
     archived_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -440,6 +466,56 @@ CREATE TABLE IF NOT EXISTS gym_sets (
 
 CREATE INDEX IF NOT EXISTS idx_gym_sets_exercise ON gym_sets(exercise_id, done_at);
 CREATE INDEX IF NOT EXISTS idx_gym_sets_done ON gym_sets(done_at);
+
+-- The load written by hand, without doing a set. One for each exercise and day.
+CREATE TABLE IF NOT EXISTS gym_loads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    exercise_id INTEGER NOT NULL REFERENCES gym_exercises(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    weight REAL NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (exercise_id, day)
+);
+
+-- A small JPEG in base64, apart from the exercise so that the lists do not carry it.
+CREATE TABLE IF NOT EXISTS gym_photos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    exercise_id INTEGER NOT NULL UNIQUE REFERENCES gym_exercises(id) ON DELETE CASCADE,
+    image TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- Height, weight and sizes of the body. `mark` is the measure and the day, so there is one of each a day.
+CREATE TABLE IF NOT EXISTS body_measures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mark TEXT NOT NULL UNIQUE,
+    measure TEXT NOT NULL,
+    day TEXT NOT NULL,
+    value REAL NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- Achievements that a person or the AI made, with a goal. Those told by the data itself, such as a record of load, are
+-- worked out each time and never kept. `measure` is what counts towards `target`, or empty when it is given by hand,
+-- and `subject` narrows it, such as the name of an exercise. `start` is the value it counts from. `held` is the value
+-- at which it was undone: it is only won again above it.
+CREATE TABLE IF NOT EXISTS achievements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    area TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    measure TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL DEFAULT '',
+    target REAL NOT NULL DEFAULT 1,
+    start REAL NOT NULL DEFAULT 0,
+    held REAL,
+    earned_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 
 -- Money. Amounts are in cents, and an expense is negative. Days are local, as 2026-12-24.
 -- `mark` names the same entry on every device. `bank` is the line of the statement it matches, and `bill` the bill
@@ -488,12 +564,40 @@ CREATE TABLE IF NOT EXISTS money_goals (
     updated_at TEXT NOT NULL
 );
 
--- What was put in a goal, or taken from it. One row each, so that two devices add up.
+-- Where the money is, and the goods of the person. `kind` is one of resources/financas.json.
+CREATE TABLE IF NOT EXISTS money_places (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mark TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    bank TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- A `move` puts money in the place, or takes it out when negative. A `value` says how much there is on that day.
+CREATE TABLE IF NOT EXISTS money_moves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    place_id INTEGER NOT NULL REFERENCES money_places(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'move',
+    cents INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- What was put in a goal, or taken from it. One row each, so that two devices add up. With `place_id` it also adds to
+-- that place, and `counted` is for money that the person already included in the amount of some place.
 CREATE TABLE IF NOT EXISTS money_savings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     goal_id INTEGER NOT NULL REFERENCES money_goals(id) ON DELETE CASCADE,
     cents INTEGER NOT NULL,
     day TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    place_id INTEGER REFERENCES money_places(id) ON DELETE SET NULL,
+    counted INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -504,6 +608,148 @@ CREATE TABLE IF NOT EXISTS voice_tone (
     speed INTEGER NOT NULL,
     pitch INTEGER NOT NULL,
     robot INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- The notes that the devices exchange. On a computer the files of the vault are the ones that count, and
+-- shared_notes.py keeps the two equal. `before` has the hashes of the older texts, to tell a newer version of a note
+-- from one written apart. A deleted note keeps its row without the text. `disk` and `stamp` are of this computer.
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE,
+    path TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    hash TEXT NOT NULL DEFAULT '',
+    before TEXT NOT NULL DEFAULT '[]',
+    deleted_at TEXT,
+    disk TEXT,
+    stamp TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- The routine and the schedule of study. Times are minutes of the day, weekdays go from 0, Monday, to 6, and days are
+-- local, as 2026-12-24. `mark` names the same thing on every device. One row, made when the person answers something.
+CREATE TABLE IF NOT EXISTS study_routine (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    block_minutes INTEGER NOT NULL,
+    break_minutes INTEGER NOT NULL,
+    busy_max INTEGER NOT NULL,
+    free_max INTEGER NOT NULL,
+    leisure_minutes INTEGER NOT NULL,
+    per_day INTEGER NOT NULL,
+    light_minutes INTEGER NOT NULL,
+    days_ahead INTEGER NOT NULL,
+    best_time TEXT NOT NULL DEFAULT 'any',
+    rest_days TEXT NOT NULL DEFAULT '',
+    make_tasks INTEGER NOT NULL DEFAULT 1,
+    answered TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- What takes time every week. With `day` it is only of that date, in the place of the one whose mark is in `replaces`.
+CREATE TABLE IF NOT EXISTS routine_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mark TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    weekdays TEXT NOT NULL DEFAULT '',
+    starts INTEGER NOT NULL,
+    ends INTEGER NOT NULL,
+    ready INTEGER NOT NULL DEFAULT 0,
+    going INTEGER NOT NULL DEFAULT 0,
+    coming INTEGER NOT NULL DEFAULT 0,
+    light INTEGER NOT NULL DEFAULT 0,
+    travel_light INTEGER NOT NULL DEFAULT 0,
+    day TEXT NOT NULL DEFAULT '',
+    replaces TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS study_subjects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    mark TEXT NOT NULL,
+    color TEXT NOT NULL,
+    focus INTEGER NOT NULL DEFAULT 2,
+    weekly_minutes INTEGER NOT NULL DEFAULT 0,
+    minutes INTEGER NOT NULL DEFAULT 0,
+    weekdays TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6',
+    notebook_id INTEGER REFERENCES notebooks(id) ON DELETE SET NULL,
+    deck_id INTEGER REFERENCES flashcard_decks(id) ON DELETE SET NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    archived_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- The week. `fixed` was put or changed by hand, and a new week goes around it. One out of use is `gone` instead of
+-- deleted, and its mark is used again. The kind is study, cards, or free for a time that the person left empty.
+CREATE TABLE IF NOT EXISTS study_blocks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mark TEXT NOT NULL UNIQUE,
+    weekday INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    minutes INTEGER NOT NULL,
+    subject_id INTEGER REFERENCES study_subjects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'study',
+    fixed INTEGER NOT NULL DEFAULT 0,
+    gone INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- A block on one date, made when it gets a task or when the person does something with it, and also what was studied or
+-- trained out of the plan. The mark is the one of the block with the planned day.
+CREATE TABLE IF NOT EXISTS study_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mark TEXT NOT NULL UNIQUE,
+    subject_id INTEGER REFERENCES study_subjects(id) ON DELETE SET NULL,
+    task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL DEFAULT 'study',
+    title TEXT NOT NULL DEFAULT '',
+    planned_day TEXT NOT NULL,
+    day TEXT NOT NULL,
+    start INTEGER NOT NULL,
+    minutes INTEGER NOT NULL,
+    done_at TEXT,
+    done_minutes INTEGER NOT NULL DEFAULT 0,
+    skipped_at TEXT,
+    tasked INTEGER NOT NULL DEFAULT 0,
+    moved INTEGER NOT NULL DEFAULT 0,
+    gone INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_study_sessions_day ON study_sessions(day);
+CREATE INDEX IF NOT EXISTS idx_study_sessions_task ON study_sessions(task_id);
+
+-- What a streak asks for, from a day on. The rule of the past stays, so a new schedule never breaks what was done.
+CREATE TABLE IF NOT EXISTS streak_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mark TEXT NOT NULL UNIQUE,
+    streak TEXT NOT NULL,
+    since TEXT NOT NULL,
+    weekdays TEXT NOT NULL DEFAULT '',
+    follows INTEGER NOT NULL DEFAULT 1,
+    grace INTEGER NOT NULL DEFAULT 1,
+    minutes INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- Holidays, illness: no tasks and no streak lost.
+CREATE TABLE IF NOT EXISTS study_pauses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mark TEXT NOT NULL UNIQUE,
+    first_day TEXT NOT NULL,
+    last_day TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -540,6 +786,12 @@ DEFAULT_TEMPLATES = [
 
 # Added after the table first existed: (table, column, type).
 NEW_COLUMNS = (
+    ("gym_exercises", "notes", "TEXT NOT NULL DEFAULT ''"),
     ("agent_projects", "agent", "TEXT NOT NULL DEFAULT ''"),
     ("agent_threads", "agent", "TEXT NOT NULL DEFAULT ''"),
+    ("notebook_sources", "for_ai", "INTEGER NOT NULL DEFAULT 1"),
+    ("notebook_sources", "material", "TEXT NOT NULL DEFAULT ''"),
+    ("money_savings", "note", "TEXT NOT NULL DEFAULT ''"),
+    ("money_savings", "place_id", "INTEGER REFERENCES money_places(id) ON DELETE SET NULL"),
+    ("money_savings", "counted", "INTEGER NOT NULL DEFAULT 0"),
 )

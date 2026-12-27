@@ -22,6 +22,12 @@ KINDS = {
 }
 
 
+def _is_safe_scene(members: object) -> bool:
+    """A scene can also open a lock or a gate. Some, as the ones of Philips Hue, do not say what they change."""
+    members = [members] if isinstance(members, str) else members if isinstance(members, list) else []
+    return all(str(member).partition(".")[0] in KINDS for member in members)
+
+
 class HomeService:
     """The lights, plugs and TV of the house. Everything here waits for the network, so use a thread."""
 
@@ -42,7 +48,7 @@ class HomeService:
         found = home_assistant.ask(address, token, "GET", "")
         if not isinstance(found, dict) or "message" not in found:
             raise ValidationError("Quem respondeu neste endereço não é o Home Assistant.")
-        self.settings.set_secret(TOKEN, token)
+        self.settings.set_secret_of(TOKEN, address, token)
         self.settings.set(ADDRESS, address)
 
     def disconnect(self) -> None:
@@ -57,8 +63,9 @@ class HomeService:
     def _ask(self, method: str, path: str, body: dict | None = None) -> object:
         if not self.configured():
             raise IntegrationUnavailableError("Conecte o Home Assistant primeiro, em Casa.")
-        self._check_online(self.address())
-        return home_assistant.ask(self.address(), self.settings.get_secret(TOKEN) or "", method, path, body)
+        address = self.address()
+        self._check_online(address)
+        return home_assistant.ask(address, self.settings.get_secret_of(TOKEN, address), method, path, body)
 
     def devices(self) -> list[dict]:
         found = self._ask("GET", "states")
@@ -68,11 +75,14 @@ class HomeService:
             kind = identity.partition(".")[0]
             if kind not in KINDS:
                 continue
+            about = state.get("attributes") or {}
+            if kind == "scene" and not _is_safe_scene(about.get("entity_id")):
+                continue
             value = str(state.get("state") or "")
             items.append(
                 {
                     "id": identity,
-                    "name": str((state.get("attributes") or {}).get("friendly_name") or identity),
+                    "name": str(about.get("friendly_name") or identity),
                     "kind": kind,
                     "on": kind != "scene" and value not in ("off", "standby", "unavailable", "unknown", ""),
                     "available": value != "unavailable",

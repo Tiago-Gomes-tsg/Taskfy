@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import timedelta
 
 from taskfy.core.models.entities import Notification
 from taskfy.core.repositories.notification_repository import NotificationRepository
 from taskfy.core.repositories.settings_repository import SettingsRepository
 from taskfy.core.repositories.task_repository import TaskRepository
-from taskfy.core.time_utils import format_absolute, parse_iso, utc_now, utc_now_iso
+from taskfy.core.time_utils import format_absolute, to_local, utc_now, utc_now_iso
 
 
 class NotificationService:
@@ -19,6 +20,8 @@ class NotificationService:
         self.notifications = notifications
         self.tasks = tasks
         self.settings = settings
+        # The tasks of the study schedule, which tells the time of each one by itself.
+        self.quiet: Callable[[], set[int]] = set
 
     def create(self, kind: str, title: str, body: str, task_id: int | None = None) -> Notification:
         return self.notifications.create(kind, title, body, task_id)
@@ -28,14 +31,15 @@ class NotificationService:
 
     def scan_deadlines(self) -> list[Notification]:
         now = utc_now()
-        lead_minutes = int(self.settings.get("notifications.lead_minutes", "15") or 15)
+        lead_minutes = min(100_000, self.settings.get_int("notifications.lead_minutes", 15))
         due_before = now + timedelta(minutes=lead_minutes)
         created: list[Notification] = []
+        quiet = self.quiet()
         for task in self.tasks.list_tasks(include_deleted=False):
-            if task.status in {"done", "archived"}:
+            if task.status in {"done", "archived"} or task.id in quiet:
                 continue
             value = task.due_datetime or task.end_datetime
-            due = parse_iso(value)
+            due = to_local(value)
             if not due or due > due_before:
                 continue
             kind, title = ("overdue", "Tarefa atrasada") if due < now else ("deadline", "Prazo próximo")

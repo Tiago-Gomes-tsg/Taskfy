@@ -2,17 +2,25 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from taskfy.core.models.entities import MoneyBill, MoneyEntry, MoneyGoal, MoneySaving
+from taskfy.core.models.entities import (
+    MoneyBill,
+    MoneyEntry,
+    MoneyGoal,
+    MoneyMove,
+    MoneyPlace,
+    MoneySaving,
+)
 from taskfy.core.repositories.base import BaseRepository
 from taskfy.core.time_utils import utc_now_iso
 
 TABLES = {
     "money_entries": MoneyEntry, "money_bills": MoneyBill, "money_goals": MoneyGoal, "money_savings": MoneySaving,
+    "money_places": MoneyPlace, "money_moves": MoneyMove,
 }  # fmt: skip
 
 
 class MoneyRepository(BaseRepository):
-    """Entries, bills to pay, goals and what was put in each goal."""
+    """Entries, bills to pay, goals, what was put in each goal, and where the money is."""
 
     def _all(self, table: str, ending: str = "", *values) -> list:
         with self.scope() as connection:
@@ -30,7 +38,7 @@ class MoneyRepository(BaseRepository):
             for row_id, values in rows:
                 values = {**values, "updated_at": now}
                 if row_id is None:
-                    values["created_at"] = now
+                    values.setdefault("created_at", now)
                     marks = ", ".join("?" * len(values))
                     sql = f"INSERT INTO {table} ({', '.join(values)}) VALUES ({marks})"
                     saved.append(int(connection.execute(sql, tuple(values.values())).lastrowid))
@@ -63,3 +71,20 @@ class MoneyRepository(BaseRepository):
 
     def savings(self) -> list[MoneySaving]:
         return self._all("money_savings", "ORDER BY day, id")
+
+    def places(self) -> list[MoneyPlace]:
+        return self._all("money_places", "ORDER BY fold(name), id")
+
+    def moves(self) -> list[MoneyMove]:
+        return self._all("money_moves", "ORDER BY day, id")
+
+    def remove_goal(self, goal_id: int) -> None:
+        """What the goal had in a place stays there: only the plan ends, not the money."""
+        with self.scope() as connection:
+            connection.execute(
+                "INSERT INTO money_moves (place_id, kind, cents, day, note, created_at, updated_at) "
+                "SELECT place_id, 'move', cents, day, note, created_at, ? FROM money_savings "
+                "WHERE goal_id = ? AND place_id IS NOT NULL",
+                (utc_now_iso(), goal_id),
+            )
+            connection.execute("DELETE FROM money_goals WHERE id = ?", (goal_id,))

@@ -12,7 +12,7 @@ from uuid import uuid4
 from PySide6.QtCore import QFile, QObject, QTimer, QUrl, Signal
 
 from taskfy.core.errors import ValidationError
-from taskfy.core.file_validation import ALLOWED_AUDIO_EXTENSIONS, validate_existing_file
+from taskfy.core.file_validation import ALLOWED_AUDIO_EXTENSIONS, is_far, validate_existing_file
 
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
@@ -45,7 +45,7 @@ class AudioController(QObject):
         self.services = services
         self.settings = services.settings_service
         self.playlist: list[Path] = self._load_playlist()
-        self.index = int(self.settings.get("audio.index", "0") or 0)
+        self.index = self.settings.get_int("audio.index", 0)
         self.duration_ms = 0
         self.player = None
         self.audio_output = None
@@ -123,7 +123,7 @@ class AudioController(QObject):
             self.player.setPosition(value)
 
     def volume(self) -> int:
-        return int(self.settings.get("audio.volume", "45") or 45)
+        return self.settings.get_int("audio.volume", 45)
 
     def set_volume(self, value: int) -> None:
         value = max(0, min(100, int(value)))
@@ -215,7 +215,7 @@ class AudioController(QObject):
     def reload_playlist(self) -> None:
         """Read the queue again, after a backup replaced the settings."""
         self.playlist = self._load_playlist()
-        self.index = int(self.settings.get("audio.index", "0") or 0)
+        self.index = self.settings.get_int("audio.index", 0)
         self._load_current_source()
         self.playlist_changed.emit()
 
@@ -328,8 +328,10 @@ class AudioController(QObject):
             values = json.loads(raw)
         except json.JSONDecodeError:
             values = []
+        if not isinstance(values, list):
+            values = []
         paths = [Path(str(value)) for value in values]
-        return [path for path in paths if path.exists() and path.suffix.lower() in ALLOWED_AUDIO_EXTENSIONS]
+        return [path for path in paths if not is_far(path) and path.exists() and path.suffix.lower() in ALLOWED_AUDIO_EXTENSIONS]
 
     def _save_playlist(self) -> None:
         self.settings.set(

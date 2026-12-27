@@ -8,3 +8,13 @@
 .barra > span { display: block; height: 100%; border-radius: 4px; background: var(--primary); }
 .gasto { margin-bottom: 12px; }
 .gasto > div:first-child { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+/* Patrimônio: o total, a evolução e as taxas. */
+.patrimonio { margin-bottom: 16px; }
+.patrimonio strong { display: block; font-size: 1.75rem; overflow-wrap: anywhere; }
+.patrimonio span { color: var(--muted); }
+.evolucao { height: 120px; color: var(--primary); }
+.evolucao svg { overflow: visible; }
+.evolucao-pontas { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 8px 0; color: var(--muted); font-size: .875rem; }
+.cartao summary { min-height: 44px; display: flex; align-items: center; color: var(--muted); }
+.taxa { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.taxa small { display: block; color: var(--muted); }

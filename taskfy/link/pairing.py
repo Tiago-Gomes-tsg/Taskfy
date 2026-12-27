@@ -19,7 +19,8 @@ from taskfy.link.errors import LinkError
 ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 CODE_LENGTH = 12
 VALID_SECONDS = 10 * 60
-MAX_FAILURES = 5
+# The code has 60 bits, so even this many guesses are nothing. Fewer would let anyone in the network cancel it.
+MAX_FAILURES = 50
 
 
 def clean_code(text: str) -> str:

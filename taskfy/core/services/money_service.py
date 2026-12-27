@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from taskfy.app.config import project_root
 from taskfy.core.errors import NotFoundError, ValidationError
-from taskfy.core.models.entities import MoneyBill, MoneyEntry, MoneyGoal
+from taskfy.core.models.entities import MoneyBill, MoneyEntry, MoneyGoal, MoneySaving
 from taskfy.core.repositories.money_repository import MoneyRepository
 from taskfy.core.statement import LONGEST_TITLE, MOST_CENTS, Line
 from taskfy.core.text import fold
@@ -25,6 +25,7 @@ GOALS = {"save": "Juntar dinheiro", "limit": "Gastar no máximo, por mês"}
 NEAR = timedelta(days=3)  # A payment may reach the statement some days later.
 MOST_TIMES = 480
 ENTRIES, BILLS, GOAL_TABLE, SAVINGS = "money_entries", "money_bills", "money_goals", "money_savings"
+PLACES, MOVES = "money_places", "money_moves"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,12 +49,12 @@ class Progress:
 
 
 @cache
-def _ready() -> dict:
+def ready() -> dict:
     return json.loads(READY.read_text("utf-8"))
 
 
 def categories() -> list[str]:
-    return list(_ready()["categories"])
+    return list(ready()["categories"])
 
 
 class MoneyService:
@@ -84,7 +85,7 @@ class MoneyService:
     ) -> int:
         """An expense has negative cents. Without a category, it is guessed from the title."""
         title = _title(title)
-        values = {"title": title, "cents": _amount(cents), "day": _day(day)}
+        values = {"title": title, "cents": check_amount(cents), "day": check_day(day)}
         values["category"] = _category(category) if category else self.guess(title)
         if entry_id is None:
             values["mark"] = uuid4().hex
@@ -104,7 +105,7 @@ class MoneyService:
         if known := before.get(fold(title)):
             return known
         text = f" {' '.join(re.sub(r'[^a-z0-9]', ' ', fold(title)).split())} "
-        return next((name for name, words in _ready()["words"] if any(f" {word}" in text for word in words)), OTHER)
+        return next((name for name, words in ready()["words"] if any(f" {word}" in text for word in words)), OTHER)
 
     def _chosen(self) -> dict[str, str]:
         return {fold(item.title): item.category for item in self.money.every_entry()}
@@ -171,9 +172,9 @@ class MoneyService:
             raise ValidationError("Escolha de quanto em quanto tempo a conta se repete.")
         if not 0 <= int(times) <= MOST_TIMES:
             raise ValidationError(f"Use de 0 a {MOST_TIMES} vezes.")
-        title, due = _title(title), _day(due)
+        title, due = _title(title), check_day(due)
         values = {
-            "title": title, "cents": _amount(cents, empty=True), "due": due, "repeats": repeats,
+            "title": title, "cents": check_amount(cents, empty=True), "due": due, "repeats": repeats,
             "times": int(times) if repeats else 0, "category": _category(category) if category else self.guess(title),
         }  # fmt: skip
         if bill_id is None:
@@ -189,7 +190,7 @@ class MoneyService:
     def pay_bill(self, bill_id: int, cents: int = 0, day: str = "") -> bool:
         """Write down that it was paid. No money moves. True when the statement had already brought the payment."""
         bill = self.bill(bill_id)
-        cents, day = _amount(cents or bill.cents, empty=True), _day(day)
+        cents, day = check_amount(cents or bill.cents, empty=True), check_day(day)
         if not cents:
             raise ValidationError("Escreva quanto você pagou.")
         name, paid = f"{bill.mark}-{bill.due}", date.fromisoformat(day)
@@ -241,25 +242,84 @@ class MoneyService:
             name = f"Limite de {category}" if category else "Limite do mês"
         else:
             category = ""
-        name = " ".join(name.split())
-        if not name or len(name) > 60:
-            raise ValidationError("Escreva um nome de até 60 letras.")
+        name = check_name(name)
         if any(fold(item.name) == fold(name) and item.id != goal_id for item in self.money.goals()):
             raise ValidationError("Já existe uma meta com esse nome.")
-        return self.money.save(GOAL_TABLE, goal_id, name=name, kind=kind, cents=abs(_amount(cents)), category=category)
+        return self.money.save(GOAL_TABLE, goal_id, name=name, kind=kind, cents=abs(check_amount(cents)), category=category)
 
     def remove_goal(self, goal_id: int) -> None:
-        self.money.delete(GOAL_TABLE, goal_id)
+        self.money.remove_goal(goal_id)
 
-    def put_in_goal(self, goal_id: int, cents: int) -> int:
-        """Negative takes it out. Returns how much there is."""
+    def savings(self, goal_id: int) -> list[MoneySaving]:
+        """What was put in a goal and taken from it, from the newest."""
+        found = [item for item in self.money.savings() if item.goal_id == goal_id]
+        return sorted(found, key=lambda item: (item.day, item.created_at, item.id), reverse=True)
+
+    def put_in_goal(
+        self, goal_id: int, cents: int, note: str = "", day: str = "", place_id: int | None = None,
+        counted: bool = False, saving_id: int | None = None,
+    ) -> int:  # fmt: skip
+        """Negative takes it out, and then the reason is needed. Returns how much there is.
+
+        With `place_id` the money also goes into that place, or leaves it. `counted` says that some place already has it.
+        """
+        from taskfy.core.services.worth_service import next_moment
+
         now = next((item for item in self.goals() if item.goal.id == goal_id), None)
         if not now or now.goal.kind != "save":
             raise NotFoundError("Esta meta não existe mais.")
-        if now.cents + _amount(cents) < 0:
+        before = next((item for item in self.savings(goal_id) if item.id == saving_id), None) if saving_id else None
+        if saving_id and not before:
+            raise NotFoundError("Este lançamento não existe mais.")
+        cents, note, day = check_amount(cents), check_note(note), check_day(day)
+        if day > local_today().isoformat():
+            raise ValidationError("Use um dia até hoje.")
+        if cents < 0 and not note and not (before and before.cents < 0):  # Older versions did not ask for it.
+            raise ValidationError("Escreva o motivo da retirada.")
+        total = now.cents + cents - (before.cents if before else 0)
+        if total < 0:
             raise ValidationError("Não dá para tirar mais do que foi guardado.")
-        self.money.save(SAVINGS, None, goal_id=goal_id, cents=int(cents), day=local_today().isoformat())
-        return now.cents + int(cents)
+        values = {"cents": cents, "note": note, "day": day, "place_id": place_id or None}
+        near = self._check_place(place_id, cents, before) if place_id else []
+        if not before:
+            values["created_at"] = next_moment([*near, *self.savings(goal_id)], day)
+        self.money.save(SAVINGS, saving_id, goal_id=goal_id, counted=int(counted and not place_id), **values)
+        return total
+
+    def _check_place(self, place_id: int, cents: int, before: MoneySaving | None = None) -> list:
+        """Refuse what does not fit there. Returns what the place already has."""
+        from taskfy.core.services.worth_service import WorthService, too_much
+
+        held = WorthService(self.money).one(place_id)
+        if held.kind["group"] == "goods":
+            raise ValidationError("Escolha um lugar que guarda dinheiro.")
+        mine = before.cents if before and before.place_id == place_id else 0
+        if cents < 0 and held.cents + cents - mine < 0:
+            raise ValidationError(too_much(held))
+        return held.steps
+
+    def remove_saving(self, saving_id: int) -> None:
+        found = next((item for item in self.money.savings() if item.id == saving_id), None)
+        if not found:
+            raise NotFoundError("Este lançamento não existe mais.")
+        if sum(item.cents for item in self.savings(found.goal_id)) - found.cents < 0:
+            raise ValidationError("Apague antes as retiradas que usaram este valor.")
+        self.money.delete(SAVINGS, saving_id)
+
+    def place_goal(self, goal_id: int, place_id: int | None) -> None:
+        """Say where is what the goal had without a place. Nothing in `place_id` means that some place already has it."""
+        from taskfy.core.services.worth_service import WorthService
+
+        waiting = [item for item in self.savings(goal_id) if not item.place_id and not item.counted]
+        added, worth = sum(item.cents for item in waiting), WorthService(self.money)
+        if place_id:
+            self._check_place(place_id, added)
+            before = worth.one(place_id).cents
+        values = {"place_id": place_id or None, "counted": int(not place_id)}
+        self.money.save_all(SAVINGS, [(item.id, values) for item in waiting])
+        # An amount written for the place after these days would hide them, so today gets the new one.
+        if place_id and worth.one(place_id).cents != before + added:
+            worth.save_move(place_id, "value", before + added)
 
 
 def next_due(due: str, repeats: str, month_day: int) -> str:
@@ -280,9 +340,18 @@ def money_text(cents: int, *, plus: bool = False) -> str:
     return f"{sign}R$ {whole:,}".replace(",", ".") + f",{part:02d}"
 
 
-def plain_text(cents: int) -> str:
-    """To put in a field that the person will edit."""
-    return f"{abs(cents) // 100},{abs(cents) % 100:02d}" if cents else ""
+def check_name(text: str, most: int = 60, *, empty: bool = False) -> str:
+    text = " ".join(text.split())
+    if not (text or empty) or len(text) > most:
+        raise ValidationError(f"Escreva um nome de até {most} letras.")
+    return text
+
+
+def check_note(text: str) -> str:
+    text = " ".join(text.split())
+    if len(text) > LONGEST_TITLE:
+        raise ValidationError(f"Escreva uma descrição de até {LONGEST_TITLE} letras.")
+    return text
 
 
 def _title(text: str) -> str:
@@ -292,7 +361,7 @@ def _title(text: str) -> str:
     return text
 
 
-def _amount(cents: int, *, empty: bool = False) -> int:
+def check_amount(cents: int, *, empty: bool = False) -> int:
     if not cents and not empty:
         raise ValidationError("O valor não pode ser zero.")
     if abs(int(cents)) > MOST_CENTS:
@@ -300,7 +369,7 @@ def _amount(cents: int, *, empty: bool = False) -> int:
     return int(cents)
 
 
-def _day(text: str) -> str:
+def check_day(text: str) -> str:
     if not text:
         return local_today().isoformat()
     try:

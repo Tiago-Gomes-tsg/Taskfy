@@ -7,6 +7,7 @@ import json
 import time
 
 from taskfy.link.errors import LinkError, UnreachableError
+from taskfy.link.http import read_all
 
 REST_SECONDS = 20  # The other side closes a silent connection after 30.
 
@@ -20,20 +21,23 @@ class Line:
         self._open = None
         self._used = 0.0
 
-    def ask(self, method: str, path: str, data: dict | None = None, *, timeout: float = 15) -> bytes:
+    def ask(self, method: str, path: str, data: dict | None = None, *, timeout: float = 8) -> bytes:
         if self._open and time.monotonic() - self._used < REST_SECONDS:
             connection, headers = self._open
             body = json.dumps(data, ensure_ascii=False).encode() if data is not None else None
             try:
                 connection.request(method, path, body=body, headers=headers)
                 raw = connection.getresponse()
-                answer, status = raw.read(), raw.status
+                answer, status = read_all(raw), raw.status
             except http.client.NotConnected:
                 self.close()  # The other side had closed it, and nothing was sent.
             except (OSError, http.client.HTTPException) as exc:
                 self.close()
                 # A click that may have arrived is not repeated.
                 raise UnreachableError("A conexão com o outro aparelho caiu.") from exc
+            except LinkError:
+                self.close()
+                raise
             else:
                 self._used = time.monotonic()
                 if status >= 400:

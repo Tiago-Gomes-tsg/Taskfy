@@ -1,5 +1,6 @@
 import { fold } from '../adicionar.js'
 import * as dados from '../dados.js'
+import * as notas from '../notas.js'
 import { byName } from '../ordem.js'
 import * as regras from '../regras.js'
 import { button, card, confirm, count, empty, field, h, iconButton, input, longList, row, sheet, textarea, toast } from '../tela.js'
@@ -30,7 +31,10 @@ export function render(place, uid) {
   }
   if (deck) return renderDeck(place, deck, cards)
   const notebooks = dados.list('notebook').length
+  const notes = notas.all().length
   place.append(h('div', { class: 'lista' }, row({
+    name: 'note', title: 'Notas', onclick: () => { location.hash = '#/notas' },
+    detail: notes ? count(notes, 'nota', 'notas') : 'As mesmas do Obsidian, ligadas umas às outras' }), row({
     name: 'book', title: 'Cadernos', onclick: () => { location.hash = '#/cadernos' },
     detail: notebooks ? count(notebooks, 'caderno', 'cadernos') : 'Junte textos sobre um assunto e busque neles' })))
   const decks = dados.list('deck').sort((a, b) => byName(a.name, b.name))

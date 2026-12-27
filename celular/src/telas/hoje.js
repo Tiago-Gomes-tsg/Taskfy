@@ -1,8 +1,10 @@
 import * as conexao from '../conexao.js'
+import * as cronograma from '../cronograma.js'
 import * as dados from '../dados.js'
 import * as regras from '../regras.js'
 import { button, card, count, empty, h } from '../tela.js'
 import { dayKey, daysBetween } from '../tempo.js'
+import { flame } from './cronograma.js'
 import { resumoCard } from './resumo.js'
 import { quickAdd, taskList } from './tarefas.js'
 
@@ -33,6 +35,10 @@ export async function render(place) {
   if (total) {
     place.append(card(h('h2', {}, `${done} de ${count(total, 'tarefa feita', 'tarefas feitas')} hoje`),
       h('div', { class: 'barra', role: 'img', 'aria-label': `${Math.round((done * 100) / total)}% do dia` }, h('div', { style: `width:${(done * 100) / total}%` }))))
+  }
+  const fires = cronograma.streaks()
+  if (fires.length) {
+    place.append(h('button', { type: 'button', class: 'cartao foguinhos', 'aria-label': 'Abrir o cronograma', onclick: () => { location.hash = '#/cronograma' } }, fires.map((item) => flame(item))))
   }
   if (due) {
     place.append(card(h('h2', {}, count(due, 'cartão para revisar', 'cartões para revisar')),

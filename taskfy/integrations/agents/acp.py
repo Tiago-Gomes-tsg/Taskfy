@@ -6,11 +6,15 @@ The protocol is described at https://agentclientprotocol.com.
 from __future__ import annotations
 
 import json
+import re
+import secrets
 import threading
 from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
+from dataclasses import replace
 from itertools import count
+from pathlib import PurePath
 
 from taskfy.core.errors import TaskfyError
 from taskfy.integrations.agents.bridge import QUESTIONS, Bridge
@@ -53,16 +57,40 @@ _OPTIONS = {
 }
 
 ANSWER_SECONDS = 240  # Hermes gives up on a tool after 300.
+SAME = "taskfy-mesma-acao"  # The choice of Taskfy itself, in place of a wide one of the program.
+TITLE_LIMIT = 200
 
 
 class AcpAgent:
-    def __init__(self, command: list[str], launch: Launch, emit: Callable[[Event], None], env: dict | None = None):
+    """`exact` is for a program whose "always" covers other actions than the one on screen.
+
+    A folder that is not trusted may bring settings and servers that these programs start without asking, so nothing
+    opens before the person agrees. `trust` keeps that answer.
+    """
+
+    def __init__(
+        self,
+        command: list[str],
+        launch: Launch,
+        emit: Callable[[Event], None],
+        env: dict | None = None,
+        *,
+        exact: bool = False,
+        trust: Callable[[], None] = lambda: None,
+    ):
         self._emit = emit
         self._launch = launch
+        self._command, self._env = command, env
+        self._exact, self._trust = exact, trust
+        self._mode = launch.mode
+        self._always: set[str] = set()  # Actions allowed for the rest of the conversation, word for word.
+        self._asking: dict[str, tuple[str, str]] = {}  # The action of each question, and its "only once" option.
+        self._trust_question = ""
         self._ids = count(1)
         self._lock = threading.Lock()
         self._waiting: dict[int, Callable[[dict, dict | None], None]] = {}
         self._permissions: dict[str, object] = {}
+        self._process: JsonProcess | None = None
         self._session_id = ""
         self._queued: list[str] = []
         self._opening = True  # History replayed while a conversation reopens is already on screen.
@@ -74,10 +102,23 @@ class AcpAgent:
         self._tools: dict[str, str] = {}
         self._first = bool(launch.instructions)
         # These agents run the tools of Taskfy without asking, so the tools ask through here.
-        self._questions = Bridge(self._ask_person, QUESTIONS) if launch.tools_command else None
-        self._process = JsonProcess(
-            command, cwd=launch.folder, env=clean_env(env), received=self._receive, ended=self._end
-        )
+        self._questions: Bridge | None = None
+        if launch.trusted:
+            self._start()
+
+    def _start(self) -> None:
+        self._questions = Bridge(self._ask_person, QUESTIONS) if self._launch.tools_command else None
+        try:
+            self._process = JsonProcess(
+                self._command,
+                cwd=self._launch.folder,
+                env=clean_env(self._env),
+                received=self._receive,
+                ended=self._end,
+            )
+        except OSError:
+            self._close_questions()
+            raise
         self._request(
             "initialize",
             {
@@ -94,7 +135,13 @@ class AcpAgent:
         with self._lock:
             if not self._session_id:
                 self._queued.append(text)
-                return
+                waits = self._process is None and not self._trust_question
+                if waits:
+                    self._trust_question = f"pasta-{secrets.token_hex(8)}"
+        if not self._session_id:
+            if waits:
+                self._ask_trust()
+            return
         self._stopping = False
         blocks = [{"type": "text", "text": text}]
         if self._first and not self._launch.session_id:
@@ -103,7 +150,29 @@ class AcpAgent:
         self._first = False
         self._request("session/prompt", {"sessionId": self._session_id, "prompt": blocks}, self._finished)
 
+    def _ask_trust(self) -> None:
+        detail = (
+            f"{self._launch.folder}\n\nEsta pasta traz configurações ou regras próprias para agentes. O programa pode"
+            " obedecer a elas e abrir o que elas pedirem, sem perguntar. Abra só se você sabe de onde a pasta veio."
+        )
+        options = (Option("allow", "Confio nesta pasta"), Option("deny", "Não abrir", False))
+        self._emit(PermissionAsked(self._trust_question, "Confiar na pasta deste projeto?", detail, options))
+
+    def _trust_answered(self, agreed: bool) -> None:
+        self._trust_question = ""
+        if not agreed:
+            self._queued.clear()
+            self._emit(TurnFinished(error="A conversa não foi aberta, porque você não confiou na pasta do projeto."))
+            return
+        self._trust()
+        try:
+            self._start()
+        except OSError as exc:
+            self._emit(Closed(f"Não foi possível abrir o programa do agente: {exc}"))
+
     def stop(self) -> None:
+        if not self._process:
+            return
         self._stopping = True
         for request_id in list(self._permissions):
             self.answer(request_id, "")
@@ -112,17 +181,48 @@ class AcpAgent:
         )
 
     def set_mode(self, mode: str) -> None:
+        """Also while the program opens: the last choice is applied when it is ready."""
+        self._mode = mode
+        if self._session_id:
+            self._apply_mode(mode)
+
+    def _apply_mode(self, mode: str) -> None:
         wanted = next((name for name in _MODES.get(mode, ()) if name in self._mode_ids), "")
+        if not wanted and mode != "ask":
+            # Without the mode that was asked for, the one that asks is the safe one. It may not keep the one before.
+            self._apply_mode("ask")
+            return
         if wanted:
-            self._request("session/set_mode", {"sessionId": self._session_id, "modeId": wanted})
+            self._request(
+                "session/set_mode",
+                {"sessionId": self._session_id, "modeId": wanted},
+                lambda _result, error: self._mode_answered(mode, error),
+            )
+
+    def _mode_answered(self, mode: str, error: dict | None) -> None:
+        if not error:
+            return
+        if mode != "ask":
+            self._apply_mode("ask")
+        else:
+            self._fail({"message": "O agente não aceitou o modo em que ele pergunta antes de agir, e foi fechado."})
 
     def set_model(self, model: str) -> None:
-        if model and self._session_id:
+        if not self._session_id:
+            self._launch = replace(self._launch, model=model)
+        elif model:
             self._request("session/set_model", {"sessionId": self._session_id, "modelId": model})
             self._model = model
 
     def answer(self, request_id: str, option_id: str, answers: dict[str, str] | None = None) -> None:
+        if request_id and request_id == self._trust_question:
+            self._trust_answered(option_id == "allow")
+            return
         waiting = self._permissions.pop(request_id, None)
+        action, once = self._asking.pop(request_id, ("", ""))
+        if option_id == SAME:
+            self._always.add(action)
+            option_id = once
         if waiting is None:
             return
         if isinstance(waiting, Future):
@@ -133,7 +233,10 @@ class AcpAgent:
 
     def _ask_person(self, tool: str, fields: dict) -> str:
         """Called by the tool, which waits in its own process."""
-        request_id, answer = f"taskfy-{next(self._ids)}", Future()
+        if self._mode != "plan" and self._launch.may(tool, fields):
+            return "sim"  # The person already said so, for everything but planning.
+        # An id that never repeats: a device that still shows an old question cannot answer a new one with it.
+        request_id, answer = f"taskfy-{secrets.token_hex(8)}", Future()
         self._permissions[request_id] = answer
         name = f"mcp__taskfy__{tool}"
         options = (Option("allow", "Permitir"), Option("deny", "Recusar", False))
@@ -155,7 +258,8 @@ class AcpAgent:
 
     def close(self) -> None:
         self._close_questions()
-        self._process.close()
+        if self._process:
+            self._process.close()
 
     def _request(self, method: str, params: dict, done: Callable[[dict, dict | None], None] | None = None) -> None:
         number = next(self._ids)
@@ -209,7 +313,7 @@ class AcpAgent:
         if self._launch.model and self._launch.model != current:
             self.set_model(self._launch.model)
         self._model = self._launch.model or current
-        self.set_mode(self._launch.mode)
+        self._apply_mode(self._mode)
         self._announce()
         for text in queued:
             self.prompt(text)
@@ -260,21 +364,44 @@ class AcpAgent:
 
     def _asked(self, number: object, params: dict) -> None:
         call = params.get("toolCall") or {}
+        title = _title(call.get("title") or "O agente quer executar uma ação")
+        detail = _full(call)
+        action = json.dumps([call.get("title"), call.get("kind"), detail], ensure_ascii=False)
+        if self._is_kept(action):
+            no = next((str(o.get("optionId")) for o in params.get("options") or [] if o.get("kind") == "reject_once"), "")
+            self._reply(number, {"outcome": {"outcome": "selected", "optionId": no} if no else {"outcome": "cancelled"}})
+            return
+        once = next((str(o.get("optionId")) for o in params.get("options") or [] if o.get("kind") == "allow_once"), "")
+        if once and action in self._always:
+            self._reply(number, {"outcome": {"outcome": "selected", "optionId": once}})
+            return
         options = []
         for item in params.get("options") or []:
             kind = str(item.get("kind") or "")
             lasting = kind.endswith("_always") and "session" not in str(item.get("optionId"))
             if lasting or kind == "reject_always":
                 continue  # A choice that outlives the conversation could not be undone from Taskfy.
+            if self._exact and kind == "allow_always":
+                if once:
+                    options.append(Option(SAME, "Permitir sempre esta mesma ação"))
+                continue
             text = _OPTIONS.get(kind) or str(item.get("name") or item.get("optionId"))
             options.append(Option(str(item.get("optionId")), text, kind.startswith("allow")))
-        request_id = f"acp-{number}"
+        request_id = f"acp-{secrets.token_hex(8)}"
         self._permissions[request_id] = number
-        title = _title(call.get("title") or "O agente quer executar uma ação")
-        self._emit(PermissionAsked(request_id, title, _content(call), tuple(options)))
+        self._asking[request_id] = (action, once)
+        self._emit(PermissionAsked(request_id, title, detail, tuple(options)))
+
+    def _is_kept(self, action: str) -> bool:
+        """Whether an action names a file that is only of the person. These programs read many files without asking, and
+        the protocol has no list of forbidden ones, so this only stops what they do ask about."""
+        said = _plain(action)
+        # A command may name a file from its own folder. The name of a folder alone could be anything.
+        return any(_plain(path) in said or (PurePath(path).suffix and _plain(PurePath(path).name) in said) for path in self._launch.kept)
 
     def _finished(self, result: dict, error: dict | None) -> None:
         self._permissions.clear()
+        self._asking.clear()
         self._tools.clear()
         if error:
             stopped, self._stopping = self._stopping, False
@@ -312,14 +439,31 @@ def _reason(error: dict) -> tuple[str, bool]:
     return (f"{text}: {detail}" if detail else text)[:500], False
 
 
+def _plain(text: str) -> str:
+    return re.sub(r"[\\\\/]+", "/", text).casefold()
+
+
 def _title(text: object) -> str:
-    title = str(text).splitlines()[0][:200]
+    title = (str(text).splitlines() or [""])[0][:TITLE_LIMIT]
     if title.startswith("mcp__"):
         return tool_title(title, {})
     for english, portuguese in _TITLES.items():
         if title.startswith(english):
             return portuguese + title.removeprefix(english)
     return title
+
+
+def _full(call: dict) -> str:
+    """Everything the program says about an action, for who has to approve it."""
+    parts = [_content(call)]
+    title, raw = str(call.get("title") or ""), call.get("rawInput")
+    if len(title) > TITLE_LIMIT or len(title.splitlines()) > 1:
+        parts.insert(0, title)
+    if raw:
+        text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, indent=2)
+        if text not in parts:
+            parts.append(text)
+    return "\n\n".join(part for part in parts if part)
 
 
 def _content(call: dict) -> str:

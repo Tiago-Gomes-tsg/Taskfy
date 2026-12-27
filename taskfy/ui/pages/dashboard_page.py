@@ -147,8 +147,12 @@ class DashboardPage(QWidget):
             format_duration(data["focus_today_seconds"]),
             f"{count} sessão" if count == 1 else f"{count} sessões",
         )
-        streak = max(progress["streaks"].values(), default=0)
-        self.cards["streak"].set_values(f"{streak} dia" if streak == 1 else f"{streak} dias", "em atividade")
+        fire = next((item for item in self.services.schedule_service.streaks() if item.key == "study"), None)
+        streak = fire.count if fire else max(progress["streaks"].values(), default=0)
+        about = "em atividade"
+        if fire:
+            about = {"done": "de estudo, hoje já conta", "due": "de estudo, falta hoje"}.get(fire.today, "de estudo")
+        self.cards["streak"].set_values(f"{streak} dia" if streak == 1 else f"{streak} dias", about)
         due = progress["due_cards"]
         self.cards["cards"].set_values(str(due))
         self.cards["cards"].setVisible(progress["card_count"] > 0)

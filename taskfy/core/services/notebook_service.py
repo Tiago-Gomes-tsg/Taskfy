@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from pathlib import Path
 from threading import Event
 from typing import Protocol
@@ -24,6 +25,7 @@ from taskfy.core.repositories.notebook_repository import NotebookRepository
 from taskfy.core.services.book_service import BookService
 from taskfy.integrations import pdf_pages
 
+ONLY_YOURS = "Todas as fontes deste caderno estão marcadas como só suas. Libere uma para a IA, ou use a busca."
 SHOWN = 6
 SENT = 16
 MAX_PROMPT = 40_000
@@ -94,17 +96,32 @@ class NotebookService:
     def sources(self, notebook_id: int) -> list[NotebookSource]:
         return self.notebooks.sources(notebook_id)
 
-    def passages(self, notebook_id: int) -> list[Citation]:
-        """All the text of the sources, in order."""
-        return self.notebooks.passages(notebook_id)
+    def passages(self, notebook_id: int, *, for_ai: bool = False) -> list[Citation]:
+        """All the text of the sources, in order. With `for_ai`, without those that the person kept from it."""
+        return self.notebooks.passages(notebook_id, for_ai=for_ai)
+
+    def set_for_ai(self, source: NotebookSource, allowed: bool) -> None:
+        self.notebooks.set_for_ai(source.id, allowed)
+
+    def study_days(self, notebook_id: int) -> set[date]:
+        """Days with a class of this notebook seen or a homework of it done."""
+        return {date.fromisoformat(day) for day in self.notebooks.study_days(notebook_id)}
 
     def available_books(self) -> list[Book]:
         """Books of the shelf that may have text."""
         return self.books.list_books(kinds=("pdf", "epub"))
 
-    def add_file(self, notebook_id: int, path: Path) -> NotebookSource:
+    def add_file(self, notebook_id: int, path: Path, *, for_ai: bool = True, material: str = "") -> NotebookSource:
         kind = path.suffix.lower().removeprefix(".")
-        return self._add(notebook_id, path.stem, kind, self._read(path, kind))
+        return self._add(notebook_id, path.stem, kind, self._read(path, kind), for_ai=for_ai, material=material)
+
+    def add_passages(
+        self, notebook_id: int, title: str, kind: str, passages: list[Passage], *, for_ai: bool = True, material: str = ""
+    ) -> NotebookSource:
+        """A source that something else already read, such as the speech of a video."""
+        if not passages:
+            raise ValidationError(f"O Taskfy não achou fala nem texto em “{title}”.")
+        return self._add(notebook_id, title, kind, passages, minimum=1, for_ai=for_ai, material=material)
 
     def add_book(self, notebook_id: int, book: Book) -> NotebookSource:
         return self._add(notebook_id, book.title, book.kind, self._read(Path(book.file_path), book.kind))
@@ -115,6 +132,10 @@ class NotebookService:
 
     def remove_source(self, source_id: int) -> None:
         self.notebooks.delete_source(source_id)
+
+    def read(self, path: Path) -> list[Passage]:
+        """The text of a document, without keeping it."""
+        return self._read(path, path.suffix.lower().removeprefix("."))
 
     def _read(self, path: Path, kind: str) -> list[Passage]:
         if not path.is_file():
@@ -130,29 +151,37 @@ class NotebookService:
         raise ValidationError(f"O Taskfy não lê arquivos .{kind} em cadernos.")
 
     def _add(
-        self, notebook_id: int, title: str, kind: str, passages: list[Passage], minimum: int = MIN_TEXT
-    ) -> NotebookSource:
+        self, notebook_id: int, title: str, kind: str, passages: list[Passage], minimum: int = MIN_TEXT,
+        *, for_ai: bool = True, material: str = "",
+    ) -> NotebookSource:  # fmt: skip
         self.get(notebook_id)
         if sum(len(item.text) for item in passages) < minimum:
             raise ValidationError(f"“{title}” não tem texto para ler. Páginas escaneadas são só imagens.")
-        return self.notebooks.add_source(notebook_id, title, kind, passages)
+        return self.notebooks.add_source(notebook_id, title, kind, passages, for_ai=for_ai, material=material)
 
     # Questions
 
-    def ask(self, notebook_id: int, question: str, stop: Event) -> NotebookEntry:
+    def ask(self, notebook_id: int, question: str, stop: Event, *, only_search: bool = False) -> NotebookEntry:
         question = " ".join(question.split())
         if not question:
             raise ValidationError("Escreva uma pergunta.")
         if not self.sources(notebook_id):
             raise ValidationError("Adicione uma fonte antes de perguntar.")
-        terms = search_terms(question)
-        found = self.notebooks.search(notebook_id, terms, SENT if self.has_ai else SHOWN) if terms else []
-        if not self.has_ai:
+        if only_search or not self.has_ai:
+            terms = search_terms(question)
+            found = self.notebooks.search(notebook_id, terms, SHOWN) if terms else []
             body = "" if found else "Nenhum trecho das fontes tem estas palavras."
             return self.notebooks.add_entry(notebook_id, "search", question, body, found)
         # A question such as "what is this about?" has no word to look for.
-        found = found or self._sample(notebook_id, MAX_PROMPT // 2)
+        found = self.find(notebook_id, question, SENT) or self._sample(notebook_id, MAX_PROMPT // 2)
+        if not found:
+            raise ValidationError(ONLY_YOURS)
         return self._answer(notebook_id, "answer", question, question, found, stop)
+
+    def find(self, notebook_id: int, question: str, limit: int) -> list[Citation]:
+        """The passages that match, for an AI to read. Those the person kept from it are left out."""
+        terms = search_terms(question)
+        return self.notebooks.search(notebook_id, terms, limit, for_ai=True) if terms else []
 
     def summarize(self, notebook_id: int, stop: Event) -> NotebookEntry:
         return self._answer(notebook_id, "summary", "Resumo", SUMMARY, self._material(notebook_id), stop)
@@ -190,12 +219,12 @@ class NotebookService:
     def _material(self, notebook_id: int) -> list[Citation]:
         found = self._sample(notebook_id, MAX_PROMPT)
         if not found:
-            raise ValidationError("Adicione uma fonte primeiro.")
+            raise ValidationError(ONLY_YOURS if self.sources(notebook_id) else "Adicione uma fonte primeiro.")
         return found
 
     def _sample(self, notebook_id: int, limit: int) -> list[Citation]:
         """Everything when it fits, or passages spread evenly along the sources."""
-        everything = self.notebooks.passages(notebook_id)
+        everything = self.passages(notebook_id, for_ai=True)
         size = sum(len(item.text) + len(item.title) + 20 for item in everything)
         if size <= limit:
             return everything
@@ -203,12 +232,27 @@ class NotebookService:
         return [everything[index * len(everything) // wanted] for index in range(wanted)]
 
     def covers_everything(self, notebook_id: int) -> bool:
-        return len(self._sample(notebook_id, MAX_PROMPT)) == len(self.notebooks.passages(notebook_id))
+        return len(self._sample(notebook_id, MAX_PROMPT)) == len(self.passages(notebook_id, for_ai=True))
+
+    def outline(self, notebook_id: int, limit: int) -> list[Citation]:
+        """A few passages spread along what the AI may read."""
+        found = self.passages(notebook_id, for_ai=True)
+        count = min(limit, len(found))
+        return [found[index * len(found) // count] for index in range(count)]
+
+    def summary(self, notebook_id: int) -> NotebookEntry | None:
+        """The last summary, while it still tells about every source that the AI may read."""
+        found = next((entry for entry in self.entries(notebook_id, for_ai=True) if entry.kind == "summary"), None)
+        newest = max((source.created_at for source in self.sources(notebook_id) if source.for_ai), default="")
+        return found if found and found.created_at >= newest else None
 
     # Notes and history
 
-    def entries(self, notebook_id: int) -> list[NotebookEntry]:
-        return self.notebooks.entries(notebook_id)
+    def entries(self, notebook_id: int, *, for_ai: bool = False) -> list[NotebookEntry]:
+        """With `for_ai`, without what quotes a source that the person kept from it."""
+        entries = self.notebooks.entries(notebook_id)
+        kept = {source.id for source in self.sources(notebook_id) if not source.for_ai} if for_ai else set()
+        return [entry for entry in entries if not any(item.source_id in kept for item in entry.citations)]
 
     def save_note(self, notebook_id: int, title: str, body: str, entry_id: int | None = None) -> None:
         title, body = title.strip(), body.strip()

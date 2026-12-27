@@ -27,7 +27,7 @@ export function render(place, uid) {
     }
     place.append(h('div', { class: 'lista' }, all.map((item) => {
       const [total, left] = waiting.get(item.uid) ?? [0, 0]
-      return row({ picture: cover(item.cover_url), title: item.title, detail: total ? `${count(total, 'episódio', 'episódios')}, ${left} para ver` : 'Toque para buscar os episódios', onclick: () => { location.hash = `#/anime/${item.uid}` } })
+      return row({ picture: cover(item.cover_url, undefined, 'book', item.kind === 'jellyfin' ? item.url : 'https://nenhum.invalid'), title: item.title, detail: total ? `${count(total, 'episódio', 'episódios')}, ${left} para ver` : 'Toque para buscar os episódios', onclick: () => { location.hash = `#/anime/${item.uid}` } })
     })))
   }
   const present = new Set(all.map((item) => item.url))

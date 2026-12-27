@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
 
 from taskfy.core.services.github_service import Item, Overview, texts
@@ -23,6 +21,7 @@ from taskfy.ui.components.widgets import (
     scroll_column,
     toast,
 )
+from taskfy.ui.utils.outside import open_site
 from taskfy.ui.utils.worker import run_in_background
 
 SHOWN = 6
@@ -64,7 +63,7 @@ class GithubPage(QWidget):
         layout.addSpacing(8)
         layout.addLayout(
             row(
-                button("Abrir a página do token", lambda: _browse(texts()["token_page"]), "right"),
+                button("Abrir a página do token", lambda: open_site(texts()["token_page"]), "right"),
                 button("Colar o token", self.ask_token, "check", primary=True),
                 1,
             )
@@ -179,7 +178,7 @@ class GithubPage(QWidget):
             layout.addWidget(label(texts()["alerts_text"]))
             layout.addLayout(
                 row(
-                    button("Abrir a página do token", lambda: _browse(texts()["alerts_page"]), "right"),
+                    button("Abrir a página do token", lambda: open_site(texts()["alerts_page"]), "right"),
                     button("Colar o token", self.ask_alerts, "check"),
                     1,
                 )
@@ -206,7 +205,7 @@ class GithubPage(QWidget):
         found.addLayout(names, 1)
         found.addWidget(label(day_text(item.when), wrap=False))
         if item.url:
-            found.addWidget(button("", lambda: _browse(item.url), "right", tooltip=f"Abrir {item.title} no navegador"))
+            found.addWidget(button("", lambda: open_site(item.url), "right", tooltip=f"Abrir {item.title} no navegador"))
         return found
 
 
@@ -215,7 +214,3 @@ def day_text(when: str) -> str:
         return format_day(datetime.fromisoformat(when).astimezone().date())
     except ValueError:
         return ""
-
-
-def _browse(address: str) -> None:
-    QDesktopServices.openUrl(QUrl(address))

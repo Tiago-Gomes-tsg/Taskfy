@@ -18,6 +18,7 @@ window.addEventListener('hashchange', ({ oldURL }) => {
 export const parent = () => origin
 export const tab = 'arquivos'
 const BIG = 60_000_000
+const MOST = 400_000_000 // Um livro que não é PDF vai inteiro para a memória.
 let current = null
 const fileOf = (sha256) => {
   if (current?.sha256 === sha256) return current
@@ -129,12 +130,14 @@ export async function render(place, sha256) {
 async function fromFile(item) {
   const url = await conexao.urlOf(item)
   if (item.size > BIG && /\.pdf$/i.test(item.name)) return openBook(item.name, url)
+  if (item.size > MOST) throw new Error('Este arquivo é grande demais para abrir no celular. Abra no computador.')
   const response = await fetch(url)
   if (!response.ok) throw new Error('Não consegui abrir o arquivo. Tente de novo.')
   return openBook(item.name, await response.arrayBuffer())
 }
 
 const fromSite = ({ pages, page_count: count, repository }) => {
-  const login = loginOf(dados.list('repository').find((item) => item.url === repository))
-  return openOnline(count, (index) => ponte.webUrl({ url: pageUrl(pages, index), login }))
+  const from = dados.list('repository').find((item) => item.url === repository)
+  const login = loginOf(from)
+  return openOnline(count, (index) => ponte.webUrl({ url: pageUrl(pages, index), login, home: from?.url }))
 }

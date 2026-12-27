@@ -185,3 +185,34 @@ test('a IA responde a um caderno citando os trechos', async () => {
   assert.equal(entry.body, 'Produz energia [1], e nada mais .')
   assert.equal(entry.citations[0].place, 'p. 2')
 })
+
+test('a memória vai no começo de cada conversa, e notas são lidas, escritas e apagadas', async () => {
+  answers = [stream([call('lembrar', { assunto: 'Gostos', resumo: 'Prefere respostas curtas', texto: 'Sempre.' })], 'tool_use'), stream([text('Guardei.')], 'end_turn')]
+  await until(await start('Prefiro respostas curtas'), quiet)
+  assert.doesNotMatch(asked[0].body.system, /- Gostos/)
+  assert.equal(asked[1].body.system, asked[0].body.system)
+
+  answers = [stream([call('escrever_nota', { nota: 'Ideias/App', texto: '# Um\na\n# Dois\nb' })], 'tool_use'), stream([call('ler_nota', { nota: 'App', secao: 'dois' })], 'tool_use'), stream([text('Pronto.')], 'end_turn')]
+  await until(await start('Anota', 'free'), quiet)
+  assert.match(asked[2].body.system, /- Gostos: Prefere respostas curtas/)
+  assert.match(JSON.stringify(asked[4].body.messages.at(-1)), /# Dois\\\\nb|# Dois\\nb/)
+
+  // Apagar sempre pergunta e diz qual nota é.
+  answers = [stream([call('apagar_nota', { nota: 'App' })], 'tool_use'), stream([text('Certo.')], 'end_turn')]
+  const id = await start('Apaga', 'free')
+  assert.match((await until(id, (answer) => answer.asked.length)).asked[0].detail, /Ideias\/App\.md/)
+  await ask('POST', '/agente/resposta', { thread: id, request: 'toolu_1', option: 'allow' })
+  await until(id, quiet)
+  assert.equal(dados.list('note').filter((note) => !note.deleted_at).length, 1)
+})
+
+test('o agente estuda com a pessoa: fontes e cartões', async () => {
+  const { run } = await import('../src/agente/ferramentas.js')
+  assert.match(await run('adicionar_ao_caderno', { caderno: 'Redes', titulo: 'Aula', texto: 'VPN é um túnel.' }), /Redes/)
+  await run('criar_cartoes', { baralho: 'Redes', cartoes: [{ frente: 'O que é VPN?', verso: 'Um túnel' }] })
+  const id = (await run('listar_cartoes', { baralho: 'redes', so_para_hoje: true })).split('.')[0]
+  assert.match(await run('responder_cartao', { id, resultado: 'errei' }), /ainda hoje/)
+  assert.match(await run('responder_cartao', { id, resultado: 'bom' }), /amanhã/)
+  assert.equal(await run('listar_cartoes', { baralho: 'Redes', so_para_hoje: true }), 'Nenhum cartão.')
+  await assert.rejects(run('responder_cartao', { id, resultado: 'toString' }))
+})

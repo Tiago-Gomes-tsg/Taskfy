@@ -62,6 +62,30 @@ def _waiting(number: int) -> int:
     return ready.value
 
 
+def _open_pipe(number: int):
+    """The pipe, when who made it is in the session of this person. Another account of the computer could be first."""
+    import _winapi
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    # Whoever is on the other side may know who is asking, and may not act in the name of the person.
+    flags = 0x100000 | 0x10000  # SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION
+    access = _winapi.GENERIC_READ | _winapi.GENERIC_WRITE
+    handle = _winapi.CreateFile(PIPE.format(number), access, 0, 0, _winapi.OPEN_EXISTING, flags, 0)
+    pipe = open(msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY), "r+b", buffering=0)  # noqa: SIM115
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetNamedPipeServerProcessId.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
+    server, theirs, ours = wintypes.DWORD(), wintypes.DWORD(), wintypes.DWORD()
+    known = kernel.GetNamedPipeServerProcessId(handle, ctypes.byref(server))
+    known = known and kernel.ProcessIdToSessionId(server.value, ctypes.byref(theirs))
+    known = known and kernel.ProcessIdToSessionId(os.getpid(), ctypes.byref(ours))
+    if not known or theirs.value != ours.value:
+        pipe.close()
+        raise ConnectionError("not of this person")
+    return pipe
+
+
 class Client:
     """One connection. It must be used by one thread at a time."""
 
@@ -83,7 +107,7 @@ class Client:
         if sys.platform == "win32":
             for number in range(10):
                 with suppress(OSError):
-                    return open(PIPE.format(number), "r+b", buffering=0)  # noqa: SIM115
+                    return _open_pipe(number)
         raise DiscordClosedError("O Discord está fechado neste computador.")
 
     def close(self) -> None:

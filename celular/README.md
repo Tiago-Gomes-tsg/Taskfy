@@ -44,6 +44,7 @@ O arquivo sai em `android/app/build/outputs/apk/release`.
 - `src/ligacao.js`: as escolhas de continuar ligado, copiar e colar e achar o celular. O trabalho com o aplicativo fechado é de `Ligacao.java`.
 - `src/regras.js`, `src/tempo.js`, `src/adicionar.js`: as regras de tarefas, revisões e datas do PC. Uma mudança em `taskfy/core` precisa ser repetida aqui.
 - `src/blocos.js` e `src/marcacao.js`: o Markdown das respostas do agente.
+- `src/notas.js` e `src/versoes.js`: as notas em Markdown e a memória da IA. Repetem as regras de `vault_text.py`, `vault.py`, `memory.py` e `shared_notes.py`, de `taskfy/core`, e um teste compara os dois lados.
 - `src/agente/`: o agente que roda no próprio celular. `aqui.js` responde aos mesmos endereços do agente do PC, e `ferramentas.js` é o que ele pode fazer. `src/ia.js` fala com a API do Claude, com a chave que a pessoa cadastra. O histórico só cresce: mudar uma mensagem, as instruções ou as ferramentas de uma conversa faz a API recusar.
 - `src/google.js`: a Google Agenda e os e-mails importantes, sem o computador. O acesso é pedido ao Android por `GoogleConta.java`, e não há Client ID no código. Veja o [cadastro](../docs/google-agenda-e-gmail.md).
 - `src/spotify.js`: o Spotify sem o computador. Nem o agente nem a voz podem usar este arquivo: as regras do Spotify não deixam.

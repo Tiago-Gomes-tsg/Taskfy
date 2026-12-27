@@ -26,6 +26,11 @@ MIN_PROFILE_PHOTO_SIDE = 256
 MAX_PROFILE_PHOTO_SIDE = 4096
 
 
+def is_far(path: str | Path) -> bool:
+    """Whether only looking at this path makes Windows talk to another computer, and say who the user is, or to a device."""
+    return str(path).replace("\\", "/").startswith("//")
+
+
 def validate_existing_file(path: Path, allowed_extensions: set[str], label: str) -> Path:
     path = path.expanduser().resolve()
     if len(str(path)) > MAX_FILE_PATH_LENGTH:
@@ -55,7 +60,15 @@ def image_size(path: Path) -> tuple[int, int]:
         from PySide6.QtGui import QImageReader
     except ImportError:
         return (0, 0)
-    reader = QImageReader(str(path))
+    from taskfy.ui.image_utils import image_format
+
+    # By the content, because the name of the file says nothing of what is in it.
+    with path.open("rb") as file:
+        kind = image_format(file.read(16))
+    if not kind:
+        return (0, 0)
+    reader = QImageReader(str(path), kind.encode())
+    reader.setAutoDetectImageFormat(False)
     size = reader.size()
     if not size.isValid():
         return (0, 0)

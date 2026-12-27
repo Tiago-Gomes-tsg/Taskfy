@@ -336,7 +336,7 @@ class SettingsPage(QWidget):
         self._tone_wait.stop()
         for box, key, default in self._switches:
             box.setChecked(settings.get_bool(key, default))
-        self.lead_minutes.setValue(int(settings.get("notifications.lead_minutes", "15") or 15))
+        self.lead_minutes.setValue(min(24 * 60, settings.get_int("notifications.lead_minutes", 15)))
         self._loading = False
         self._refresh_lists()
 

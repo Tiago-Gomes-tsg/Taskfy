@@ -32,7 +32,7 @@ export function parseXml(text) {
 export const childrenOf = (element, name) => [...element.children].filter((child) => child.localName === name)
 export const textIn = (element, name) => (childrenOf(element, name)[0]?.textContent ?? '').split(/\s+/).filter(Boolean).join(' ')
 
-const isLocal = (host) => /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || host === 'localhost' || host.endsWith('.local') || !host.includes('.')
+const isLocal = (host) => (/^\d+(\.\d+){3}$/.test(host) && /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) || host === 'localhost' || host.endsWith('.local') || !host.includes('.')
 
 /** Completa o que foi colado. Servidores de casa raramente têm certificado, então ali o padrão é http. */
 export function completeUrl(text) {

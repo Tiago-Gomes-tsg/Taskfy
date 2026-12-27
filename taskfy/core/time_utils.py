@@ -47,9 +47,9 @@ def parse_iso(value: str | None) -> datetime | None:
 def to_local(value: str | None) -> datetime | None:
     try:
         parsed = parse_iso(value)
-    except ValueError:
+        return parsed.astimezone() if parsed else None
+    except (ValueError, OverflowError, OSError):  # Also the first and the last days of the calendar.
         return None
-    return parsed.astimezone() if parsed else None
 
 
 def local_day(value: str | None) -> date | None:
@@ -84,6 +84,15 @@ def format_moment(value: str | None, *, fallback: str = "", now: datetime | None
         return fallback
     text = format_day(moment.date(), now.date() if now else None)
     return text if is_whole_day(moment) else f"{text}, {moment:%H:%M}"
+
+
+def format_due(task) -> str:
+    """The date of a task as people see it. One for the whole day that has a time to begin shows that time."""
+    due = to_local(task.due_datetime or task.end_datetime)
+    begin = to_local(task.start_datetime)
+    if due and begin and is_whole_day(due) and begin.date() == due.date():
+        return format_moment(task.start_datetime)
+    return format_moment(task.due_datetime or task.end_datetime)
 
 
 def format_absolute(value: str | None) -> str:

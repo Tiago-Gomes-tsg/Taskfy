@@ -7,6 +7,7 @@ that is not understood is left out, and the conversation still continues with al
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from collections.abc import Callable, Iterator
@@ -15,11 +16,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-LISTED = 60
+LISTED = 500
 HEAD_LINES = 400
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 # What programs add around what the person wrote.
 _ADDED = re.compile(r"<(system-reminder|command-message|local-command-\w+)\b[^>]*>.*?</\1>", re.DOTALL)
+# In the threads of a claude.ai project, what the person wrote comes inside a message of the program.
+_PROJECT = re.compile(r"\s*<(?:wake|relay|coordinator-relay|project_claude_message)\b")
+_PERSON = re.compile(
+    r"<(cited|message)\b(?=[^>]*\b(?:author=\"user\"|from=\"human\"))[^>]*>(.*?)</\1>", re.DOTALL
+)
+_NOTE = re.compile(r"<note>(.*?)</note>", re.DOTALL)
 _COMMAND = re.compile(r"<command-name>(.*?)</command-name>", re.DOTALL)
 
 
@@ -69,7 +76,10 @@ class ClaudeSessions:
             for block in content if isinstance(content, list) else []:
                 if not isinstance(block, dict):
                     continue
-                if block.get("type") == "text" and str(block.get("text") or "").strip():
+                given = block.get("input")
+                if isinstance(given, dict) and str(block.get("name")).endswith("__post_message") and given.get("text"):
+                    found.append(("agent", str(given["text"]).strip()))  # How it answers in a project.
+                elif block.get("type") == "text" and str(block.get("text") or "").strip():
                     found.append(("agent", str(block["text"]).strip()))
                 elif block.get("type") == "tool_use":
                     found.append(("tool", tool_title(str(block.get("name") or ""), block.get("input") or {})))
@@ -112,7 +122,7 @@ def _lines(path: Path, limit: int = 0) -> Iterator[dict]:
 
 
 def _written(item: dict) -> str:
-    if item.get("isMeta") or item.get("isCompactSummary"):
+    if item.get("isCompactSummary"):
         return ""
     content = (item.get("message") or {}).get("content")
     if isinstance(content, list):
@@ -120,14 +130,25 @@ def _written(item: dict) -> str:
             str(block.get("text") or "") for block in content if isinstance(block, dict) and block.get("type") == "text"
         )
     text = str(content or "")
+    if _PROJECT.match(text):
+        return "\n\n".join(html.unescape(found[1]).strip() for found in _PERSON.findall(text))
+    if item.get("isMeta"):
+        return ""
     if command := _COMMAND.search(text):
         return command[1].strip()
     text = _ADDED.sub("", text).strip()
     return "" if text.startswith("<") else text
 
 
+def _note(item: dict) -> str:
+    """What the coordinator of a project asked, for a thread that the person did not write in."""
+    content = (item.get("message") or {}).get("content")
+    found = _NOTE.search(content if isinstance(content, str) else json.dumps(content, ensure_ascii=False))
+    return html.unescape(found[1].replace("\\n", " ")).strip() if found else ""
+
+
 def _about(path: Path, moment: float) -> Session | None:
-    title = folder = ""
+    title = folder = note = ""
     for item in _lines(path, HEAD_LINES):
         if str(item.get("entrypoint") or "").startswith("sdk"):
             return None  # Started by a program, as Taskfy does.
@@ -135,6 +156,9 @@ def _about(path: Path, moment: float) -> Session | None:
         if item["type"] == "user" and (text := _written(item)):
             title = " ".join(text.split())[:120]
             break
+        if item["type"] == "user" and not note:
+            note = " ".join(_note(item).split())[:120]
+    title = title or note
     if not title:
         return None
     when = datetime.fromtimestamp(moment, UTC).isoformat(timespec="seconds")

@@ -1,6 +1,8 @@
 // Os dados do celular: os mesmos registros que os computadores trocam entre si.
 // Entre duas versões de um registro vale a mais recente, como em taskfy/link/sync.py.
 
+import { copyPath, keyOf, wouldLose } from './versoes.js'
+
 const DATABASE = 'taskfy'
 const listeners = new Set()
 const records = new Map()
@@ -82,8 +84,9 @@ export function onChange(listener) {
 const tell = (source) => listeners.forEach((listener) => listener(source))
 
 function tick() {
-  const [moment, counter] = get('clock', '0000000000000-0000').split('-').map(Number)
+  let [moment, counter] = get('clock', '0000000000000-0000').split('-').map(Number)
   const now = Date.now()
+  if (moment > now + MOST_AHEAD) moment = 0 // Veio de um aparelho com o relógio errado, em uma versão antiga.
   let next = now > moment ? [now, 0] : [moment, counter + 1]
   if (next[1] > 9999) next = [next[0] + 1, 0]
   const clock = `${String(next[0]).padStart(13, '0')}-${String(next[1]).padStart(4, '0')}`
@@ -110,7 +113,8 @@ function put(record) {
 export async function saveAll(items) {
   const now = utcNow()
   const changed = items.map(([uid, kind, changes]) => {
-    const before = uid ? records.get(uid) : null
+    const old = uid ? records.get(uid) : null
+    const before = old?.deleted ? null : old
     const { uid: _uid, ...values } = changes
     const data = { ...(before ? before.data : { created_at: now }), updated_at: now, ...values }
     const id = uid ?? hex(16)
@@ -127,7 +131,7 @@ export async function erase(...uids) {
   const changed = uids
     .map((uid) => records.get(uid))
     .filter((record) => record && !record.deleted)
-    .map((record) => put({ ...record, version: tick(), deleted: true }))
+    .map((record) => put({ ...record, version: tick(), deleted: true, data: {} }))
   await write(changed, ['seq', 'clock'])
   tell('here')
 }
@@ -152,6 +156,9 @@ export function list(kind) {
 }
 
 const VERSION = /^\d{13}-\d{4}-[0-9a-f]{32}$/
+// Quanto os relógios de dois aparelhos podem discordar. Um registro do futuro venceria toda edição feita depois.
+const MOST_AHEAD = 24 * 60 * 60 * 1000
+const ahead = (version) => Number(version.slice(0, 13)) > Date.now() + MOST_AHEAD
 
 export async function apply(incoming) {
   if (!Array.isArray(incoming)) throw new Error('O outro aparelho enviou dados inválidos.')
@@ -162,13 +169,23 @@ export async function apply(incoming) {
     }
   }
   const changed = new Map()
+  const lost = []
   for (const { uid, kind, version, data, deleted } of incoming) {
     const before = records.get(uid)
-    if (before && before.version >= version) continue
+    if (ahead(version) || (before && before.version >= version && !ahead(before.version))) continue
+    if (before && before.kind !== kind) continue
+    if (kind === 'note' && before && !before.deleted && wouldLose(before.data, data)) lost.push(before.data)
     if (version.slice(0, 18) > get('clock', '')) meta.set('clock', version.slice(0, 18))
-    changed.set(uid, put({ uid, kind, version, data: takeText(uid, data), deleted }))
+    changed.set(uid, put({ uid, kind, version, data: deleted ? {} : takeText(uid, data), deleted }))
   }
   if (!changed.size) return false
+  // Uma nota escrita aqui sem conhecer a que chegou vira outra nota. Nada do que foi escrito se perde.
+  for (const old of lost) {
+    const path = copyPath(old.path, old.hash)
+    const uid = await uidOf('note', '', keyOf(path))
+    if (records.has(uid)) continue
+    changed.set(uid, put({ uid, kind: 'note', version: tick(), deleted: false, data: { ...old, key: keyOf(path), path, before: [], deleted_at: null } }))
+  }
   await write([...changed.values()], ['seq', 'clock'])
   tell('other')
   return true
@@ -181,7 +198,7 @@ export async function changesSince(position, limit = 1000, size = 4_000_000) {
   let total = 0
   for (const { uid, kind, version, deleted, data } of rows.slice(0, limit)) {
     const passages = kind === 'source' && !deleted ? await textOf(uid) : null
-    total += passages?.reduce((sum, [text]) => sum + text.length, 0) ?? 0
+    total += passages?.reduce((sum, [text]) => sum + text.length, 0) ?? data.text?.length ?? data.image?.length ?? 0
     if (batch.length && total > size) break
     batch.push({ uid, kind, version, deleted, data: passages ? { ...data, passages } : data })
   }

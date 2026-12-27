@@ -76,7 +76,7 @@ class ControlDoor(Door):
         self.link = services.link
         self.audio = audio
         self._programs: dict[str, dict] = {}
-        self._waiting = ""
+        self._waiting = self._asker = ""
         self._until = 0.0
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -185,9 +185,16 @@ class ControlDoor(Door):
             raise ValidationError("Este computador não conhece esta ação. Atualize o Taskfy dele.")
         return self.state()
 
+    def _still_may(self) -> bool:
+        """The person may have turned the control off, or removed the device, in the meantime."""
+        return self._asker == AGENT or (
+            self.allowed() and any(peer.device_id == self._asker for peer in self.link.devices())
+        )
+
     def _power(self, action: str, device_id: str) -> None:
         if action not in control.power_actions():
             raise ValidationError("Este computador não aceita esta ação.")
+        self._asker = device_id
         if action not in WAITED:
             self._soon_action = action
             self._soon.start()  # The answer leaves before the computer stops.
@@ -213,10 +220,12 @@ class ControlDoor(Door):
     def _finish(self) -> None:
         action = self._waiting
         self.cancel()
-        self._do(action)
+        if self._still_may():
+            self._do(action)
 
     def _finish_soon(self) -> None:
-        self._do(self._soon_action)
+        if self._still_may():
+            self._do(self._soon_action)
 
     def _do(self, action: str) -> None:
         try:

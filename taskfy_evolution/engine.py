@@ -162,7 +162,22 @@ class Engine:
         self._set("monthly_tokens", max(0, int(tokens)), "Você mudou o teto de uso.")
 
     def set_repository(self, address: str) -> None:
-        self._set("repository", address.strip())
+        address = address.strip()
+
+        def change(state: dict) -> None:
+            for item in state["items"]:
+                # What came from the address before is not wanted any more.
+                old = item.get("kind") == "repository" and item.get("address") != address
+                if old and item["status"] in {"idea", "failed", "waiting"}:
+                    item.update(status="refused", at=now(), note="O endereço do repositório mudou.")
+
+        self._set("repository", address)
+        self.store.update(change)
+        self._tell()
+
+    def _still_wanted(self, item: dict) -> None:
+        if item.get("kind") == "repository" and item.get("address") != self.state()["settings"]["repository"]:
+            raise EvolutionError("Esta atualização veio de um endereço que não é mais o do repositório.")
 
     def add_idea(self, text: str) -> int:
         text = text.strip()[:4000]
@@ -391,7 +406,7 @@ class Engine:
     def find_errors(self) -> int:
         """Turn errors from the log into ideas, without the messages, which may carry the user's data."""
         added = 0
-        for signature, frames, times in read_errors(self.host.logs):
+        for signature, frames, times in read_errors(self.host.logs, self._has_line):
             if signature in self.state()["seen"]:
                 continue
             self.store.update(lambda s, name=signature: s["seen"].append(name))
@@ -400,6 +415,9 @@ class Engine:
             self._add("erro", f"Corrigir {error} em {place}", text, why=f"Este erro aconteceu {times} vez(es) no uso.")
             added += 1
         return added
+
+    def _has_line(self, path: str, line: int) -> bool:
+        return 0 < line <= self.source.lines(self._current(), path)
 
     def check_updates(self, automatic: bool = False) -> None:
         self._start("Procurando atualizações", self._check_updates, automatic=automatic)
@@ -445,7 +463,11 @@ class Engine:
                 self.store.update(lambda s: (s["seen"].append(mark), add_event(s, "info", text)))
             return 0
         return self._note_update(
-            f"taskfy {version}", f"Atualizar o Taskfy para {version}", kind="repository", commit_to_join=commit
+            f"taskfy {version} de {address}",
+            f"Atualizar o Taskfy para {version}",
+            kind="repository",
+            commit_to_join=commit,
+            address=address,
         )
 
     # Making a change
@@ -457,6 +479,7 @@ class Engine:
         self._start("Preparando a cópia do código", lambda work: self._improve(work, item), item=item_id, automatic=automatic)
 
     def _improve(self, work: Work, item: dict) -> None:
+        self._still_wanted(item)
         self._edit(item["id"], status="working", note="")
         kind = item.get("kind", "")
         if kind == "program":
@@ -475,7 +498,12 @@ class Engine:
                 self._edit(item["id"], status="installed", note="A versão nova já tem tudo.")
                 return
             # Code that Claude did not write now: it was approved before, or comes from the user's own repository.
-            reasons = [] if kind == "carry" else ["vem do seu repositório"]
+            reasons = []
+            if kind == "repository":
+                _text, added, removed = self.source.diff()
+                verdict = guards.review(changes, added + removed)
+                reasons = ["vem do seu repositório", *verdict.reasons]
+                reasons += [f"muda partes travadas ({len(verdict.locked)})"] if verdict.locked else []
             self._test_and_propose(work, item, item["title"], item["why"], reasons)
             return
         self._write(work, item)
@@ -498,6 +526,8 @@ class Engine:
                 raise EvolutionError(f"Nada foi mudado. {why}"[:400])
             _text, added, removed = self.source.diff()
             verdict = guards.review(changes, added + removed)
+            if verdict.locked:
+                raise EvolutionError("A mudança mexe em partes travadas, então foi descartada.")
             if verdict.reasons:
                 # It is not even tested before the user looks: a test runs the code.
                 self._propose(item, title, why, verdict.reasons, tested=False)
@@ -511,13 +541,12 @@ class Engine:
         raise EvolutionError("Os testes falharam três vezes, então a mudança foi descartada.")
 
     def _test_and_propose(self, work: Work, item: dict, title: str, why: str, reasons: list[str]) -> None:
-        free = self.state()["settings"]["free"]
-        if reasons and not free:
+        if reasons:  # Also in the free mode: this code was not written here.
             self._propose(item, title, why, reasons, tested=False)
             return
         if problem := self._test(work):
             raise EvolutionError(f"Os testes falharam. {problem.splitlines()[-1][:300]}")
-        self._propose(item, title, why, [], tested=True)
+        self._propose(item, title, why, reasons, tested=True)
         self._install_if_free(work, item["id"])
 
     def _propose(self, item: dict, title: str, why: str, reasons: list[str], *, tested: bool) -> None:
@@ -537,10 +566,13 @@ class Engine:
 
     def _install_if_free(self, work: Work, item_id: int) -> None:
         if self.state()["settings"]["free"]:
-            self._install(work, item_id)
+            self._install(work, item_id, approved=False)
         else:
-            item = find(self.state()["items"], item_id)
-            self._tell("waiting", item["title"])
+            self._leave_waiting(item_id)
+
+    def _leave_waiting(self, item_id: int) -> None:
+        self._edit(item_id, status="waiting")
+        self._tell("waiting", find(self.state()["items"], item_id)["title"])
 
     def _update_program(self, work: Work, item: dict) -> None:
         if work.automatic and not self.state()["settings"]["free"]:
@@ -627,6 +659,7 @@ class Engine:
                 timeout=TEST_SECONDS,
                 stop=work.stop,
             )
+        self.source.sweep()
         if result.code == 0:
             return ""
         return result.output.strip()[-6000:] or f"Os testes fecharam com o código {result.code}."
@@ -640,6 +673,7 @@ class Engine:
         self._start("Instalando a melhoria", lambda work: self._approve(work, item), item=item_id)
 
     def _approve(self, work: Work, item: dict) -> None:
+        self._still_wanted(item)
         self._edit(item["id"], status="working")
         tested = item["tested"]
         current = self._current()
@@ -660,9 +694,9 @@ class Engine:
                 self._edit(item["id"], commit="")
                 raise EvolutionError(f"Os testes falharam, então ela não foi instalada. {problem.splitlines()[-1][:300]}")
             self._edit(item["id"], tested=True)
-        self._install(work, item["id"])
+        self._install(work, item["id"], approved=True)
 
-    def _install(self, work: Work, item_id: int) -> None:
+    def _install(self, work: Work, item_id: int, *, approved: bool) -> None:
         item = find(self.state()["items"], item_id)
         self._edit(item_id, status="working")
         self._doing(work, "Guardando uma cópia dos seus dados")
@@ -679,7 +713,9 @@ class Engine:
         finally:
             shutil.rmtree(partial, ignore_errors=True)
 
-        def change(state: dict) -> None:
+        def change(state: dict) -> bool:
+            if not approved and not state["settings"]["free"]:
+                return False  # The person turned the free mode off while this was being made.
             state["versions"].append(
                 {
                     "id": version_id,
@@ -694,8 +730,12 @@ class Engine:
             activate(state, version_id)
             find(state["items"], item_id).update(status="installed", version=version_id, at=now(), note="")
             add_event(state, "ok", f"Instalada: {item['title']}. Vale quando o Taskfy abrir de novo.")
+            return True
 
-        self.store.update(change)
+        if not self.store.update(change):
+            shutil.rmtree(folder, ignore_errors=True)
+            self._leave_waiting(item_id)
+            return
         self._forget_old_versions()
         self._tell("installed", item["title"])
 
@@ -790,12 +830,21 @@ def _read_ideas(text: str) -> list[dict[str, str]]:
     return [{key: str(row.get(key) or "").strip()[:2000] for key in wanted} for row in rows[:4]]
 
 
-_FRAME = re.compile(r'^\s+File ".*?[\\/](taskfy[\\/][\w\\/]+\.py)", line (\d+), in (\S+)')
-_ERROR = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Interrupt|Exit|Warning))\b")
+# Part of the log is written by others. Only what can be nothing else than a place in the code is taken from it.
+_FRAME = re.compile(
+    r'^\s+File ".*?[\\/](taskfy[\\/][\w\\/]{1,120}\.py)", line (\d{1,6}), in ([A-Za-z_]\w{0,60}|<(?:module|lambda|\w{4,8}comp|genexpr)>)$'
+)
+_ERROR = re.compile(r"^((?:[A-Za-z_]\w{0,40}\.){0,6}[A-Za-z_]\w{0,40}(?:Error|Exception|Interrupt|Exit|Warning))\b")
+MOST_FRAMES = 15
 
 
-def read_errors(logs: Path | None) -> list[tuple[str, list[str], int]]:
-    """Errors of the log: what and where, the frames of Taskfy, and how many times. Never the messages."""
+def read_errors(
+    logs: Path | None, exists: Callable[[str, int], bool] = lambda _path, _line: True
+) -> list[tuple[str, list[str], int]]:
+    """Errors of the log: what and where, the frames of Taskfy, and how many times. Never the messages.
+
+    `exists` tells whether the code has that line in that file.
+    """
     try:
         with (logs / "taskfy.log").open("rb") as file:
             file.seek(max(0, file.seek(0, 2) - LOG_READ))
@@ -810,7 +859,9 @@ def read_errors(logs: Path | None) -> list[tuple[str, list[str], int]]:
         elif frames is None:
             continue
         elif match := _FRAME.match(line):
-            frames.append(f"{match[1].replace(chr(92), '/')}, linha {match[2]}, em {match[3]}")
+            path = match[1].replace(chr(92), "/")
+            if len(frames) < MOST_FRAMES and exists(path, int(match[2])):
+                frames.append(f"{path}, linha {match[2]}, em {match[3]}")
         elif match := _ERROR.match(line):
             if frames:
                 place = frames[-1].split(",")[0].rsplit("/", 1)[-1]

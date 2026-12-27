@@ -139,9 +139,9 @@ export const row = ({ name, picture, title, detail, end, onclick, color }) =>
     end)
 
 /** A capa de um título de um site. Ela só é pedida quando chega perto da tela. */
-export function cover(url, login, name = 'book') {
+export function cover(url, login, name = 'book', home) {
   const place = h('span', { class: 'capa', 'aria-hidden': 'true' }, icon(name))
-  if (url) near.set(place, { url, login }), watcher.observe(place)
+  if (url) near.set(place, { url, login, home }), watcher.observe(place)
   return place
 }
 const near = new WeakMap()
@@ -193,9 +193,9 @@ export function sheet(title, ...content) {
   return { dialog, close }
 }
 
-export function confirm(title, text, action) {
+export function confirm(title, text, action, ...more) {
   return new Promise((resolve) => {
-    const { dialog, close } = sheet(title, h('p', {}, text),
+    const { dialog, close } = sheet(title, h('p', { class: 'text-break' }, text), ...more,
       h('div', { class: 'acoes' }, button('Cancelar', () => close()),
         button(action, () => { resolve(true); close() }, { kind: 'danger' })))
     dialog.addEventListener('close', () => resolve(false))

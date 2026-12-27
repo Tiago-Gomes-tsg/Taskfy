@@ -5,10 +5,12 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Enumeration;
@@ -64,17 +66,44 @@ final class Internet {
     }
 
     /**
+     * Um site da internet pode mandar o Taskfy a qualquer endereço, também com um desvio ou um nome que aponta para a
+     * rede de casa. Só o computador que a pessoa escreveu, em `casa`, pode ser um particular.
+     */
+    private static void conferir(URL url, String casa) throws IOException {
+        if (casa != null && endereco(casa).getHost().equalsIgnoreCase(url.getHost())) return;
+        InetAddress[] found;
+        try {
+            found = InetAddress.getAllByName(url.getHost());
+        } catch (UnknownHostException error) {
+            return; // A conexão dirá que não achou.
+        }
+        for (InetAddress address : found) {
+            if (particular(address)) throw new IOException("O site apontou para um endereço da sua rede, e o Taskfy não abriu.");
+        }
+    }
+
+    static boolean particular(InetAddress address) {
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress() || address.isSiteLocalAddress() || address.isMulticastAddress()) return true;
+        byte[] part = address.getAddress();
+        int first = part[0] & 255;
+        if (part.length == 16) return (first & 0xfe) == 0xfc;
+        // 100.64.0.0/10 é também o Tailscale.
+        return first == 0 || first >= 240 || (first == 100 && (part[1] & 0xc0) == 64);
+    }
+
+    /**
      * Abre um endereço e segue os desvios. `autorizacao` vai só ao primeiro endereço, e a senha de `acesso` só ao
-     * servidor dela. Quem chama fecha com disconnect().
+     * servidor dela. `casa` é o endereço que a pessoa escolheu, quando este veio das respostas dele. Quem chama fecha com disconnect().
      */
     static HttpURLConnection abrir(String address, Acesso acesso, String autorizacao, String corpo, String trecho) throws IOException {
-        return abrir(address, acesso, autorizacao, corpo, trecho, false);
+        return abrir(address, acesso, autorizacao, corpo, trecho, false, address);
     }
 
     /** Com `compactado`, o site pode responder menor. Quem chama lê com conteudo(). */
-    static HttpURLConnection abrir(String address, Acesso acesso, String autorizacao, String corpo, String trecho, boolean compactado) throws IOException {
+    static HttpURLConnection abrir(String address, Acesso acesso, String autorizacao, String corpo, String trecho, boolean compactado, String casa) throws IOException {
         URL url = endereco(address);
         for (int desvios = 0; desvios < 8; desvios++) {
+            conferir(url, casa);
             HttpURLConnection connection = (HttpURLConnection) url.openConnection();
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(15000);

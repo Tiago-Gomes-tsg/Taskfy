@@ -59,6 +59,8 @@ public class TelaService extends Service {
     static volatile Aviso aviso;
     /** O nome do computador que está vendo, ou vazio. */
     static volatile String vendo = "";
+    static volatile String impressao = "";
+    static volatile boolean mostrando;
 
     private final Object trava = new Object();
     private HandlerThread fila;
@@ -79,7 +81,7 @@ public class TelaService extends Service {
     }
 
     static void parar(Context context) {
-        if (!vendo.isEmpty()) context.startService(new Intent(context, TelaService.class).setAction(PARAR));
+        if (mostrando) context.startService(new Intent(context, TelaService.class).setAction(PARAR));
     }
 
     @Override
@@ -128,6 +130,8 @@ public class TelaService extends Service {
     private void abrir() {
         ligada = true;
         vendo = nome;
+        impressao = destino.optString("fingerprint");
+        mostrando = true;
         fila = new HandlerThread("tela");
         fila.start();
         mao = new Handler(fila.getLooper());
@@ -278,7 +282,10 @@ public class TelaService extends Service {
         try (InputStream input = Conexao.corpo(connection)) {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
-            for (int count; (count = input.read(buffer)) >= 0; ) output.write(buffer, 0, count);
+            for (int count; (count = input.read(buffer)) >= 0; ) {
+                output.write(buffer, 0, count);
+                if (output.size() > 100_000) return false;
+            }
             if (connection.getResponseCode() >= 400) return false;
             return new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8)).optBoolean("go");
         } catch (JSONException error) {
@@ -292,6 +299,8 @@ public class TelaService extends Service {
             was = ligada;
             ligada = false;
             vendo = "";
+            impressao = "";
+            mostrando = false;
             if (nova != null) nova.close();
             nova = null;
             if (espelho != null) espelho.release();

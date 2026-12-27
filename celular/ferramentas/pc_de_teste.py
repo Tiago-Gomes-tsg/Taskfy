@@ -11,12 +11,14 @@ import time
 import wave
 import zipfile
 from dataclasses import asdict, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from threading import Event, Thread
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import cronograma_de_teste  # noqa: E402
 
 from taskfy.app.bootstrap import build_services  # noqa: E402
 from taskfy.app.config import AppConfig  # noqa: E402
@@ -26,8 +28,11 @@ from taskfy.core.quick_add import parse_quick_task  # noqa: E402
 from taskfy.core.services.briefing_service import agenda_text, mail_text, weather_text  # noqa: E402
 from taskfy.core.services.github_service import read_alerts, read_projects, read_tasks  # noqa: E402
 from taskfy.core.services.money_service import next_due  # noqa: E402
-from taskfy.core.statement import parse_cents, read_statement  # noqa: E402
+from taskfy.core.services.rates_service import read as read_rate  # noqa: E402
+from taskfy.core.services.worth_service import held_text  # noqa: E402
+from taskfy.core.statement import parse_cents, read_statement, typed_amount  # noqa: E402
 from taskfy.core.time_utils import local_now  # noqa: E402
+from taskfy.core.vault_text import parse, toggle_task  # noqa: E402
 from taskfy.integrations.agents import events  # noqa: E402
 from taskfy.integrations.forecast import read  # noqa: E402
 from taskfy.integrations.google.calendar_service import period, read_event  # noqa: E402
@@ -157,12 +162,12 @@ class FakeAgent:
         self.emit(events.Started("sessao"))
         self.emit(events.ToolStarted("t1", "Ler: notas.txt", "file_path: notas.txt"))
         self.emit(events.ToolFinished("t1", True, "Comprar pão"))
-        options = (events.Option("allow", "Permitir"), events.Option("deny", "Recusar", allow=False))
+        options = (events.Option("allow", "Permitir"), events.Option("always", "Permitir nesta conversa"), events.Option("deny", "Recusar", allow=False))
         self.emit(events.TextDelta("Vou apagar"))
         self.emit(events.PermissionAsked("p1", "Executar comando: rm notas.txt", "rm notas.txt", options))
 
     def answer(self, _request: str, option: str, _answers=None) -> None:
-        done = "**Pronto**, apaguei `notas.txt`." if option == "allow" else "Tudo bem, não apaguei."
+        done = "**Pronto**, apaguei `notas.txt`." if option in ("allow", "always") else "Tudo bem, não apaguei."
         text = f"{done}\n\n## O que sobrou\n\n1. Rever as tarefas\n2. Fechar o mês\n\n```\nls -la\n```"
         self.emit(events.TextBlock(text))
         self.emit(events.TurnFinished((events.Tokens("modelo", 900, 120),)))
@@ -368,13 +373,49 @@ def start_phone(services, app) -> None:
     app.phone.said.connect(lambda text, address: app.said.append([text, address]))
 
 
+class FakeHelper:
+    """O acesso completo de mentira. Confere a assinatura do celular, como o verdadeiro, e só anota o que faria."""
+
+    on = False
+
+    def __init__(self):
+        self.key, self.done = "", []
+
+    def ask(self, question: dict) -> tuple[dict, bytes]:
+        answer = {"full": "um desafio"}
+        if question["do"] == "mao":
+            answer |= {"done": True} if self._valid(question) else {"refused": True}
+        return answer, b""
+
+    def _valid(self, question: dict) -> bool:
+        import base64
+
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec, utils
+
+        point, sign = base64.b64decode(self.key), base64.b64decode(question["sign"])
+        key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\4" + point)
+        message = f"taskfy-acesso-1\num desafio\n{question['count']}\n{question['text']}".encode()
+        pair = utils.encode_dss_signature(int.from_bytes(sign[:32], "big"), int.from_bytes(sign[32:], "big"))
+        try:
+            key.verify(pair, message, ec.ECDSA(hashes.SHA256()))
+        except InvalidSignature:
+            return False
+        self.done += [event["do"] for event in json.loads(question["text"])["events"]]
+        return True
+
+    def close(self) -> None:
+        pass
+
+
 def start_remote(services, app) -> None:
     """A tela ao vivo de mentira: nada aqui vê a tela, mexe no mouse, digita nem ouve este computador."""
     import numpy as np
     from PySide6.QtGui import QGuiApplication
 
-    from taskfy.integrations.system import hands, loopback, screen
-    from taskfy.ui.screen_remote import ScreenDoor
+    from taskfy.integrations.system import full_access, hands, loopback, screen
+    from taskfy.ui.screen_remote import KEYS, ScreenDoor
 
     down, across = np.mgrid[0:720, 0:1280]
     picture = np.stack([across // 6, down // 4, (across + down) // 8 + 40, across * 0 + 255], axis=2).astype(np.uint8)
@@ -421,12 +462,17 @@ def start_remote(services, app) -> None:
     screen.cursor = lambda: (640, 180)
     screen.out_of_reach = screen.front_is_administrator = lambda: False
     screen.stay_awake = lambda: None
-    screen.Grabber, loopback.Listener, hands.send = Grabber, Listener, send
+    screen.pointer = lambda: "arrow"
+    screen.open_grabber, loopback.Listener, hands.send = Grabber, Listener, send
     hands._whole_desktop = lambda: (0, 0, 1920, 720)
     hands._swapped = lambda: False
+    app.full = FakeHelper()
+    full_access.state = lambda: full_access.State(app.full.on, True, True, app.remote._read(KEYS) if app.full.on else {})
+    full_access._Pipe.open = lambda: app.full
     app.remote = ScreenDoor(services)
-    app.remote.sign.tell = lambda _name, _controls: None
+    app.remote.sign.tell = lambda _name, _controls, _listens=False: None
     app.remote.sign.show = lambda: None
+    app.remote.asking.show = lambda: None
     app.shown = []
     app.remote.phone_showed.connect(lambda _device, _name, image: app.shown.append([image.width(), image.height()]))
     app.clipboard = QGuiApplication.clipboard
@@ -443,6 +489,10 @@ def remote_command(services, app, value) -> object:
             app.remote.stop()
         elif name == "again":
             app.remote._closed_until.clear()
+        elif name == "answer":
+            app.remote._answer(*values)
+        elif name == "fall":
+            app.remote._end(app.remote.session, back=True)
         elif name == "stop_phone":
             app.remote.stop_phone(device)
         elif name == "copy":
@@ -454,12 +504,23 @@ def remote_command(services, app, value) -> object:
     if name == "touched":
         touched, app.touched[:] = list(app.touched), []
         return touched
+    if name == "full":
+        from taskfy.link.signing import number_of
+        from taskfy.ui.screen_remote import KEYS
+
+        app.full.on, app.full.key = bool(values[0]), app.remote._read(KEYS).get(device, "")
+        return number_of(app.full.key)
+    if name == "full_done":
+        done, app.full.done = app.full.done, []
+        return done
     if name == "shown":
         shown, app.shown[:] = list(app.shown), []
         return shown
+    if name == "asking":
+        return app.remote._asked is not None
     if name == "open":
         return app.remote.session is not None
-    return app.remote._here(work)(None).get("answer")
+    return app.remote._in_interface(lambda: work(None)).get("answer")
 
 
 def phone_command(app, value) -> object:
@@ -511,6 +572,23 @@ def start_agent(services, app):
     (outside / "11111111-2222-3333-4444-555555555555.jsonl").write_text(
         "\n".join(json.dumps(line, separators=(",", ":")) for line in lines), encoding="utf-8"
     )
+    (outside / "11111111-2222-3333-4444-555555555556.jsonl").write_text(
+        '{"type":"user","cwd":"","message":{"content":"Revise os textos"}}\n'
+        '{"type":"assistant","message":{"content":[{"type":"text","text":"Revisei."}]}}', encoding="utf-8"
+    )
+    soon = (datetime.now().astimezone() + timedelta(hours=2)).isoformat(timespec="seconds")
+    service.keep_limits((events.Limit("five_hour", 91, soon, "warning"), events.Limit("seven_day", 12, soon)), everything=True)
+    service.set_start_mode("auto")
+    from taskfy.integrations.agents.servers import read_list
+
+    servers = {item.name: item for item in read_list(
+        "claude.ai Gmail: https://gmailmcp.example/mcp - ✔ Connected\ngithub: https://api.example/mcp (HTTP) - ! Needs authentication"
+    )}
+    service.servers.list = lambda: list(servers.values())
+    service.servers.add_address = lambda name, address, header="": servers.update(
+        {item.name: item for item in read_list(f"{name}: {address} - ✔ Connected")}
+    )
+    service.servers.remove = servers.pop
     service.save_project(None, "Site da escola", "", "Responda curto")
     found = {
         "a@loja": Plugin("a@loja", "notas", "loja", "Escreve notas", "1.0", installed=True, enabled=True),
@@ -537,6 +615,33 @@ def start_agent(services, app):
     service.plugins.change = change
     app.runner = AgentRunner(service)
     app.door = AgentDoor(services, app.runner)
+
+
+def notes_command(services, root: Path, action: str, *values) -> object:
+    agent = services.agent_service
+    if not agent.vault():
+        agent.use_vault(root / "notas", create=True)
+    vault = agent.vault()
+    if action == "write":
+        return vault.write(*values, "substituir")
+    if action == "remove":
+        return vault.remove(*values)
+    if action == "rename":
+        return vault.rename(*values)
+    if action == "search":
+        return [[hit.path, hit.line, hit.heading] for hit in vault.search(*values)]
+    if action == "backlinks":
+        return [[hit.path, hit.line] for hit in vault.backlinks(*values)]
+    if action == "parse":
+        found = parse(*values)
+        return [found.properties, [[item.level, item.text, item.line] for item in found.headings], found.links, found.tags]
+    if action == "toggle":
+        return toggle_task(*values)
+    if action == "brief":
+        return agent.memory.brief()
+    if action == "remember":
+        return agent.memory.remember(*values)
+    return {path: vault.exact(path) for path in vault.files()}
 
 
 def main() -> None:
@@ -569,6 +674,8 @@ def main() -> None:
                     [t.title, t.status, t.recurrence_rule]
                     for t in services.task_service.list_tasks()
                 ]
+            if command == "schedule":
+                return cronograma_de_teste.answer(services, value)
             if command == "devices":
                 return [[peer.name, peer.kind] for peer in link.devices()]
             if command == "remove":
@@ -587,6 +694,25 @@ def main() -> None:
                 book = services.notebook_service
                 notebook = next(n for n in book.list_notebooks() if n.name == value[0])
                 return [c.text for c in book.ask(notebook.id, value[1], Event()).citations]
+            if command == "notes":
+                return notes_command(services, root, *value)
+            if command == "course":
+                folder = root / "materiais" / value[0]
+                folder.mkdir(parents=True)
+                for name in value[1:]:
+                    (folder / name).write_bytes(name.encode() * 500)
+                services.material_service.choose(folder.parent)
+                link.scan_library()
+                services.material_service.scan()
+                return None
+            if command == "study":
+                materials = services.material_service
+                return {
+                    "materials": [[item.title, item.for_ai, item.seen_at is not None, item.stopped_at] for _name, items in materials.courses() for item in items],
+                    "kept": [path.name for path in materials.kept_from_ai()[1:]],
+                    "for_ai": [item.text for n in services.notebook_service.list_notebooks() for item in services.notebook_service.passages(n.id, for_ai=True)],
+                    "homework": [[item.title, item.status] for item in services.homework_service.items()],
+                }
             if command == "split":
                 return [[item.text, item.place] for item in split(value, "p. 1")]
             if command == "phone":
@@ -653,6 +779,26 @@ def main() -> None:
                 return [[[i.mark, i.day, i.title, i.cents, money.guess(i.title)] for i in found.lines], found.card, found.inverted]
             if command == "cents":
                 return [_try(parse_cents, item) for item in value]
+            if command == "typed":
+                return [typed_amount(*item) for item in value]
+            if command == "rates":
+                return [_try(lambda item: read_rate(json.dumps(item[0]), date.fromisoformat(item[1])), item) for item in value]
+            if command == "worth_add":
+                return services.worth_service.add(*value)
+            if command == "worth_move":
+                [place] = [item.place.id for item in services.worth_service.held() if item.place.name == value[0]]
+                return services.worth_service.save_move(place, *value[1:])
+            if command == "goal_put":
+                [goal] = [item.goal.id for item in money.goals() if item.goal.name == value[0]]
+                return money.put_in_goal(goal, *value[1:])
+            if command == "worth":
+                found = services.worth_service.worth()
+                return [
+                    [[item.place.name, item.place.bank, item.cents, item.put, held_text(item)] for item in found.held],
+                    [[item.name, item.cents] for item in found.loose], [found.kept, found.invested, found.goods, found.total],
+                    found.kinds, found.banks, found.history, found.change,
+                    [[item.day, item.cents, item.note] for goal in money.goals() for item in money.savings(goal.goal.id)],
+                ]
             if command == "next_due":
                 return [next_due(*item) for item in value]
             if command == "money_import":
@@ -687,6 +833,14 @@ def main() -> None:
                 return [
                     [[w.name, [exercise.name for _item, exercise in gym.items(w.id)]] for w in gym.workouts()],
                     sorted([item.weight, item.reps] for item in gym.gym.sets()),
+                ]
+            if command == "gym_more":
+                return [
+                    sorted([item.day, item.weight] for item in gym.gym.loads()),
+                    [len(photo) for photo in gym.photos().values()],
+                    {key: [value for _day, value in days] for key, days in services.body_service.history().items()},
+                    sorted(item.title for item in services.achievement_service.earned("gym")),
+                    [[item.title, item.progress_text] for item in services.achievement_service.waiting("gym")],
                 ]
             raise ValueError(command)
 

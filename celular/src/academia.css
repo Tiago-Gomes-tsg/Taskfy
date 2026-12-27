@@ -8,3 +8,8 @@
 .partes { gap: 6px; }
 .partes .opcao { flex: 1 0 auto; padding: 0 10px; }
 .recordes strong { font-size: 1.25rem; white-space: nowrap; }
+.foto { flex: none; width: 56px; height: 56px; padding: 0; overflow: hidden; background: var(--surface-3); border: 0; border-radius: 10px; }
+.foto img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.foto-grande { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; border-radius: 12px; }
+.medidas { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0 12px; align-items: end; }
+.progresso { display: block; width: 100%; height: 8px; margin: 6px 0; accent-color: var(--primary); }

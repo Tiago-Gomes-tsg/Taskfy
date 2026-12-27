@@ -30,6 +30,7 @@ from taskfy.ui.components.agent_eye import AgentEye
 from taskfy.ui.components.modal_overlay import ModalOverlay
 from taskfy.ui.components.widgets import Panel
 from taskfy.ui.themes import theme
+from taskfy.ui.utils.outside import plain_tip
 
 EVERYWHERE = "ui.eye"
 PLACE = "ui.eye_place"  # Where the user left it: two parts of a whole, from the top left.
@@ -166,12 +167,14 @@ class Companion(QFrame):
         state = self.state
         self._talking = state.state == WAITING or (state.source == "voice" and state.state != IDLE)
         wanted = self._talking or self.settings.get_bool(EVERYWHERE, True)
-        if not wanted or self._page_has_eye():
+        page = self.stack.currentWidget()
+        # Over the screen of another computer it would take the clicks that go there.
+        if not wanted or self._page_has_eye() or getattr(page, "shows_other_screen", False):
             self._watch.stop()
             self.hide()
             return
         text = f"{state.name}: {self.eye.text()}"
-        self.setToolTip(f"{text}. Clique para conversar, arraste para mudar de lugar.")
+        self.setToolTip(plain_tip(f"{text}. Clique para conversar, arraste para mudar de lugar."))
         self.setAccessibleName(f"{text}. Abrir a conversa")
         if self.property("talking") != self._talking:
             self.setProperty("talking", self._talking)

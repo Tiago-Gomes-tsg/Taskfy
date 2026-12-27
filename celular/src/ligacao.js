@@ -16,7 +16,8 @@ export const on = () => choices().keep && computers().length > 0
 
 /** O que a parte do Android precisa para falar com os computadores. */
 function forAndroid() {
-  const peers = computers().map(({ id, name, fingerprint, tokens, port, addresses }) => ({ id, name, fingerprint, tokens, port, addresses }))
+  const peers = computers().map(({ id, name, fingerprint, tokens, met, port, addresses, pairedAt }) => (
+    { id, name, fingerprint, tokens: [...tokens, ...Object.values(met ?? {})], port, addresses, pairedAt }))
   return { device: dados.get('device'), ...choices(), peers }
 }
 

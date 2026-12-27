@@ -15,12 +15,13 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from taskfy.core.errors import NotFoundError, TaskfyError, ValidationError
 from taskfy.core.models.entities import AgentMessage, AgentProject, AgentThread
-from taskfy.core.services.agent_service import MODES
+from taskfy.core.services.agent_service import FREE, MODES
 from taskfy.integrations.agents.engines import ENGINES
-from taskfy.integrations.agents.events import Command, Option, PermissionAsked, Question
+from taskfy.integrations.agents.events import Command, Limit, Option, PermissionAsked, Question
+from taskfy.integrations.agents.limits import name_of, warning
 from taskfy.integrations.agents.plugins import Plugin
 from taskfy.integrations.agents.profiles import MODELS, READING, AgentProfile
-from taskfy.integrations.agents.sessions import Session
+from taskfy.integrations.agents.sessions import LISTED, Session
 from taskfy.link.errors import LinkError
 from taskfy.ui.agent_runner import AgentRunner, Live
 from taskfy.ui.door import Door, number
@@ -30,6 +31,11 @@ ALLOWED = "agent.remote"
 SHOWN = 200  # Messages sent when a device opens a conversation.
 TEXT_LIMIT = 100_000
 DETAIL_LIMIT = 20_000
+ONLY_HERE = "O modo Livre só pode ser ligado no próprio computador."
+
+
+def _away_modes(service, engine: str) -> list[str]:
+    return [key for key in service.modes(engine) if key != FREE]
 
 
 class AgentDoor(Door):
@@ -45,6 +51,12 @@ class AgentDoor(Door):
         super().__init__(services.settings_service, parent)
         self.service = services.agent_service
         self.runner = runner
+        self._link = services.link
+        runner.device_may = self.device_may
+        self._installs_for = ""  # The device that asked for the plugins being installed.
+        self._watch = QTimer(self)
+        self._watch.setInterval(3000)
+        self._watch.timeout.connect(self._check_install)
         here, away = self._here, self._away
         for method, path, handler in (
             ("GET", "/agente", here(lambda request: self._overview())),
@@ -64,6 +76,9 @@ class AgentDoor(Door):
             ("GET", "/agente/perfis", away(self._profiles)),
             ("POST", "/agente/perfis", away(self._save_profile)),
             ("DELETE", "/agente/perfis/<id>", away(self._remove_profile)),
+            ("GET", "/agente/mcp", away(self._servers)),
+            ("POST", "/agente/mcp", away(self._add_server)),
+            ("DELETE", "/agente/mcp/<nome>", away(self._remove_server)),
             ("GET", "/agente/plugins", away(self._plugins)),
             ("POST", "/agente/plugins", away(self._change_plugin)),
             ("GET", "/agente/plugins/instalacao", away(self._installation)),
@@ -71,6 +86,21 @@ class AgentDoor(Door):
             ("DELETE", "/agente/plugins/instalacao", away(self._stop_installing)),
         ):
             services.link.routes.add(method, path, handler)
+
+    def device_may(self, device_id: str) -> bool:
+        return self.allowed() and self._link.store.peer(device_id) is not None
+
+    def _check_install(self) -> None:
+        if not self.service.plugins.progress()[0]:
+            self._watch.stop()
+        elif not self.device_may(self._installs_for):
+            self._watch.stop()
+            self.service.plugins.stop_installing()
+
+    def _watch_install(self, device_id: str) -> dict:
+        self._installs_for = device_id
+        self._watch.start()
+        return {}
 
     # What is seen
 
@@ -82,14 +112,16 @@ class AgentDoor(Door):
     def _overview(self) -> dict:
         service = self.service
         engines = [
-            {"key": key, "name": ENGINES[key].name, "models": service.offer(key)[0]}
+            {"key": key, "name": ENGINES[key].name, "models": service.offer(key)[0], "modes": _away_modes(service, key)}
             for key in service.installed_engines()
         ]
         return {
             "name": service.name(),
             "engines": engines,
             "engine": service.default_engine() if engines else "",
-            "modes": list(MODES.items()),
+            "modes": [(key, text) for key, text in MODES.items() if key != FREE],
+            "mode": service.start_mode(),
+            "limits": [asdict(item) | {"name": name_of(item), "warning": warning(item)} for item in service.plan_limits()],
             "projects": [asdict(item) for item in service.list_projects()],
             "agents": [{"id": item.id, "title": item.title} for item in service.list_profiles()],
             "threads": [self._thread(item) for item in service.list_threads()],
@@ -145,9 +177,11 @@ class AgentDoor(Door):
             thread = self.service.get_thread(number(data["thread"], "conversa"))
             if self.runner.busy(thread.id):
                 raise ValidationError("O agente ainda está trabalhando nesta conversa.")
-            self.runner.send(thread, text)
+            self.runner.send(thread, text, request.device_id)
             return {"thread": thread.id}
         engine, mode = str(data.get("engine") or ""), str(data.get("mode") or "ask")
+        if mode == FREE:
+            raise ValidationError(ONLY_HERE)
         if engine not in self.service.installed_engines() or mode not in MODES:
             raise ValidationError("Escolha uma IA que esteja conectada neste computador.")
         project = number(data["project"], "projeto") if data.get("project") else None
@@ -156,7 +190,7 @@ class AgentDoor(Door):
         model, agent = str(data.get("model") or "")[:200], str(data.get("agent") or "")
         thread = self.service.create_thread(project, engine, text, model, mode, agent)
         try:
-            self.runner.send(thread, text)
+            self.runner.send(thread, text, request.device_id)
         except TaskfyError:
             self.service.delete_thread(thread.id)
             raise
@@ -184,13 +218,15 @@ class AgentDoor(Door):
     def _edit(self, request) -> dict:
         thread = self.service.get_thread(number(request.params["id"], "conversa"))
         data = request.json()
+        if data.get("mode") == FREE != thread.mode:
+            raise ValidationError(ONLY_HERE)
         if "title" in data:
             self.service.rename_thread(thread.id, str(data["title"]))
         if "project_id" in data:
             self.runner.move(thread.id, number(data["project_id"], "projeto") if data["project_id"] else None)
         if "agent" in data:
             self.runner.set_agent(thread.id, str(data["agent"] or ""))
-        if data.get("mode") in MODES:
+        if data.get("mode") in self.service.modes(thread.engine) and data["mode"] != thread.mode:
             self.runner.set_mode(thread.id, data["mode"])
         if "model" in data:
             self.runner.set_model(thread.id, str(data["model"])[:200])
@@ -238,9 +274,27 @@ class AgentDoor(Door):
         return {"sessions": [asdict(item) for item in self.service.list_sessions()]}
 
     def _bring(self, request) -> dict:
-        thread = self.service.bring_session(str(request.json().get("id") or ""))
+        data = request.json()
+        wanted = data.get("ids") if isinstance(data.get("ids"), list) else [data.get("id")]
+        threads = self.service.bring_sessions([str(item or "") for item in wanted[:LISTED]])
         self._in_interface(lambda: self.runner.removed.emit() or {})
-        return {"thread": thread.id}
+        return {"thread": threads[0].id, "threads": [item.id for item in threads]}
+
+    # MCP servers. The ones that run a program, and the sign-ins, are only for who is at the computer.
+
+    def _servers(self, _request) -> dict:
+        return {"servers": [asdict(item) | {"title": item.title} for item in self.service.servers.list()]}
+
+    def _add_server(self, request) -> dict:
+        data = request.json()
+        self.service.servers.add_address(str(data.get("name") or ""), str(data.get("address") or ""))
+        self._use_new_plugins()
+        return {}
+
+    def _remove_server(self, request) -> dict:
+        self.service.servers.remove(request.params["nome"])
+        self._use_new_plugins()
+        return {}
 
     # Agents of the user
 
@@ -291,6 +345,7 @@ class AgentDoor(Door):
     def _install(self, request) -> dict:
         wanted = request.json().get("ids")
         self.service.plugins.install_all(map(str, wanted if isinstance(wanted, list) else ()), self._use_new_plugins)
+        self._in_interface(lambda: self._watch_install(request.device_id))
         return self._installation()
 
     def _stop_installing(self, _request) -> dict:
@@ -459,6 +514,19 @@ class RemoteComputer(QObject):
         found = next((item for item in self._data.get("engines", []) if item["key"] == engine), {})
         return [(value, name) for value, name in found.get("models", [])], self.commands(engine)
 
+    def modes(self, engine: str) -> dict[str, str]:
+        found = next((item for item in self._data.get("engines", []) if item["key"] == engine), {})
+        known = dict(self._data.get("modes") or [("ask", MODES["ask"])])
+        return {key: text for key, text in known.items() if key in found.get("modes", known)}
+
+    def start_mode(self, engine: str = "claude") -> str:
+        chosen = str(self._data.get("mode") or "ask")
+        return chosen if chosen in self.modes(engine) else "ask"
+
+    def plan_limits(self) -> list[Limit]:
+        shown = ("kind", "percent", "resets_at", "state")
+        return [Limit(*(item[key] for key in shown)) for item in self._data.get("limits", [])]
+
     def commands(self, engine: str) -> list[Command]:
         return self._commands.get(engine, [])
 
@@ -583,8 +651,10 @@ class RemoteComputer(QObject):
     def list_sessions(self) -> list[Session]:
         return [Session(**item) for item in self._ask("GET", "/agente/sessoes")["sessions"]]
 
-    def bring_session(self, session_id: str) -> int:
-        return int(self._ask("POST", "/agente/sessoes", {"id": session_id})["thread"])
+    def bring_sessions(self, session_ids: list[str]) -> list[int]:
+        # One that did not update yet only knows how to bring one.
+        answer = self._ask("POST", "/agente/sessoes", {"id": session_ids[0], "ids": session_ids})
+        return list(map(int, answer.get("threads") or [answer["thread"]]))
 
     def keep_attachment(self, name: str, data: bytes) -> str:
         return self._ask("POST", "/agente/anexo", {"name": name, "data": b64encode(data).decode()})["path"]

@@ -50,9 +50,18 @@
             </intent-filter>
         </receiver>
 
-        <!-- Aparecem em Compartilhar, no menu do texto e no painel rápido só com Copiar e colar ligado. -->
+        <!-- Lê o que está copiado. Só o próprio Taskfy abre. -->
         <activity
             android:name=".CopiarActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="@string/copiar"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Aparecem em Compartilhar, no menu do texto e no painel rápido só com Copiar e colar ligado. -->
+        <activity
+            android:name=".CompartilharActivity"
             android:enabled="false"
             android:excludeFromRecents="true"
             android:exported="true"

@@ -41,7 +41,9 @@ export function blocks(text) {
       index += 1
       continue
     }
-    const paragraph = []
+    // A primeira linha entra sempre, mesmo parecendo o começo de outra coisa. Sem isso a leitura não andaria.
+    const paragraph = [line.trim()]
+    index += 1
     while (index < lines.length && lines[index].trim() && !/^\s*(```|~~~|#{1,6}\s)/.test(lines[index]) && !LIST.test(lines[index])) {
       paragraph.push(lines[index].trim())
       index += 1

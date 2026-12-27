@@ -1,5 +1,33 @@
 {
   "categories": ["Mercado", "Alimentação", "Moradia", "Transporte", "Saúde", "Educação", "Lazer", "Compras", "Assinaturas", "Cartão de crédito", "Impostos e taxas", "Salário", "Outros", "Entre minhas contas"],
+  "places": [
+    {"key": "account", "name": "Conta corrente", "group": "kept"},
+    {"key": "savings", "name": "Poupança", "group": "kept"},
+    {"key": "cash", "name": "Dinheiro em mãos", "group": "kept"},
+    {"key": "cdb", "name": "CDB ou RDB", "group": "invested"},
+    {"key": "lci", "name": "LCI ou LCA", "group": "invested"},
+    {"key": "treasury", "name": "Tesouro Direto", "group": "invested"},
+    {"key": "fund", "name": "Fundo de investimento", "group": "invested"},
+    {"key": "fii", "name": "Fundo imobiliário", "group": "invested"},
+    {"key": "stock", "name": "Ações", "group": "invested"},
+    {"key": "crypto", "name": "Criptomoeda", "group": "invested"},
+    {"key": "pension", "name": "Previdência", "group": "invested"},
+    {"key": "other", "name": "Outro investimento", "group": "invested"},
+    {"key": "computer", "name": "Computador", "group": "goods"},
+    {"key": "phone", "name": "Celular", "group": "goods"},
+    {"key": "device", "name": "Outro eletrônico", "group": "goods"},
+    {"key": "vehicle", "name": "Veículo", "group": "goods"},
+    {"key": "home", "name": "Imóvel", "group": "goods"},
+    {"key": "furniture", "name": "Móvel", "group": "goods"},
+    {"key": "good", "name": "Outro bem", "group": "goods"}
+  ],
+  "rates": [
+    {"key": "selic", "series": 432, "name": "Selic", "unit": "ao ano", "about": "Meta do Banco Central"},
+    {"key": "cdi", "series": 4389, "name": "CDI", "unit": "ao ano", "about": "Base da maioria dos CDBs"},
+    {"key": "ipca12", "series": 13522, "name": "IPCA em 12 meses", "unit": "", "about": "Inflação do último ano", "monthly": true},
+    {"key": "ipca", "series": 433, "name": "IPCA do mês", "unit": "", "about": "Inflação do mês", "monthly": true},
+    {"key": "savings", "series": 195, "name": "Poupança", "unit": "ao mês", "about": "Para quem depositou neste dia"}
+  ],
   "words": [
     ["Entre minhas contas", ["pagamento recebido", "pagamento efetuado fatura", "aplicacao", "resgate", "rdb", "cdb", "poupanca"]],
     ["Cartão de crédito", ["pagamento de fatura", "pagamento fatura", "pagto fatura", "pag fatura", "fatura cartao", "pagto cartao"]],

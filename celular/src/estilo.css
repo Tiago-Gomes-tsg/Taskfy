@@ -216,6 +216,14 @@ video, .imagem { width: 100%; max-height: 70vh; object-fit: contain; border-radi
 .passo pre, .pedido pre { max-height: 32vh; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tabela { margin-bottom: 1rem; overflow-x: auto; }
 .tabela :is(th, td) { padding: 6px 10px; text-align: start; border: 1px solid var(--line); }
+.nota { white-space: pre-wrap; }
+.nota :is(ul, ol) { white-space: normal; }
+.nota .nota-tarefa { display: flex; gap: 10px; min-height: 36px; }
+.nota .nota-nivel[style] { display: list-item; }
+.nota li:has(> .nota-nivel[style]) { list-style: none; }
+.nota li:has(> .nota-tarefa) { margin-inline-start: -1.25rem; list-style: none; }
+.nota mark { color: inherit; background: color-mix(in srgb, var(--primary) 30%, transparent); }
+.nota-texto { min-height: 60vh; field-sizing: content; }
 .passo summary { display: flex; align-items: center; gap: 6px; min-height: 44px; color: var(--muted); font-size: .9375rem; list-style: none; }
 .passo summary::-webkit-details-marker { display: none; }
 .passo summary span:last-child { overflow-wrap: anywhere; }
@@ -240,8 +248,8 @@ video, .imagem { width: 100%; max-height: 70vh; object-fit: contain; border-radi
 .pedido legend { font-size: 1rem; font-weight: 600; }
 .pedido .acoes { margin-top: 12px; }
 .escolha { display: flex; align-items: center; gap: 10px; min-height: 44px; }
-.escolha .form-check-input { flex: none; width: 22px; height: 22px; margin: 0; background-color: var(--input); border-color: var(--muted); }
-.escolha .form-check-input:checked { background-color: var(--primary); border-color: var(--primary); }
+:is(.escolha, .nota-tarefa) .form-check-input { flex: none; width: 22px; height: 22px; margin: 0; background-color: var(--input); border-color: var(--muted); }
+:is(.escolha, .nota-tarefa) .form-check-input:checked, #usar-memoria:checked { background-color: var(--primary); border-color: var(--primary); }
 [hidden] { display: none !important; }
 
 /* O olho que acompanha. Ele fica por cima da tela e por baixo dos painéis. */
@@ -369,14 +377,18 @@ body.ameacada #olho { display: none; }
 .aovivo { display: flex; height: calc(100dvh - 64px - var(--topo)); margin: 0 -16px; flex-direction: column; background: var(--bg); }
 body.deitada .aovivo { position: fixed; inset: 0; z-index: 6; height: auto; margin: 0; }
 /* Aqui a imagem ocupa tudo, e o olho taparia um pedaço dela. */
-body.deitada #olho { display: none; }
+body.deitada #olho, body:has(.aovivo) #olho { display: none; }
 .aovivo-palco { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #000; touch-action: none; user-select: none; -webkit-user-select: none; }
 .aovivo-imagem { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
 .aovivo-seta { position: absolute; top: 0; left: 0; width: 14px; height: 20px; background: #fff; clip-path: polygon(0 0, 0 80%, 28% 63%, 46% 100%, 66% 92%, 48% 57%, 82% 57%); filter: drop-shadow(0 0 1px #000); pointer-events: none; }
+/* Embaixo dela a tela do computador continua recebendo os toques. */
+.aovivo-gasto { position: absolute; top: 8px; right: 8px; padding: 4px 10px; color: #fff; font-size: .75rem; font-variant-numeric: tabular-nums; background: rgb(0 0 0 / 72%); border-radius: 999px; pointer-events: none; }
+.aovivo-gasto[hidden] { display: none; }
 .aovivo-nota { position: absolute; inset: auto 12px 12px; display: flex; flex-direction: column; gap: 12px; align-items: center; margin: 0; padding: 12px 16px; color: var(--text); text-align: center; background: var(--surface-3); border: 1px solid var(--line); border-radius: 12px; }
 .aovivo-nota[hidden], .aovivo-teclado[hidden], .ferramenta[hidden], .aovivo-seta[hidden] { display: none; }
 .aovivo-barra { display: flex; justify-content: space-around; padding: 4px 8px calc(4px + var(--base)); background: var(--sidebar); border-top: 1px solid var(--line); }
 .ferramenta { display: flex; flex: 1; flex-direction: column; gap: 2px; align-items: center; justify-content: center; min-width: 48px; max-width: 120px; min-height: 52px; padding: 4px; color: var(--text); font-size: min(.75rem, 14px); white-space: nowrap; background: none; border: 0; border-radius: 10px; }
+.ferramenta.encerrar { color: #fff; font-weight: 600; background: #b3261e; }
 .ferramenta[aria-pressed=true], .tecla[aria-pressed=true] { color: var(--on-primary); background: var(--primary); }
 .aovivo-teclado { padding: 8px; background: var(--sidebar); border-top: 1px solid var(--line); }
 .teclas { display: flex; gap: 8px; margin-top: 8px; overflow-x: auto; scrollbar-width: none; }

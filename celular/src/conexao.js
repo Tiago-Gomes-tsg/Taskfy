@@ -18,7 +18,7 @@ const tell = (files = false) => listeners.forEach((listener) => listener(files))
 export const peers = () => dados.get('peers', [])
 export const isOnline = (id) => Date.now() - (online.get(id) ?? 0) < 90_000
 /** O que as telas mostram sobre os aparelhos. */
-export const summary = () => JSON.stringify(peers().map((peer) => [peer.id, peer.name, peer.problem, peer.library, isOnline(peer.id)]))
+export const summary = () => JSON.stringify([peers().map((peer) => [peer.id, peer.name, peer.problem, peer.library, isOnline(peer.id)]), takenOut().map((item) => item.at)])
 export const syncing = () => Boolean(running)
 export const deviceName = () => dados.get('name', 'Meu celular')
 
@@ -33,7 +33,7 @@ const aboutMe = () => ({ name: deviceName(), kind: 'phone', port: 0, addresses: 
 function cleanAbout(about, address) {
   const addresses = [address, ...(Array.isArray(about?.addresses) ? about.addresses : [])]
   return {
-    name: String(about?.name ?? 'Aparelho').slice(0, 60),
+    name: String(about?.name ?? '').trim().slice(0, 60) || 'Aparelho',
     kind: about?.kind === 'phone' ? 'phone' : 'computer',
     port: Number.isInteger(about?.port) && about.port > 0 && about.port < 65536 ? about.port : 0,
     addresses: [...new Set(addresses.filter((item) => /^[0-9a-zA-Z.:-]{1,253}$/.test(item ?? '')))].slice(0, 8),
@@ -86,10 +86,15 @@ export async function join({ addresses, port, code }) {
 
 async function admit(answer, server, address, port) {
   if (!ID.test(answer.id)) throw new Error('O outro aparelho enviou dados inválidos.')
+  const before = peers().find((item) => item.id === answer.id)
+  if (before && before.fingerprint !== server) throw new Error(`${before.name} já está na lista com outra identidade. Desconecte-o e conecte de novo.`)
   const peer = {
     id: answer.id, fingerprint: server, tokens: [String(answer.token)], pairedAt: new Date().toISOString(),
-    epoch: '', received: 0, sent: 0, library: '', ...cleanAbout({ ...answer.me, port }, address),
+    met: {}, via: '', epoch: '', received: 0, sent: 0, library: '', ...cleanAbout({ ...answer.me, port }, address),
   }
+  const { [peer.id]: _left, ...left } = dados.get('left', {})
+  await dados.set('left', left)
+  await keepOut(peer.id)
   await savePeers([...peers().filter((item) => item.id !== peer.id), peer])
   online.set(peer.id, Date.now())
   sync()
@@ -105,8 +110,10 @@ async function sha256(text) {
  * Entra sem código: o computador pergunta à pessoa se permite. `show` recebe o número que também aparece lá.
  * O valor deste celular só é mostrado depois do valor do computador. Quem estivesse no meio da conexão teria
  * de escolher antes de ver, e os números das duas telas seriam diferentes. Veja taskfy/link/knock.py.
+ * Nada é aceito antes de `agreed()`: quem atendeu neste endereço poderia dar a permissão a si mesmo, então a pessoa
+ * também confirma aqui que os números são iguais.
  */
-export async function askToJoin({ address, port }, show, signal) {
+export async function askToJoin({ address, port }, show, signal, agreed) {
   const server = (await ponte.see({ address, port })).fingerprint
   const [id, certificate, nonce] = [dados.get('device'), dados.get('certificate'), dados.hex(16)]
   const send = async (path, data) => parseReply(await ponte.request({
@@ -115,11 +122,15 @@ export async function askToJoin({ address, port }, show, signal) {
   await send('/pair/show', { ticket, nonce })
   const digest = await sha256(['taskfy-knock-1', server, certificate, id, nonce, theirs].join('|'))
   show(String(BigInt(`0x${digest}`) % 1_000_000n).padStart(6, '0'))
+  let answer = null
   while (!signal.aborted) {
-    await new Promise((resolve) => setTimeout(resolve, 1000))
+    await new Promise((resolve) => setTimeout(resolve, answer ? 200 : 1000))
     if (signal.aborted) return null
-    const answer = await send('/pair/wait', { ticket })
-    if (answer.token) return admit(answer, server, address, port)
+    if (!answer) {
+      const found = await send('/pair/wait', { ticket })
+      if (found.token) answer = found
+    }
+    if (answer && agreed() && !signal.aborted) return admit(answer, server, address, port)
   }
   return null
 }
@@ -135,12 +146,61 @@ function parseReply({ status, body }) {
   return answer
 }
 
-export async function forget(id) {
-  await savePeers(peers().filter((peer) => peer.id !== id))
+/** `moment`: quando ele saiu, se outro aparelho contou. Uma apresentação mais antiga que isso não o traz de volta. */
+export async function forget(id, moment = new Date().toISOString()) {
+  const gone = peers().find((peer) => peer.id === id)
+  await dados.set('left', { ...dados.get('left', {}), [id]: moment })
+  // Ele também conhece as senhas que deu aos outros.
+  await savePeers(peers().filter((peer) => peer.id !== id).map((peer) => {
+    const { [id]: _given, ...met } = peer.met ?? {}
+    return { ...peer, met }
+  }))
+  online.delete(id)
+  ponte.screenState().then((state) => state.on && state.fingerprint === gone?.fingerprint && ponte.hideScreen()).catch(() => {})
   const files = { ...dados.get('files', {}) }
   delete files[id]
   await dados.set('files', files)
   tell()
+}
+
+/** Os que estão aqui só porque este os apresentou. */
+export const broughtBy = (id) => peers().filter((peer) => peer.via === id)
+
+const KEEP_OUT = 30 * 24 * 60 * 60 * 1000
+/**
+ * Os que outro computador removeu, do mais novo ao mais antigo. Eles já não valem aqui, e a pessoa decide se voltam:
+ * um aparelho em mãos erradas poderia remover todos os outros. Igual a taken_out em taskfy/link/service.py.
+ */
+export const takenOut = () => Object.values(dados.get('takenOut', {})).filter((item) => Date.now() - Date.parse(item.at) < KEEP_OUT)
+  .sort((a, b) => (a.at < b.at ? 1 : -1))
+
+/** A pessoa concorda com a remoção. */
+export async function keepOut(id) {
+  const { [id]: gone, ...rest } = dados.get('takenOut', {})
+  if (!gone) return
+  await dados.set('takenOut', rest)
+  tell()
+}
+
+async function takeOut(peer, teller, moment) {
+  const { [teller]: _given, ...met } = peer.met ?? {} // Quem removeu conhece a senha que deu.
+  const by = peers().find((item) => item.id === teller)?.name ?? 'outro aparelho'
+  const all = Object.entries({ ...dados.get('takenOut', {}), [peer.id]: { peer: { ...peer, met }, by, at: new Date().toISOString() } })
+  await dados.set('takenOut', Object.fromEntries(all.sort((a, b) => (a[1].at < b[1].at ? 1 : -1)).slice(0, 20)))
+  await forget(peer.id, moment)
+}
+
+export async function bringBack(id) {
+  const gone = dados.get('takenOut', {})[id]
+  if (!gone || peers().some((peer) => peer.id === id)) throw new Error('Este aparelho não está mais na lista. Conecte de novo.')
+  const { [id]: moment, ...left } = dados.get('left', {})
+  await dados.set('left', left)
+  // Depois da remoção, para não valer a de quem ainda a repete.
+  const pairedAt = new Date(Math.max(Date.now(), (Date.parse(moment) || 0) + 1000)).toISOString()
+  await savePeers([...peers(), { ...gone.peer, pairedAt, epoch: '', received: 0, sent: 0, library: '', problem: '' }])
+  await keepOut(id)
+  tell()
+  sync()
 }
 
 /** O endereço do Tailscale, que funciona em qualquer rede: de 100.64.0.0 a 100.127.255.255. */
@@ -160,23 +220,46 @@ const alive = (peer, addresses) =>
     return [address]
   })).catch(() => [])
 
+const PRIVATE = 'p1.'
+const isPrivate = (token) => token.startsWith(PRIVATE)
+/** As senhas que os dois combinaram e as que vieram de quem os apresentou. */
+export const tokensOf = (peer) => [...peer.tokens, ...Object.values(peer.met ?? {})]
+
+/** Troca a senha que outra pessoa pode conhecer por uma que só os dois conhecem, como em taskfy/link/service.py. */
+async function makePrivate(id) {
+  let peer = peers().find((item) => item.id === id)
+  if (!peer || tokensOf(peer).every(isPrivate)) return
+  const fresh = peer.tokens.find(isPrivate) ?? PRIVATE + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+  // Ela é guardada antes de ser enviada, para o caso de só a resposta se perder.
+  if (!peer.tokens.includes(fresh)) await savePeer(id, { tokens: [...peer.tokens, fresh].slice(-5) })
+  try {
+    await ask(id, 'POST', '/token', { token: fresh })
+  } catch (error) {
+    if (error.status === 404) return // O Taskfy de lá é antigo.
+    throw error
+  }
+  peer = peers().find((item) => item.id === id)
+  if (peer) await savePeer(id, { tokens: peer.tokens.filter(isPrivate), met: {} })
+}
+
 /** Procura um endereço em que o aparelho responda e uma senha que ele aceite. */
 async function attempt(id, send) {
-  let peer = peers().find((item) => item.id === id)
+  const peer = peers().find((item) => item.id === id)
   if (!peer) throw new Error('Este aparelho não está conectado à sua conta.')
   let refused = null
-  let addresses = peer.addresses.slice(0, 1)
+  const known = (address) => ({ address, port: peer.port })
+  let places = peer.addresses.slice(0, 1).map(known)
   // O último endereço que funcionou, depois os outros que ele já informou e, por fim, quem responder na rede.
   for (let round = 0; round < 3; round += 1) {
-    for (const address of addresses) {
-      for (const token of peer.tokens) {
+    for (const { address, port } of places) {
+      for (const token of tokensOf(peer)) {
         try {
-          const target = { address, port: peer.port, fingerprint: peer.fingerprint, headers: credentials(token) }
+          const target = { address, port, fingerprint: peer.fingerprint, headers: credentials(token) }
           const result = await send(target)
           online.set(id, Date.now())
-          if (address !== peer.addresses[0]) {
+          if (address !== peer.addresses[0] || port !== peer.port) {
             const others = peer.addresses.filter((item) => item !== address)
-            await savePeer(id, { addresses: [address, ...others].slice(0, 8), port: peer.port })
+            await savePeer(id, { addresses: [address, ...others].slice(0, 8), port })
           }
           return result
         } catch (error) {
@@ -188,13 +271,12 @@ async function attempt(id, send) {
     }
     if (refused || round === 2) break
     if (round === 0) {
-      addresses = await alive(peer, peer.addresses.slice(1))
+      places = (await alive(peer, peer.addresses.slice(1))).map(known)
       continue
     }
-    const found = (await ponte.find().catch(() => [])).find((item) => item.id === id)
-    if (!found) break
-    addresses = [found.address]
-    peer = { ...peer, port: found.port }
+    // Qualquer um na rede pode responder com o número dele. A impressão digital diz qual resposta vale.
+    places = (await ponte.find().catch(() => [])).filter((item) => item.id === id)
+    if (!places.length) break
   }
   if (refused) throw refused
   online.delete(id)
@@ -212,9 +294,9 @@ export const ask = async (id, method, path, data) =>
  * Um caminho para muitos pedidos seguidos ao mesmo aparelho. O primeiro, `path`, acha o endereço e a senha.
  * `get` devolve bytes sem passar por texto. `post` nunca se repete sozinho.
  */
-export const direct = (id, path) => attempt(id, async (target) => {
+export const direct = (id, path, first = {}) => attempt(id, async (target) => {
   const post = async (where, data) => parseReply(await ponte.request({ ...target, method: 'POST', path: where, body: JSON.stringify(data) }))
-  const answer = await post(path, {})
+  const answer = await post(path, first)
   const url = await ponte.directUrl(target)
   return {
     answer, post,
@@ -267,31 +349,43 @@ export function sync() {
   return running
 }
 
+const SYNC_AT_MOST = 120_000 // Com cada um, para um aparelho lento não segurar os outros.
+
 async function syncWith(id) {
   const files = await ownFiles()
   const version = files.map((file) => file.sha256).sort().join('').slice(0, 4000) + files.length
   let answer
-  for (let round = 0; round < 10_000; round += 1) {
+  const until = Date.now() + SYNC_AT_MOST
+  for (;;) {
+    if (Date.now() > until) {
+      again = true // O resto vai na próxima volta, depois dos outros aparelhos.
+      return
+    }
     const peer = peers().find((item) => item.id === id)
     if (!peer) return
     const changes = await dados.changesSince(peer.sent)
     answer = await ask(id, 'POST', '/sync', {
       me: aboutMe(), epoch: peer.epoch, since: peer.received, records: changes.records, removed: {}, library: version,
     })
+    // Ele pode ter sido desconectado enquanto a resposta vinha.
+    if (peers().find((item) => item.id === id)?.pairedAt !== peer.pairedAt) return
     if (answer.epoch !== peer.epoch) {
       await savePeer(id, { epoch: answer.epoch, received: 0, sent: 0 })
       if (peer.sent || peer.received) continue
     }
     await dados.apply(answer.records)
     const known = peers().find((item) => item.id === id)
+    if (!known) return
     // Os endereços novos vêm antes dos antigos, para os que já não valem saírem da lista.
     await savePeer(id, {
       sent: changes.position, received: answer.position, lastSeen: new Date().toISOString(),
       ...cleanAbout({ ...answer.me, addresses: [...(answer.me?.addresses ?? []), ...known.addresses.slice(1)] }, known.addresses[0]),
+      kind: known.kind,
     })
     await takeNews(id, answer)
     if (!changes.more && !answer.more) break
   }
+  await makePrivate(id)
   if (!answer.library_known) await ask(id, 'POST', '/library', { files, version })
   if (peers().find((item) => item.id === id)?.library !== answer.library) {
     const { files: theirs } = await ask(id, 'GET', '/library')
@@ -300,28 +394,40 @@ async function syncWith(id) {
   }
 }
 
+/** Um momento contado por outro aparelho. Um que ainda não chegou venceria toda remoção feita depois, então não vale. */
+const past = (moment) => {
+  const time = Date.parse(moment)
+  return time <= Date.now() + 24 * 60 * 60 * 1000 ? time : NaN
+}
+
 /** Aparelhos que saíram do grupo e os que entraram por outro computador. */
 async function takeNews(teller, answer) {
   for (const [id, moment] of Object.entries(answer.removed ?? {})) {
     const peer = peers().find((item) => item.id === id)
-    if (peer && id !== teller && peer.pairedAt <= moment) await forget(id)
+    if (peer && id !== teller && Date.parse(peer.pairedAt) <= past(moment)) await takeOut(peer, teller, moment)
   }
-  for (const item of answer.introductions ?? []) {
-    if (!ID.test(item.id) || !SHA.test(item.fingerprint) || item.id === dados.get('device')) continue
-    if ((answer.removed?.[item.id] ?? '') >= item.paired_at || String(item.token).length < 40) continue
+  for (const item of (answer.introductions ?? []).slice(0, 50)) {
+    if (!peers().some((peer) => peer.id === teller)) return
+    if (!ID.test(item.id) || !SHA.test(item.fingerprint) || item.id === dados.get('device') || item.id === teller) continue
+    const paired = past(item.paired_at)
+    const left = Math.max(past(answer.removed?.[item.id]) || 0, Date.parse(dados.get('left', {})[item.id]) || 0)
+    const token = String(item.token)
+    if (!(paired > left) || token.length < 40 || token.length > 200 || isPrivate(token)) continue
     const known = peers().find((peer) => peer.id === item.id)
     if (known) {
-      if (known.fingerprint === item.fingerprint && !known.tokens.includes(item.token)) {
-        await savePeer(item.id, { tokens: [item.token, ...known.tokens].slice(0, 5) })
+      // Uma senha para cada um que apresenta, e nenhuma depois que os dois já têm a deles.
+      if (known.fingerprint === item.fingerprint && !known.tokens.some(isPrivate) && known.met?.[teller] !== token) {
+        await savePeer(item.id, { met: { ...known.met, [teller]: token } })
       }
       continue
     }
     const about = cleanAbout(item.me, null)
     if (!about.port) continue
     await savePeers([...peers(), {
-      id: item.id, fingerprint: item.fingerprint, tokens: [item.token], pairedAt: item.paired_at,
-      epoch: '', received: 0, sent: 0, library: '', ...about,
+      id: item.id, fingerprint: item.fingerprint, tokens: [], met: { [teller]: token }, via: teller,
+      pairedAt: new Date(Math.min(paired, Date.now())).toISOString(), epoch: '', received: 0, sent: 0, library: '', ...about,
     }])
+    await keepOut(item.id)
     again = true
   }
 }

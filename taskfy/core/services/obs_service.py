@@ -68,7 +68,7 @@ class ObsService:
 
     def _open(self) -> obs.Client:
         if not self._client:
-            self._client = obs.Client(int(self.settings.get(PORT)), self.settings.get_secret(PASSWORD) or "")
+            self._client = obs.Client(self.settings.get_int(PORT, 0), self.settings.get_secret(PASSWORD) or "")
         return self._client
 
     # State

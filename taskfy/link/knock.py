@@ -21,6 +21,11 @@ VALID_SECONDS = 2 * 60
 SILENT_SECONDS = 10
 # After a refusal, so that nobody insists until a click by mistake.
 QUIET_SECONDS = 60
+# Each request is a new number. Without a limit, someone in the middle would ask until two of them were the same, and
+# any device of the network would keep opening the question on the screen.
+COUNT_SECONDS = 5 * 60
+MOST_ASKS = 20
+MOST_ASKS_EACH = 6
 
 
 def commitment(nonce: str) -> str:
@@ -70,15 +75,23 @@ class Door:
         self._knock: Knock | None = None
         self._refused = ""
         self._quiet_until = 0.0
+        self._asked: list[tuple[float, str]] = []
         self._lock = threading.Lock()
 
-    def begin(self, device_id: str, certificate: str, about: dict, promise: str) -> Knock:
+    def begin(
+        self, device_id: str, certificate: str, about: dict, promise: str, address: str = ""
+    ) -> Knock:
         now = time.monotonic()
         with self._lock:
             if now < self._quiet_until:
                 raise LinkError("O computador recusou há pouco. Espere um minuto ou use um código.", 429)
             if self._knock and self._knock.alive() and self._knock.device_id != device_id:
                 raise LinkError("Outro aparelho está pedindo para entrar. Tente em instantes.", 429)
+            self._asked = [item for item in self._asked if now - item[0] < COUNT_SECONDS]
+            from_there = sum(known == address for _when, known in self._asked)
+            if len(self._asked) >= MOST_ASKS or from_there >= MOST_ASKS_EACH:
+                raise LinkError("Foram pedidos demais. Espere cinco minutos ou use um código.", 429)
+            self._asked.append((now, address))
             self._knock = Knock(
                 secrets.token_urlsafe(32), device_id, certificate, about, promise,
                 secrets.token_hex(16), now, now,
@@ -130,13 +143,15 @@ class Door:
     def answer(self, ticket: str, allowed: bool) -> bool:
         with self._lock:
             knock = self._knock
+            if not allowed:  # Also for a request that a newer one replaced: the person said no to the device.
+                self._quiet_until = time.monotonic() + QUIET_SECONDS
+                if knock and not knock.allowed:
+                    self._knock, self._refused = None, knock.ticket
+                return bool(knock and knock.ticket == ticket)
             if not knock or knock.ticket != ticket or not knock.number or not knock.alive():
                 return False
-            if allowed:
-                knock.allowed = True
-            else:
-                self._knock, self._refused = None, ticket
-                self._quiet_until = time.monotonic() + QUIET_SECONDS
+            knock.allowed = True
+            self._asked.clear()
             return True
 
     def close(self) -> None:

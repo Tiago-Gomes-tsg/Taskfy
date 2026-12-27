@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -63,6 +64,7 @@ class SpotifyService:
     def __init__(self, settings: SettingsService):
         self.settings = settings
         self._client: spotify.Client | None = None
+        self._lock = threading.RLock()
 
     # Account
 
@@ -79,27 +81,37 @@ class SpotifyService:
             raise ValidationError("O Client ID tem 32 letras e números. Ele aparece na página do seu app no Spotify.")
         self._check_online()
         tokens = spotify.sign_in(client_id, stopped)
-        self.settings.set(CLIENT_ID, client_id)
-        self._keep(tokens)
-        self._client = spotify.Client(client_id, tokens, self._keep)
+        with self._lock:
+            self.settings.set(CLIENT_ID, client_id)
+            self._client = self._new_client(client_id, tokens)
+            self.settings.set_secret(TOKENS, json.dumps(tokens))
 
     def disconnect(self) -> None:
         """Forget the access. The Client ID stays, because it is not a secret and connecting again needs it."""
-        self.settings.delete_secret(TOKENS)
-        self._client = None
+        with self._lock:
+            self._client = None
+            self.settings.delete_secret(TOKENS)
 
-    def _keep(self, tokens: dict) -> None:
-        self.settings.set_secret(TOKENS, json.dumps(tokens))
+    def _new_client(self, client_id: str, tokens: dict) -> spotify.Client:
+        def keep(fresh: dict) -> None:
+            with self._lock:
+                # An access renewed while the person disconnected must not come back.
+                if self._client is client:
+                    self.settings.set_secret(TOKENS, json.dumps(fresh))
+
+        client = spotify.Client(client_id, tokens, keep)
+        return client
 
     def _load(self) -> spotify.Client | None:
-        if self._client is None and self.client_id():
-            try:
-                saved = json.loads(self.settings.get_secret(TOKENS) or "null")
-            except (ValueError, SecretStorageError):
-                saved = None
-            if saved:
-                self._client = spotify.Client(self.client_id(), saved, self._keep)
-        return self._client
+        with self._lock:
+            if self._client is None and self.client_id():
+                try:
+                    saved = json.loads(self.settings.get_secret(TOKENS) or "null")
+                except (ValueError, SecretStorageError):
+                    saved = None
+                if saved:
+                    self._client = self._new_client(self.client_id(), saved)
+            return self._client
 
     def _check_online(self) -> None:
         if self.settings.get_bool("privacy.offline_mode") or self.settings.get_bool("privacy.block_external"):

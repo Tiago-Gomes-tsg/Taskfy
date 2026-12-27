@@ -4,8 +4,8 @@ from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QLineEdit, QSlider, QStackedWidget, QVBoxLayout, QWidget
 
 from taskfy.core.services.spotify_service import LIKED, PERIODS, Item, Playing
@@ -29,6 +29,7 @@ from taskfy.ui.components.widgets import (
     toast,
 )
 from taskfy.ui.icons.icon_loader import icon
+from taskfy.ui.utils.outside import open_site
 from taskfy.ui.utils.worker import run_in_background
 
 DASHBOARD = "https://developer.spotify.com/dashboard"
@@ -96,7 +97,7 @@ class SpotifyPage(QWidget):
         self.connect_button = button("Conectar", self.ask_connect, "check", primary=True)
         layout.addLayout(
             row(
-                button("Abrir o site", lambda: _browse(DASHBOARD), "right"),
+                button("Abrir o site", lambda: open_site(DASHBOARD), "right"),
                 button("Copiar endereço", self.copy_address, "copy"),
                 self.connect_button,
                 1,
@@ -371,7 +372,7 @@ class SpotifyPage(QWidget):
 
     def open_chosen(self) -> None:
         if item := self.chosen():
-            _browse(item.link)
+            open_site(item.link)
 
     # Player
 
@@ -498,11 +499,6 @@ class SpotifyPage(QWidget):
             self._show_like(liked)
             self.act(lambda: self.service.set_liked(uri, liked))
 
-
-
-
-def _browse(address: str) -> None:
-    QDesktopServices.openUrl(QUrl(address))
 
 
 def _clock(milliseconds: int) -> str:

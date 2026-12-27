@@ -44,8 +44,10 @@ def wallpapers(steam: Path, folder: Path) -> list[Wallpaper]:
             try:
                 data = json.loads(project.read_text("utf-8-sig"))
                 title, kind = str(data.get("title") or project.parent.name), str(data.get("type") or "").lower()
-                preview = project.parent / str(data.get("preview") or "")
-            except (OSError, ValueError, AttributeError):
+                # A wallpaper is made by anybody, and its preview is a file beside it.
+                name = str(data.get("preview") or "")
+                preview = project.parent / name if "/" not in name and "\\" not in name and ":" not in name else project.parent
+            except (OSError, ValueError, AttributeError, RecursionError):
                 continue
             # Without a type it is only a set of options for another wallpaper.
             if kind in ("scene", "video", "web"):

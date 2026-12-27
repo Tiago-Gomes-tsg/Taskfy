@@ -107,7 +107,7 @@ class Library:
             titles = self.titles()
             found, changed = set(), False
             for folder in self.folders():
-                for path in _walk(folder.path):
+                for path in walk(folder.path):
                     if stopped() or len(found) >= MAX_FILES:
                         break
                     key = str(path)
@@ -167,6 +167,12 @@ class Library:
                     (self.device_id,),
                 )
             }
+
+    def hashes_in(self, folder: Path) -> dict[str, str]:
+        """Path to content of the files of this device inside a folder that is shared."""
+        with self.store.scope() as db:
+            rows = db.execute("SELECT path, sha256 FROM files WHERE device_id = ?", (self.device_id,)).fetchall()
+        return {row["path"]: row["sha256"] for row in rows if Path(row["path"]).is_relative_to(folder)}
 
     def own_list(self) -> list[dict]:
         """What other devices get to know. Paths stay here."""
@@ -277,7 +283,7 @@ def hash_file(path: Path, stopped: Callable[[], bool] = lambda: False) -> str:
     return digest.hexdigest()
 
 
-def _walk(root: Path):
+def walk(root: Path):
     try:
         entries = sorted(root.iterdir())
     except OSError:
@@ -286,7 +292,7 @@ def _walk(root: Path):
         if entry.name.startswith((".", "~$")) or entry.is_symlink() or entry.is_junction():
             continue
         if entry.is_dir():
-            yield from _walk(entry)
+            yield from walk(entry)
         elif (
             entry.is_file()
             and entry.suffix.lower() not in UNFINISHED

@@ -21,7 +21,7 @@ try:
 except urllib.error.HTTPError as erro:
     resposta = erro  # Uma página de erro também traz cabeçalhos.
 except OSError as erro:
-    raise SystemExit(f"\nO site não respondeu: {erro}\nSe for um laboratório, ligue em Segurança, Laboratório.") from None
+    raise SystemExit(f"\nO site não respondeu: {erro}\nSe for um laboratório, ligue em Cibersegurança, Laboratório.") from None
 with resposta:
     print(f"\nResposta {resposta.status} de {resposta.url}\n")
     for nome, papel in PROCURADOS.items():

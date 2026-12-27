@@ -56,13 +56,16 @@ class NotebookRepository(BaseRepository):
 
     # Sources
 
-    def add_source(self, notebook_id: int, title: str, kind: str, passages: Iterable[Passage]) -> NotebookSource:
+    def add_source(
+        self, notebook_id: int, title: str, kind: str, passages: Iterable[Passage], *, for_ai: bool = True, material: str = ""
+    ) -> NotebookSource:
         now = utc_now_iso()
         with self.scope() as connection:
             source_id = int(
                 connection.execute(
-                    "INSERT INTO notebook_sources (notebook_id, title, kind, created_at) VALUES (?, ?, ?, ?)",
-                    (notebook_id, title, kind, now),
+                    "INSERT INTO notebook_sources (notebook_id, title, kind, created_at, for_ai, material)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (notebook_id, title, kind, now, int(for_ai), material),
                 ).lastrowid
             )
             connection.executemany(
@@ -85,23 +88,43 @@ class NotebookRepository(BaseRepository):
             connection.execute("DELETE FROM notebook_passages WHERE source_id = ?", (source_id,))
             connection.execute("DELETE FROM notebook_sources WHERE id = ?", (source_id,))
 
+    def set_for_ai(self, source_id: int, allowed: bool) -> None:
+        with self.scope() as connection:
+            connection.execute("UPDATE notebook_sources SET for_ai = ? WHERE id = ?", (int(allowed), source_id))
+
+    def set_material_for_ai(self, material: str, allowed: bool) -> None:
+        with self.scope() as connection:
+            connection.execute("UPDATE notebook_sources SET for_ai = ? WHERE material = ?", (int(allowed), material))
+
+    def study_days(self, notebook_id: int) -> set[str]:
+        """Local days with a class seen or a homework done."""
+        with self.scope() as connection:
+            rows = connection.execute(
+                "SELECT date(seen_at, 'localtime') AS day FROM study_materials WHERE notebook_id = ? AND seen_at IS NOT NULL"
+                " UNION SELECT date(t.completed_at, 'localtime') FROM study_homework h JOIN tasks t ON t.id = h.task_id"
+                " WHERE h.notebook_id = ? AND t.completed_at IS NOT NULL",
+                (notebook_id, notebook_id),
+            ).fetchall()
+        return {row["day"] for row in rows if row["day"]}
+
     # Passages
 
-    def search(self, notebook_id: int, terms: str, limit: int) -> list[Citation]:
+    def search(self, notebook_id: int, terms: str, limit: int, *, for_ai: bool = False) -> list[Citation]:
         with self.scope() as connection:
             rows = connection.execute(
                 f"{CITATION} FROM notebook_passages p JOIN notebook_sources s ON s.id = p.source_id"
-                " WHERE notebook_passages MATCH ? AND s.notebook_id = ? ORDER BY bm25(notebook_passages) LIMIT ?",
-                (terms, notebook_id, limit),
+                " WHERE notebook_passages MATCH ? AND s.notebook_id = ? AND s.for_ai >= ?"
+                " ORDER BY bm25(notebook_passages) LIMIT ?",
+                (terms, notebook_id, int(for_ai), limit),
             ).fetchall()
         return [Citation.from_row(row) for row in rows]
 
-    def passages(self, notebook_id: int) -> list[Citation]:
+    def passages(self, notebook_id: int, *, for_ai: bool = False) -> list[Citation]:
         with self.scope() as connection:
             rows = connection.execute(
                 f"{CITATION} FROM notebook_passages p JOIN notebook_sources s ON s.id = p.source_id"
-                " WHERE s.notebook_id = ? ORDER BY p.rowid",
-                (notebook_id,),
+                " WHERE s.notebook_id = ? AND s.for_ai >= ? ORDER BY p.rowid",
+                (notebook_id, int(for_ai)),
             ).fetchall()
         return [Citation.from_row(row) for row in rows]
 

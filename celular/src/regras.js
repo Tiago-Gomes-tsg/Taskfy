@@ -25,14 +25,13 @@ export function tasks({ search = '', done = false } = {}) {
     .map(([task]) => task)
 }
 
-export function newTask(fields) {
-  return dados.save(null, 'task', {
-    title: '', description: '', notes: '', status: 'todo', category_id: null, priority_id: null,
-    icon_name: 'tasks', due_type: 'none', start_datetime: null, end_datetime: null, due_datetime: null,
-    estimated_minutes: null, actual_minutes: 0, timer_enabled: 0, recurrence_rule: null, completed_at: null,
-    archived_at: null, deleted_at: null, subtasks: [], ...fields,
-  })
+export const EMPTY_TASK = {
+  title: '', description: '', notes: '', status: 'todo', category_id: null, priority_id: null,
+  icon_name: 'tasks', due_type: 'none', start_datetime: null, end_datetime: null, due_datetime: null,
+  estimated_minutes: null, actual_minutes: 0, timer_enabled: 0, recurrence_rule: null, completed_at: null,
+  archived_at: null, deleted_at: null, subtasks: [],
 }
+export const newTask = (fields) => dados.save(null, 'task', { ...EMPTY_TASK, ...fields })
 
 /** Conclui a tarefa. Se ela se repete, cria a próxima, e a repetição passa para ela. */
 export async function complete(uid, now = new Date()) {

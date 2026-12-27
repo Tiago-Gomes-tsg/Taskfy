@@ -154,7 +154,7 @@ def _text(element: ElementTree.Element, name: str) -> str:
         return ""
     text = " ".join(found.itertext())
     if found.get("type") == "html":
-        text = unescape(re.sub(r"<[^>]*>", " ", text))
+        text = unescape(re.sub(r"<[^<>]*>", " ", text[:20_000]))
     return " ".join(text.split())[:600]
 
 

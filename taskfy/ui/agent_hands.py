@@ -12,10 +12,11 @@ from pathlib import Path
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from taskfy.core.errors import NotFoundError, ValidationError
+from taskfy.core.errors import NotFoundError, TaskfyError, ValidationError
 from taskfy.integrations.agents.bridge import Bridge
 from taskfy.integrations.agents.tools_server import ADJUSTMENTS, POWER_ACTIONS, SCREENS
 from taskfy.integrations.system import control, desktop
+from taskfy.ui.agent_screen import ScreenHands
 from taskfy.ui.audio_controller import track_title
 from taskfy.ui.door import Door, number
 from taskfy.ui.pages.settings_page import ACCENTS, THEMES
@@ -44,21 +45,21 @@ def window_name(item: dict) -> str:
     return f"{item['title']} ({item['program']})" if item["program"] else item["title"]
 
 
-class AgentHands(Door):
+class AgentHands(ScreenHands, Door):
     """The names of the methods are the names of the tools in `tools_server`."""
 
     ACTIONS = (
         "listar_musicas", "tocar_musica", "controlar_musica", "ajustar_som", "listar_programas", "abrir_programa",
         "listar_janelas", "mostrar_janela", "fechar_janela", "listar_jogos", "abrir_jogo", "listar_papeis_de_parede",
         "trocar_papel_de_parede", "foco", "abrir_tela", "energia", "listar_aparelhos", "baixar_arquivo", "abrir_arquivo",
-        "abrir_site", "abrir_livro", "assistir_anime", "mudar_aparencia", "mudar_ajuste", "listar_rotinas", "usar_rotina",
-        "tocar_celular", "copiar_para_o_celular",
+        "abrir_site", "abrir_livro", "usar_material", "assistir_anime", "mudar_aparencia", "mudar_ajuste", "listar_rotinas", "usar_rotina",
+        "tocar_celular", "copiar_para_o_celular", "ver_tela", "usar_mouse", "usar_teclado",
     )  # fmt: skip
     # These touch no widget, and reading the Start menu or the games would hold the window.
     SLOW = (
         "listar_programas", "abrir_programa", "listar_janelas", "mostrar_janela", "fechar_janela", "listar_jogos",
         "abrir_jogo", "listar_papeis_de_parede", "trocar_papel_de_parede", "listar_aparelhos", "baixar_arquivo",
-        "listar_rotinas", "usar_rotina",
+        "listar_rotinas", "usar_rotina", "ver_tela", "usar_mouse", "usar_teclado",
     )  # fmt: skip
 
     def __init__(self, window):
@@ -67,6 +68,7 @@ class AgentHands(Door):
         self.audio = window.audio_controller
         self.focus = window.services.focus_service
         self._bridge: Bridge | None = None
+        self._start_screen()
 
     def env(self) -> dict[str, str]:
         """What the tools need to find this window. The pipe opens with the first conversation."""
@@ -75,6 +77,7 @@ class AgentHands(Door):
         return self._bridge.env()
 
     def close(self) -> None:
+        self.sign.hide()
         if self._bridge:
             self._bridge.close()
             self._bridge = None
@@ -167,6 +170,13 @@ class AgentHands(Door):
     def listar_rotinas(self) -> str:
         found = self.window.services.routine_service.routines()
         return "\n".join(f"{item.name}: {item.summary()}" for item in found) or "Nenhuma rotina criada."
+
+    def routine_is_quiet(self, name: str) -> bool:
+        """Called from any thread, before the agent uses a routine."""
+        try:
+            return pick(name, self.window.services.routine_service.routines(), lambda item: item.name, "Rotina").is_quiet()
+        except TaskfyError:
+            return True  # There is no such routine, and nothing will run.
 
     def usar_rotina(self, nome: str) -> str:
         service = self.window.services.routine_service
@@ -267,7 +277,18 @@ class AgentHands(Door):
         return "Texto enviado ao celular."
 
     def _file(self, name: str):
-        return pick(name, self.window.services.link.library.items(search=name), lambda item: item.name, "Arquivo")
+        services = self.window.services
+        items = services.material_service.open_to_ai(services.link.library.items(search=name))
+        return pick(name, items, lambda item: item.name, "Arquivo")
+
+    def usar_material(self, id: int, caderno: str) -> str:  # noqa: A002
+        services = self.window.services
+        item = services.material_service.get(int(id))
+        if not item.for_ai:
+            raise NotFoundError("Este material não está na lista. Veja ver_materiais.")
+        notebook = pick(caderno, services.notebook_service.list_notebooks(), lambda known: known.name, "Caderno")
+        services.material_service.use(item, notebook.id)
+        return f"“{item.title}” está sendo lido para o Caderno {notebook.name}. O andamento aparece em Cadernos, Materiais."
 
     def baixar_arquivo(self, nome: str) -> str:
         link = self.window.services.link

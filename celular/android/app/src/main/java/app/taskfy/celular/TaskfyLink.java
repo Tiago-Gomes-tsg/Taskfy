@@ -349,10 +349,15 @@ public class TaskfyLink extends Plugin {
         });
     }
 
+    private static final int MAIOR_RESPOSTA = 64_000_000;
+
     private static byte[] tudo(InputStream input) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         byte[] buffer = new byte[64 * 1024];
-        for (int count; (count = input.read(buffer)) >= 0; ) output.write(buffer, 0, count);
+        for (int count; (count = input.read(buffer)) >= 0; ) {
+            output.write(buffer, 0, count);
+            if (output.size() > MAIOR_RESPOSTA) throw new IOException("A resposta é grande demais.");
+        }
         return output.toByteArray();
     }
 
@@ -427,6 +432,12 @@ public class TaskfyLink extends Plugin {
         call.resolve();
     }
 
+    /** Dados móveis, ou um Wi-Fi que a pessoa marcou como limitado. Vale também por dentro de uma VPN, como o Tailscale. */
+    @PluginMethod
+    public void metered(PluginCall call) {
+        call.resolve(new JSObject().put("on", getContext().getSystemService(android.net.ConnectivityManager.class).isActiveNetworkMetered()));
+    }
+
     // A tela deste celular no computador
 
     /** Sem a permissão dos avisos não haveria o botão Parar à vista, então ela vem primeiro. */
@@ -472,7 +483,7 @@ public class TaskfyLink extends Plugin {
 
     @PluginMethod
     public void screenState(PluginCall call) {
-        call.resolve(new JSObject().put("on", !TelaService.vendo.isEmpty()).put("name", TelaService.vendo));
+        call.resolve(new JSObject().put("on", TelaService.mostrando).put("name", TelaService.vendo).put("fingerprint", TelaService.impressao));
     }
 
     // Sites e servidores que a pessoa adicionou
@@ -482,7 +493,7 @@ public class TaskfyLink extends Plugin {
         Internet.Acesso access = login == null
             ? null
             : new Internet.Acesso(login.optString("url"), login.optString("username"), login.optString("password"));
-        return Internet.abrir(options.getString("url", ""), access, options.getString("authorization"), options.getString("body"), range, range == null && options.optBoolean("small"));
+        return Internet.abrir(options.getString("url", ""), access, options.getString("authorization"), options.getString("body"), range, range == null && options.optBoolean("small"), options.optString("home", options.getString("url", "")));
     }
 
     @PluginMethod

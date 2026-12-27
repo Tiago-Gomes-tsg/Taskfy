@@ -13,14 +13,15 @@ from taskfy.link.http import CHUNK, Response
 logger = logging.getLogger(__name__)
 
 PASSED_ON = ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges")
-# A page saved on another device must not run as a page of this computer.
-ACTIVE_CONTENT = (
-    "text/html",
-    "application/xhtml+xml",
-    "image/svg+xml",
-    "text/xml",
-    "application/xml",
-)
+PDF = "application/pdf"
+
+
+def _shown_as(kind: str) -> str:
+    """A page saved on another device must not run as a page of this computer. Only what cannot run keeps its kind."""
+    kind = kind.partition(";")[0].strip().lower()
+    if kind == PDF or (kind.startswith(("image/", "audio/", "video/")) and not kind.endswith("xml")):
+        return kind
+    return "text/plain; charset=utf-8" if kind.startswith("text/") or "xml" in kind else "application/octet-stream"
 
 
 class Relay:
@@ -92,10 +93,12 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 self.send_response(response.status)
                 for name in PASSED_ON:
                     if value := response.headers.get(name):
-                        if name == "Content-Type" and value.startswith(ACTIVE_CONTENT):
-                            value = "text/plain; charset=utf-8"
+                        if name == "Content-Type":
+                            value = _shown_as(value)
                         self.send_header(name, value)
                 self.send_header("X-Content-Type-Options", "nosniff")
+                if _shown_as(response.headers.get("Content-Type") or "") != PDF:  # The reader of the browser needs it off.
+                    self.send_header("Content-Security-Policy", "sandbox")
                 self.end_headers()
                 while with_body and (chunk := response.read(CHUNK)):
                     self.wfile.write(chunk)

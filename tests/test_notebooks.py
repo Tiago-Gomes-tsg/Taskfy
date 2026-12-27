@@ -26,6 +26,7 @@ from taskfy.core.notebook_text import (
     split,
 )
 from taskfy.core.services import notebook_service
+from taskfy.integrations.agents.tools_server import ToolBox
 from taskfy.ui.pages.notebooks_page import ListDialog
 from taskfy.ui.windows.main_window import MainWindow
 
@@ -326,3 +327,103 @@ def test_leaving_the_notebook_stops_the_answer(window, service):
     assert page.stop is None
     assert page.ask_button.isEnabled()
     assert service.entries(notebook.id) == []
+
+
+def test_guide_and_studying_with_the_agent(services, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(services)
+    try:
+        notebook = filled(services.notebook_service)
+        window.show_page("notebooks")
+        page = window.pages["notebooks"]
+        page.show_guide()
+        app.processEvents()
+        dialog = window.findChildren(ListDialog)[-1]
+        shown = " ".join(item.text() for item in dialog.findChildren(QLabel))
+        assert "NotebookLM" in shown and "Falta conectar uma IA" in shown and services.agent_service.name() in shown
+        assert "{name}" not in shown
+        dialog.closed.emit()
+        page.open(notebook)
+        assert page.study_button.isHidden()
+        page.service.assistant = FakeAssistant("x")
+        page.refresh()
+        assert not page.study_button.isHidden() and page.study_button.isEnabled()
+        agent = window.pages["agent"]
+        sent: list[str] = []
+        monkeypatch.setattr(agent, "send", lambda: sent.append(agent.composer.toPlainText()))
+        page.study_requested.emit("Me explique")
+        assert sent == ["Me explique"] and window.stack.currentWidget() is agent
+    finally:
+        window.close()
+
+
+def test_agent_studies_with_the_person(services, tmp_path):
+    box = ToolBox(services)
+    notebook = filled(services.notebook_service)
+    found = box.call("buscar_no_caderno", {"id": notebook.id, "pergunta": "Quem bloqueia conexões?"})
+    assert found.startswith("[Redes]") and "criptografia" not in found
+    assert not services.notebook_service.entries(notebook.id)
+    assert "Nenhum trecho" in box.call("buscar_no_caderno", {"id": notebook.id, "pergunta": "zebra"})
+    said = box.call("adicionar_ao_caderno", {"caderno": " segurança ", "titulo": "Aula", "texto": "VPN é um túnel."})
+    assert said == "“Aula” adicionado ao Caderno Segurança."
+    before = len(services.notebook_service.list_notebooks())
+    secret = tmp_path / "segredo.txt"
+    secret.write_text("Texto que a pessoa não compartilhou com ninguém, nunca.", encoding="utf-8")
+    for wrong in ({}, {"texto": "a", "livro": 1}, {"livro": 999}, {"arquivo": str(secret)}, {"arquivo": "segredo"}):
+        with pytest.raises(TaskfyError):
+            box.call("adicionar_ao_caderno", {"caderno": "Novo"} | wrong)
+    assert len(services.notebook_service.list_notebooks()) == before
+    deck, _added = services.flashcard_service.import_cards("Segurança", [("O que é VPN?", "Um túnel")])
+    card = services.flashcard_service.list_cards(deck.id)[0]
+    assert box.call("responder_cartao", {"id": card.id, "resultado": "errei"}).endswith("ainda hoje.")
+    assert box.call("responder_cartao", {"id": card.id, "resultado": "bom"}).endswith("amanhã.")
+    with pytest.raises(TaskfyError):
+        box.call("responder_cartao", {"id": card.id, "resultado": "again"})
+    assert services.flashcard_service.review_summary()["today"] == 2
+
+
+# Materials and homework on the page
+
+
+def test_materials_homework_and_the_lock(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    root = tmp_path / "Aulas"
+    (root / "Redes").mkdir(parents=True)
+    (root / "Redes" / "Aula 1.mp4").write_bytes(b"video")
+    (root / "Redes" / "Aula 1.srt").write_text("1\n00:01:05,000 --> 00:01:09,000\n" + FIREWALL, encoding="utf-8")
+    window = MainWindow(build_services(AppConfig.for_testing(tmp_path / "dados")))
+    window.show()
+    window.show_page("notebooks")
+    page, services = window.pages["notebooks"], window.services
+    notebook = services.notebook_service.create("Redes")
+    page.show_tab("materials")
+    services.material_service.choose(root)
+    services.material_service.scan()
+    page.materials_panel.refresh()
+    app.processEvents()
+    assert "Aula 1" in [item.toolTip() or item.text() for item in page.materials_panel.findChildren(QLabel)]
+    lesson = services.material_service.courses()[0][1][0]
+    services.material_service.use(lesson, notebook.id)
+    end = time.monotonic() + 10
+    while services.material_service._working and time.monotonic() < end:
+        QTest.qWait(20)
+    page.open(notebook)
+    (source,) = services.notebook_service.sources(notebook.id)
+    page._switch_ai(source)
+    assert not services.notebook_service.sources(notebook.id)[0].for_ai
+    assert not services.material_service.get(lesson.id).for_ai
+    entry = services.notebook_service.ask(notebook.id, "firewall", Event(), only_search=True)
+    page.show_citation(entry.citations[0])
+    app.processEvents()
+    assert any(item.text() == "Assistir neste ponto" for item in window.findChildren(QPushButton))
+    window.services.material_service.close()
+    page.show_tab("homework")
+    page.show_tab("achievements")
+    page.lesson = lesson
+    page._keep_place(30_000, 100_000)
+    assert services.material_service.get(lesson.id).stopped_at == 30
+    page._keep_place(99_000, 100_000)
+    assert services.material_service.get(lesson.id).seen_at
+    window.force_quit = True
+    window.close()
+    app.processEvents()

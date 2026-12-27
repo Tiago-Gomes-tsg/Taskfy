@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
+from taskfy.core.backup import address_keys
 from taskfy.core.errors import IntegrationUnavailableError, NotFoundError, ValidationError
 from taskfy.core.models.entities import Book, BookSource, ReadingRepository
 from taskfy.core.repositories.book_repository import BookRepository
@@ -95,11 +96,21 @@ class ReadingService:
         self, url: str, name: str = "", username: str = "", password: str = ""
     ) -> ReadingRepository:
         """Open the catalog once and keep it only if it works."""
-        url, username = _complete_url(url), username.strip()
+        typed, username = url.strip(), username.strip()
+        # A password does not go open through the network without the person asking for it.
+        url = _complete_url(f"https://{typed}" if username and typed and "://" not in typed else typed)
         if any(item.url == url for item in self.store.list_all()):
             raise ValidationError("Este repositório já foi adicionado.")
         login = client.Login(url, username, password) if username else None
-        catalog = self._feed(url, login)
+        try:
+            catalog = self._feed(url, login, url)
+        except ValidationError as exc:
+            if login and "://" not in typed and _is_local(typed):
+                raise ValidationError(
+                    f"{exc} Se este servidor só tem http, escreva http:// na frente do endereço. Assim a senha vai sem "
+                    "proteção pela sua rede."
+                ) from exc
+            raise
         if login:
             self.settings.set_secret(_secret_name(url), password)
         try:
@@ -111,7 +122,7 @@ class ReadingService:
 
     def add_ready_catalogs(self) -> None:
         """Put the suggested catalogs in the list, once each: the ones the user removed do not come back."""
-        offered = set(json.loads(self.settings.get(OFFERED) or "[]"))
+        offered = _read_set(self.settings.get(OFFERED))
         present = {item.url for item in self.store.list_all()}
         for name, url, _description in SUGGESTIONS:
             if url not in offered | present:
@@ -131,13 +142,14 @@ class ReadingService:
 
     def open_feed(self, repository_id: int, url: str = "") -> Feed:
         repository = self._repository(repository_id)
-        return self._feed(url or repository.url, self._login(repository))
+        return self._feed(url or repository.url, self._login(repository), repository.url)
 
     def search(self, repository_id: int, search_url: str, text: str) -> Feed:
-        login = self._login(self._repository(repository_id))
+        repository = self._repository(repository_id)
+        login = self._login(repository)
         if "{searchTerms" not in search_url:
             self._check_online()
-            search_url = feed.search_template(*client.get(search_url, login))
+            search_url = feed.search_template(*client.get(search_url, login, home=repository.url))
         if "{searchTerms" not in search_url:
             raise ValidationError("A busca deste repositório não funciona no Taskfy.")
         url = search_url.replace("{searchTerms?}", "{searchTerms}")
@@ -146,12 +158,13 @@ class ReadingService:
         while "{" in url and "}" in url[url.index("{") :]:
             start = url.index("{")
             url = url[:start] + url[url.index("}", start) + 1 :]
-        return self._feed(url, login)
+        return self._feed(url, login, repository.url)
 
     def cover(self, repository_id: int, url: str) -> bytes:
         if not url.startswith("data:"):
             self._check_online()
-        return client.get(url, self._login(self._repository(repository_id)), client.MAX_IMAGE_BYTES)[0]
+        repository = self._repository(repository_id)
+        return client.get(url, self._login(repository), client.MAX_IMAGE_BYTES, home=repository.url)[0]
 
     def saved_books(self, repository_id: int) -> dict[tuple[str, str], int]:
         return self.store.saved_books(repository_id)
@@ -176,10 +189,11 @@ class ReadingService:
         if saved := self.store.saved_books(repository_id).get((entry.id, item.kind)):
             return self.book_service.get(saved)
         self._check_online()
-        login = self._login(self._repository(repository_id))
+        repository = self._repository(repository_id)
+        login = self._login(repository)
         temporary = self.book_service.extracted_dir / f"{uuid4().hex}.download"
         try:
-            client.download(item.url, temporary, login, progress)
+            client.download(item.url, temporary, login, progress, home=repository.url)
             if item.kind == "pdf":
                 _unpack_pdf(temporary)
             book = self.book_service.add_file(temporary, item.kind, entry.title, entry.author)
@@ -228,7 +242,8 @@ class ReadingService:
         repository = self.store.get(source.repository_id) if source and source.repository_id else None
         # Without its repository, a title still opens when the server asks for no password.
         login = self._login(repository) if repository else None
-        return client.get(feed.page_url(book.file_path, index), login, client.MAX_IMAGE_BYTES)[0]
+        url = feed.page_url(book.file_path, index)
+        return client.get(url, login, client.MAX_IMAGE_BYTES, home=repository.url if repository else url)[0]
 
     def save_page(self, book: Book, index: int, page_count: int) -> Book:
         updated = self.book_service.update_progress(book.id, round((index + 1) * 100 / page_count))
@@ -239,9 +254,14 @@ class ReadingService:
 
     # Helpers
 
-    def _feed(self, url: str, login: client.Login | None) -> Feed:
+    def _feed(self, url: str, login: client.Login | None, home: str) -> Feed:
         self._check_online()
-        return feed.parse(*client.get(url, login))
+        if address_keys.MARK in url:
+            raise ValidationError(
+                "O endereço deste catálogo tinha uma chave, e ela não vai nas cópias de segurança. Remova o catálogo e "
+                "adicione de novo com o endereço completo."
+            )
+        return feed.parse(*client.get(url, login, home=home))
 
     def _repository(self, repository_id: int) -> ReadingRepository:
         repository = self.store.get(repository_id)
@@ -309,3 +329,10 @@ def _is_local(address: str) -> bool:
         return ipaddress.ip_address(host).is_private
     except ValueError:
         return host == "localhost" or host.endswith(".local") or "." not in host
+
+
+def _read_set(text: str | None) -> set[str]:
+    try:
+        return {str(item) for item in json.loads(text or "[]")}
+    except (ValueError, TypeError):
+        return set()

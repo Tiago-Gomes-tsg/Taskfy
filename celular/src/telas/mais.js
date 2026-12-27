@@ -15,10 +15,14 @@ export const title = 'Mais'
 export function render(place) {
   const go = (page) => () => { location.hash = `#/${page}` }
   const linked = conexao.peers().length
+  const computers = conexao.peers().filter((peer) => peer.port)
+  // Com mais de um computador, a página de controle deixa escolher.
+  const remote = go(computers.length === 1 ? `aovivo/${computers[0].id}` : 'controle')
   place.append(...[
     h('div', { class: 'lista' },
       row({ name: 'agent', title: 'Agente', detail: `Converse com a ${persona.name()}, daqui ou do computador`, onclick: go('agente') }),
-      row({ name: 'devices', title: 'Controlar o computador', detail: 'Janelas, tela, programas, som e desligar', onclick: go('controle') })),
+      row({ name: 'tv', title: 'Tela do computador', detail: 'Veja e use com o dedo, o mouse e o teclado', onclick: remote }),
+      row({ name: 'devices', title: 'Controlar o computador', detail: 'Janelas, programas, som e desligar', onclick: go('controle') })),
     linked > 0 && h('h2', { class: 'secao' }, 'No computador'),
     linked > 0 && h('div', { class: 'lista' },
       row({ name: 'phone', title: 'Celular e computador', detail: ligacao.on() ? 'Ligados mesmo com o aplicativo fechado' : 'Ligação, copiar e colar e achar o celular', onclick: go('ligacao') }),
@@ -38,8 +42,9 @@ export function render(place) {
     h('h2', { class: 'secao' }, 'Organização'),
     h('div', { class: 'lista' },
       row({ name: 'google', title: 'Agenda e e-mails', detail: google.connected() ? 'Google conectado' : 'Os compromissos e os e-mails importantes do Google', onclick: go('agenda') }),
+      row({ name: 'schedule', title: 'Cronograma', detail: 'Rotina, estudos e sequências', onclick: go('cronograma') }),
       row({ name: 'dumbbell', title: 'Academia', detail: 'Treinos, séries e evolução', onclick: go('academia') }),
-      row({ name: 'wallet', title: 'Finanças', detail: 'Gastos, contas a vencer e metas', onclick: go('financas') }),
+      row({ name: 'wallet', title: 'Finanças', detail: 'Gastos, contas, metas e patrimônio', onclick: go('financas') }),
       row({ name: 'branch', title: 'GitHub', detail: 'Projetos, tarefas e avisos', onclick: go('github') }),
       row({ name: 'timer', title: 'Foco', detail: dados.get('focus') && 'Sessão aberta', onclick: go('foco') }),
       row({ name: 'calendar', title: 'Calendário', onclick: go('calendario') }),

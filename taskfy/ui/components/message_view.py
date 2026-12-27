@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
+    QImage,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
@@ -41,7 +42,7 @@ class MarkdownText(QTextBrowser):
         self.set_text(text)
 
     def set_text(self, text: str) -> None:
-        links = []
+        links, pictures = [], []
         self.document().setMarkdown(text, FEATURES)
         # Long lines of code wrap instead of being cut.
         cursor = QTextCursor(self.document())
@@ -55,6 +56,8 @@ class MarkdownText(QTextBrowser):
                 piece = pieces.fragment()
                 if piece.charFormat().isAnchor():
                     links.append((piece.position(), piece.length()))
+                if piece.charFormat().isImageFormat():
+                    pictures.append((piece.position(), piece.length()))
                 pieces += 1
             if not cursor.movePosition(QTextCursor.MoveOperation.NextBlock):
                 break
@@ -64,9 +67,15 @@ class MarkdownText(QTextBrowser):
             cursor.setPosition(start)
             cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
             cursor.mergeCharFormat(color)
+        # Qt opens the file of a picture by itself, even one in another computer. The words around it stay.
+        for start, length in reversed(pictures):
+            cursor.setPosition(start)
+            cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText("[imagem]" * length, QTextCharFormat())
 
-    def loadResource(self, _kind: int, _url: QUrl) -> object:  # noqa: N802
-        return None
+    def loadResource(self, kind: int, _url: QUrl) -> object:  # noqa: N802
+        # Without an answer, Qt looks for the file by itself.
+        return QImage(1, 1, QImage.Format.Format_ARGB32) if kind == QTextDocument.ResourceType.ImageResource.value else b""
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         event.ignore()  # The conversation scrolls, not the message.

@@ -19,6 +19,7 @@ LARGEST_FILE = 5_000_000
 MOST_LINES = 20_000
 MOST_CENTS = 100_000_000_000
 LONGEST_TITLE = 120
+REAIS = "R$ "
 HOW_TO_WRITE = "Escreva o valor em números, como 25,90."
 UNKNOWN = "Não reconheci este arquivo. Baixe o extrato do banco em OFX ou em CSV."
 DATES = ("data", "date", "dt")
@@ -61,6 +62,45 @@ def parse_cents(text: str, *, exact: bool = False) -> int:
     if cents > MOST_CENTS:
         raise ValidationError("Este valor é grande demais.")
     return -cents if negative else cents
+
+
+def typed_amount(text: str, cursor: int, before: str = "") -> tuple[str, int]:
+    """How an amount looks while it is typed: 1234,5 shows as R$ 1.234,5. Returns the text and the place of the cursor.
+
+    `before` is what was there before the last key, to tell a dot that was typed from the ones that were put here.
+    """
+    if len(text) - len(before) > 1 or not text.startswith(REAIS):  # Pasted, or typed over everything.
+        try:
+            cents = abs(parse_cents(text))
+        except ValidationError:
+            pass
+        else:
+            shown = REAIS + f"{cents // 100:,}".replace(",", ".") + (f",{cents % 100:02d}" if cents % 100 else "")
+            return shown, len(shown)
+    elif cursor and text[cursor - 1] == "." and text[: cursor - 1] + text[cursor:] == before:
+        text = f"{text[: cursor - 1]},{text[cursor:]}"
+    kept, left, comma = "", 0, False  # `left` counts what stays before the cursor.
+    for place, char in enumerate(text):
+        if char in "0123456789" or (char == "," and not comma):
+            if char == "0" and not kept:
+                following = text[place + 1 :].lstrip(".")[:1]
+                if following and following in "0123456789":
+                    continue
+            if char == "," and not kept:
+                kept, left = "0", left + (place < cursor)
+            comma = comma or char == ","
+            kept += char
+            left += place < cursor
+    if not kept:
+        return "", 0
+    whole, _comma, part = kept.partition(",")
+    whole = whole[:9]
+    shown = REAIS + f"{int(whole):,}".replace(",", ".") + ("," + part[:2] if comma else "")
+    place = len(REAIS)
+    while left and place < len(shown):
+        left -= shown[place] != "."
+        place += 1
+    return shown, place
 
 
 def parse_day(text: str) -> str:
