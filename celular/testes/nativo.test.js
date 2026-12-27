@@ -32,7 +32,7 @@ let peer
 let song
 before(async () => {
   const source = path.join(root, 'android/app/src/main/java/app/taskfy/celular')
-  const files = ['Conexao', 'Direto', 'Fluxo', 'Baixar', 'Internet', 'Enviar', 'Volta', 'Linha', 'Segredos'].map((name) => path.join(source, `${name}.java`))
+  const files = ['Conexao', 'Direto', 'Fluxo', 'Baixar', 'Internet', 'Enviar', 'Volta', 'Linha', 'Segredos', 'Chamado', 'Modelo'].map((name) => path.join(source, `${name}.java`))
   execFileSync(java('javac'), ['-encoding', 'UTF-8', '-nowarn', '-cp', json, '-d', folder, ...files, path.join(root, 'testes/nativo/Prova.java')], { stdio: ['ignore', 'inherit', 'pipe'] })
   ;[pc, bridge] = await Promise.all([startPc('--com-dados', '--com-celular'), startBridge(), dados.open('nativo')])
   const { port, code } = conexao.readInvitation((await pc.run('code')).text)
@@ -267,4 +267,29 @@ test('a volta do Spotify só aceita o estado certo e não para em um pedido queb
   assert.match(await good.text(), /Pode voltar ao Taskfy/)
   await ended
   assert.match(output, /codigo a\/b$/)
+})
+
+test('reconhece a chamada por voz com as mesmas regras do PC', async () => {
+  const file = path.resolve(root, '../tests/chamada.json')
+  const cases = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const found = JSON.parse(await run('chamada', file))
+  assert.deepEqual(found.calls, cases.calls.map((item) => item.call))
+  assert.deepEqual(found.heard, cases.gate.heard)
+})
+
+test('só guarda o detector da chamada quando o pacote é o esperado', async () => {
+  const pack = async (names) => {
+    const zip = new JSZip()
+    for (const name of names) zip.file(name, name)
+    const file = path.join(folder, `${randomBytes(4).toString('hex')}.zip`)
+    fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }))
+    return file
+  }
+  const target = path.join(folder, 'chamada')
+  assert.equal(await run('modelo', await pack(['m/final.mdl', 'm/ivector/final.ie']), target), 'pronto')
+  assert.deepEqual(fs.readdirSync(target).sort(), ['final.mdl', 'ivector'])
+  assert.match(await run('modelo', await pack(['m/../../fora.txt', 'm/final.mdl']), target), /^ERRO/)
+  assert.match(await run('modelo', await pack(['m/outro.txt']), path.join(folder, 'outra')), /^ERRO/)
+  assert.equal(fs.existsSync(path.join(folder, 'fora.txt')), false)
+  assert.equal(fs.existsSync(path.join(folder, 'chamada-novo')), false)
 })

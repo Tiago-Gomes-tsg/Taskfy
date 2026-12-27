@@ -54,24 +54,29 @@ def ready(folder: Path) -> bool:
 def install(folder: Path, progress: Callable[[int], object]) -> None:
     """Download, check and put in place. `progress` receives the percentage and may raise to give up."""
     folder.parent.mkdir(parents=True, exist_ok=True)
-    total, done = RUNNER.size + WEIGHTS.size, 0
     with tempfile.TemporaryDirectory(prefix=".baixando-voz-", dir=folder.parent) as temp:
         fresh, package = Path(temp) / "novo", Path(temp) / "programa.zip"
         fresh.mkdir()
-        for item, target in ((RUNNER, package), (WEIGHTS, fresh / MODEL)):
-            before = done
-            client.download(
-                item.url, target, progress=lambda part, item=item, before=before: progress(
-                    int((before + item.size * part / 100) * 100 / total)
-                )
-            )  # fmt: skip
-            with target.open("rb") as file:
-                if hashlib.file_digest(file, "sha256").hexdigest() != item.sha256:
-                    raise ValidationError("O arquivo baixado não confere com o original. Nada foi instalado.")
-            done += item.size
+        fetch(((RUNNER, package), (WEIGHTS, fresh / MODEL)), progress)
         _unpack(package, fresh)
         shutil.rmtree(folder, ignore_errors=True)
         fresh.rename(folder)
+
+
+def fetch(items: tuple[tuple[Package, Path], ...], progress: Callable[[int], object]) -> None:
+    """Download each package to its place and check it."""
+    total, done = sum(item.size for item, _target in items), 0
+    for item, target in items:
+        before = done
+        client.download(
+            item.url, target, progress=lambda part, item=item, before=before: progress(
+                int((before + item.size * part / 100) * 100 / total)
+            )
+        )  # fmt: skip
+        with target.open("rb") as file:
+            if hashlib.file_digest(file, "sha256").hexdigest() != item.sha256:
+                raise ValidationError("O arquivo baixado não confere com o original. Nada foi instalado.")
+        done += item.size
 
 
 def _unpack(package: Path, folder: Path) -> None:

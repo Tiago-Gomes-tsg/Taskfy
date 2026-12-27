@@ -256,8 +256,20 @@ def test_tools_of_tasks_gym_and_trash(services, tmp_path):
     assert services.gym_service.workouts()[0].days == [0, 3]
     assert "42,5 kg × 8" in use("registrar_serie", exercicio="supino", repeticoes=8, carga=42.5)
     gym = use("ver_academia")
-    assert "Treino peito (segunda, quinta)" in gym and "5 × 10" in gym and "Hoje: Supino reto 42,5 kg × 8" in gym
+    assert "Treino peito (segunda, quinta)" in gym and "5 × 8" in gym and "Hoje: Supino reto 42,5 kg × 8" in gym
     assert "42,5 kg × 8" in use("historico_do_exercicio", exercicio="supino reto")
+    more = {"nome": "Supino reto", "repeticoes": 6, "repeticoes_max": 8, "descanso": 150, "observacao": "Ou na máquina"}
+    use("montar_treino", nome="Peito", descricao="Foco em peito", cardio=10, cardio_max=15, duracao=65, duracao_max=85, calorias=390, calorias_max=690,
+        exercicios=[more, {"nome": "Rosca de punho"}, {"nome": "Prancha maluca", "musculo": "antebraço"}])  # fmt: skip
+    use("montar_treino", nome="Peito", exercicios=[{"nome": "Supino reto", "series": 3}])  # The rest stays.
+    gym = use("ver_academia")
+    assert "Foco em peito\nCardio de 10 a 15 min, duração de 65 a 85 min, gasto estimado de 390 a 690 kcal" in gym
+    assert "Supino reto (Peito): 3 × 6 a 8, descanso de 2min 30s" in gym and "Observação: Ou na máquina" in gym
+    assert "Rosca de punho (Antebraço)" in gym and "Prancha maluca (Antebraço)" in gym
+    with pytest.raises(TaskfyError):
+        use("montar_treino", nome="Peito", exercicios=[{"nome": "Supino reto", "musculo": "Asa"}])
+    with pytest.raises(TaskfyError):
+        use("montar_treino", nome="Peito", agua=2)
     # Cards, reports, copies
     use("criar_cartoes", baralho="Bio", cartoes=[{"frente": "DNA?", "verso": "x"}])
     card = services.flashcard_service.list_cards()[0]

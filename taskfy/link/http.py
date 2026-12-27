@@ -212,9 +212,10 @@ class LinkServer:
         identity: Identity,
         routes: Routes,
         authorize: Callable[[str, str], bool],
-        port: int,
+        ports: Iterable[int],
         host: str = "0.0.0.0",
     ):
+        """It takes the first of `ports` that is free, or any other one."""
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(identity.cert_path, identity.key_path, identity.key_password)
@@ -259,11 +260,11 @@ class LinkServer:
         handler = type(
             "BoundHandler", (_Handler,), {"routes": routes, "authorize": staticmethod(authorize)}
         )
-        try:
-            self._server = Server((host, port), handler)
-        except OSError:
-            if not port:
-                raise
+        for port in ports:
+            with suppress(OSError):
+                self._server = Server((host, port), handler)
+                break
+        else:
             self._server = Server((host, 0), handler)
         self.port = self._server.server_address[1]
         self._thread = threading.Thread(

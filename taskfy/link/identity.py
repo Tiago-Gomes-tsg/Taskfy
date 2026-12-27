@@ -30,8 +30,9 @@ def fingerprint_of(der: bytes) -> str:
     return hashlib.sha256(der).hexdigest()
 
 
-def default_name() -> str:
-    return socket.gethostname() or "Computador"
+def default_name(person: str = "") -> str:
+    computer = socket.gethostname() or "Computador"
+    return f"{computer[:30]} ({person[:27].strip()})" if person else computer
 
 
 def load_identity(secrets_dir: Path, secrets: SecretStore) -> Identity:

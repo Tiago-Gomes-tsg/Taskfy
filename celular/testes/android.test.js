@@ -18,6 +18,14 @@ test('o aplicativo não pede para ler notificações, SMS nem a tela dos outros'
   assert.doesNotMatch(ler('app/build.gradle'), /productFlavors/);
 });
 
+test('o microfone da chamada é um serviço à parte, fechado para outros aplicativos e desligado de fábrica', () => {
+  assert.match(ler('app/src/main/AndroidManifest.xml'), /"\.EscutaService"\s+android:exported="false"\s+android:foregroundServiceType="microphone"/)
+  const servico = ler('app/src/main/java/app/taskfy/celular/EscutaService.java')
+  assert.match(servico, /getBoolean\("chamada", false\)/)
+  // O detector ouve tudo, então nada nele pode falar com a internet.
+  for (const nome of ['EscutaService', 'Ouvido']) assert.doesNotMatch(ler(`app/src/main/java/app/taskfy/celular/${nome}.java`), /java\.net|HttpsURLConnection|Conexao/)
+})
+
 test('a tela do celular só é mostrada por um serviço do tipo certo, fechado para outros aplicativos', () => {
   const comum = ler('app/src/main/AndroidManifest.xml')
   assert.match(comum, /FOREGROUND_SERVICE_MEDIA_PROJECTION/)

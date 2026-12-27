@@ -7,6 +7,11 @@ import * as voz from './voz/voz.js'
 
 const LOOKS = { '': ['Falar', 'mic'], listening: ['Enviar fala', 'right'], thinking: ['Entendendo', 'mic'], speaking: ['Calar', 'stop'] }
 
+// Quem chamou por voz já quer falar: a próxima conversa que abrir começa ouvindo.
+const FRESH = 8000
+let called = 0
+export const listenNext = () => { called = Date.now() }
+
 /** O botão de falar de uma conversa. `before` é o que já estava escrito, `show` escreve e `done` recebe se havia algo. */
 export function falar({ before, show, note, done, agent = () => undefined }) {
   let state = ''
@@ -89,5 +94,9 @@ export function falar({ before, show, note, done, agent = () => undefined }) {
   }
 
   go('')
+  if (Date.now() - called < FRESH) {
+    called = 0
+    setTimeout(() => { if (open && !state) hear() })
+  }
   return { button, meter, say, close }
 }

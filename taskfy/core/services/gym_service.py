@@ -22,11 +22,25 @@ from taskfy.core.time_utils import local_day, local_today, utc_now_iso
 
 # The phone reads the same file.
 READY = project_root() / "taskfy" / "resources" / "academia.json"
-MUSCLES = ("Peito", "Costas", "Ombros", "Bíceps", "Tríceps", "Pernas", "Glúteos", "Abdômen", "Cardio", "Outro")
+MUSCLES = (
+    "Peito", "Costas", "Trapézio", "Ombros", "Ombro posterior", "Bíceps", "Tríceps", "Antebraço", "Pernas", "Panturrilha",
+    "Glúteos", "Abdômen", "Cardio", "Outro",
+)  # fmt: skip
+# Groups that came later: where their exercises were kept before, and the words that tell them.
+LATER = {
+    "Antebraço": (("Bíceps", "Tríceps", "Outro"), ("punho", "antebraco")),
+    "Trapézio": (("Costas", "Ombros", "Outro"), ("encolhimento", "trapezio")),
+    "Panturrilha": (("Pernas", "Outro"), ("panturrilha", "gemeos")),
+    "Ombro posterior": (("Ombros", "Costas", "Outro"), (
+        "crucifixo inverso", "crucifixo invertido", "ombro posterior", "posterior de ombro", "deltoide posterior", "face pull",
+    )),
+}  # fmt: skip
 KINDS = {"weight": "Carga e repetições", "reps": "Só repetições", "time": "Tempo"}
 MAX_WEIGHT = 1000
 MAX_REPS = {"weight": 1000, "reps": 1000, "time": 6 * 3600}
 STEP = 2.5  # The usual next load, in kilos.
+MOST = {"cardio": 300, "minutes": 600, "calories": 5000}  # Of what a workout plans.
+MAX_TEXT = 500  # Letters in the notes of an exercise and in what a workout is about.
 MAX_PHOTO = 300_000  # Bytes. The screens make it smaller than this.
 TRAINED = (1, 10, 25, 50, 100, 200, 300, 500, 1000)  # Days.
 LIFTED = (1, 10, 50, 100, 250, 500, 1000)  # Tonnes.
@@ -106,8 +120,8 @@ class GymService:
             if not same.archived_at or exercise_id is not None:
                 raise ValidationError("Já existe um exercício com esse nome.")
             exercise_id = same.id  # It comes back with its history.
-        if notes is not None and len(notes) > 500:
-            raise ValidationError("A anotação pode ter até 500 letras.")
+        if notes is not None and len(notes.strip()) > MAX_TEXT:
+            raise ValidationError(f"As observações podem ter até {MAX_TEXT} letras.")
         if exercise_id is not None:
             before = self.exercise(exercise_id)
             if before.kind != kind and self._used(exercise_id):
@@ -129,6 +143,20 @@ class GymService:
         """Common exercises that the person does not have yet."""
         mine = {fold(item.name) for item in self.exercises()}
         return [item for item in json.loads(READY.read_text("utf-8")) if fold(item["name"]) not in mine]
+
+    def misplaced(self) -> list[tuple[GymExercise, str]]:
+        """Exercises made before their group existed, with the group where they fit."""
+        return [
+            (item, muscle)
+            for item in self.exercises()
+            for muscle, (before, words) in LATER.items()
+            if item.muscle in before and any(word in fold(item.name) for word in words)
+        ]
+
+    def set_muscle(self, exercise_id: int, muscle: str) -> None:
+        if muscle not in MUSCLES:
+            raise ValidationError("Escolha o grupo muscular.")
+        self.gym.save_exercise(exercise_id, muscle=muscle)
 
     def remove_exercise(self, exercise_id: int) -> bool:
         """Out of the list and of the workouts. True when it was kept hidden, because it has history."""
@@ -176,28 +204,36 @@ class GymService:
             (item, exercises[item.exercise_id]) for item in self.gym.items(workout_id) if item.exercise_id in exercises
         ]
 
-    def save_workout(self, name: str, days: list[int], workout_id: int | None = None) -> int:
+    def save_workout(
+        self, name: str, days: list[int], workout_id: int | None = None, about: str | None = None, **plan: tuple[int, int]
+    ) -> int:
+        """`plan` has `cardio`, `minutes` and `calories`, each with its two ends. What is not told stays as it was."""
         name = _name(name)
         if any(fold(item.name) == fold(name) and item.id != workout_id for item in self.gym.workouts()):
             raise ValidationError("Já existe um treino com esse nome.")
         weekdays = ",".join(str(day) for day in sorted(set(days)) if 0 <= day <= 6)
-        return self.gym.save_workout(workout_id, name=name, weekdays=weekdays)
+        more = {} if about is None else {"about": about.strip()}
+        if len(more.get("about", "")) > MAX_TEXT:
+            raise ValidationError(f"A descrição pode ter até {MAX_TEXT} letras.")
+        for key, ends in plan.items():
+            more[key], more[f"{key}_max"] = _range(*ends, MOST[key])
+        return self.gym.save_workout(workout_id, name=name, weekdays=weekdays, **more)
 
     def remove_workout(self, workout_id: int) -> None:
         """The sets already done stay in the history."""
         self.gym.delete_workout(workout_id)
 
-    def add_item(self, workout_id: int, exercise_id: int, sets: int = 3, reps: int = 10) -> int:
+    def add_item(self, workout_id: int, exercise_id: int, sets: int = 3, reps: int = 10, reps_max: int = 0) -> int:
         items = self.gym.items(workout_id)
         if any(item.exercise_id == exercise_id for item in items):
             raise ValidationError("Este exercício já está no treino.")
         position = max((item.position for item in items), default=-1) + 1
         return self.gym.save_item(
-            None, workout_id=workout_id, exercise_id=exercise_id, position=position, **_plan(sets, reps)
+            None, workout_id=workout_id, exercise_id=exercise_id, position=position, **_plan(sets, reps, reps_max)
         )
 
-    def plan_item(self, item_id: int, sets: int, reps: int) -> None:
-        self.gym.save_item(item_id, **_plan(sets, reps))
+    def plan_item(self, item_id: int, sets: int, reps: int, reps_max: int = 0) -> None:
+        self.gym.save_item(item_id, **_plan(sets, reps, reps_max))
 
     def move_item(self, workout_id: int, item_id: int, step: int) -> None:
         items = self.gym.items(workout_id)
@@ -258,11 +294,11 @@ class GymService:
         return weight, reps
 
     def suggestion(self, item: GymItem) -> float | None:
-        """A greater load, when everything that was planned was done the last time."""
+        """A greater load, when everything that was planned was done the last time. In a range, up to its end."""
         last = self.last_time(item.exercise_id)
         if not last or self.exercise(item.exercise_id).kind != "weight" or not last.best:
             return None
-        full = [done for done in last.sets if done.weight == last.best and done.reps >= item.reps]
+        full = [done for done in last.sets if done.weight == last.best and done.reps >= (item.reps_max or item.reps)]
         if len(full) < item.sets or last.best + STEP > MAX_WEIGHT or self.guess(item.exercise_id)[0] > last.best:
             return None
         return last.best + STEP
@@ -399,10 +435,21 @@ def _name(name: str) -> str:
     return name
 
 
-def _plan(sets: int, reps: int) -> dict:
-    if not 1 <= int(sets) <= 20 or not 1 <= int(reps) <= MAX_REPS["time"]:
+def _range(low: int, high: int, most: int) -> tuple[int, int]:
+    """Both ends as they are kept: a single number has no end."""
+    low, high = int(low), int(high)
+    if not 0 <= low <= most or not 0 <= high <= most:
+        raise ValidationError(f"Use números de 0 a {most}.")
+    if high and high < low:
+        raise ValidationError("Em uma faixa, o segundo número é o maior.")
+    return (low, high if high > low else 0) if low else (high, 0)
+
+
+def _plan(sets: int, reps: int, reps_max: int) -> dict:
+    reps, reps_max = _range(reps, reps_max, MAX_REPS["time"])
+    if not 1 <= int(sets) <= 20 or not reps:
         raise ValidationError("Use de 1 a 20 séries e pelo menos 1 repetição.")
-    return {"sets": int(sets), "reps": int(reps)}
+    return {"sets": int(sets), "reps": reps, "reps_max": reps_max}
 
 
 def _result(kind: str, reps: int, weight: float) -> dict:
@@ -448,3 +495,29 @@ def set_text(kind: str, weight: float, reps: int) -> str:
     if kind == "time":
         return time_text(reps)
     return f"{weight_text(weight)} × {reps}" if kind == "weight" else f"{reps} rep."
+
+
+def goal_text(kind: str, reps: int, reps_max: int = 0) -> str:
+    """What is planned for each set: 10, 8 a 12, 8 a 12 rep. or 30s a 1min."""
+    if kind == "time":
+        return " a ".join(time_text(item) for item in (reps, reps_max) if item)
+    return range_text(reps, reps_max) + (" rep." if kind == "reps" else "")
+
+
+def range_text(low: int, high: int = 0) -> str:
+    return f"{low} a {high}" if high else str(low)
+
+
+def plan_text(workout: GymWorkout) -> str:
+    """Cardio de 10 a 15 min, duração de 65 a 85 min, gasto estimado de 390 a 690 kcal."""
+    parts = [
+        f"{title} de {range_text(low, high)} {unit}"
+        for title, low, high, unit in (
+            ("cardio", workout.cardio, workout.cardio_max, "min"),
+            ("duração", workout.minutes, workout.minutes_max, "min"),
+            ("gasto estimado", workout.calories, workout.calories_max, "kcal"),
+        )
+        if low
+    ]
+    text = ", ".join(parts)
+    return text[:1].upper() + text[1:]

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as TooSlow
 from dataclasses import asdict
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock, Thread
 
 import psutil
 
@@ -21,6 +24,8 @@ from taskfy.link.store import Peer
 RESULTS_KEY = "tools.results"
 HEALTH_KEY = "tools.health."
 MAX_FACTS = 64 * 1024
+ANSWER_SECONDS = 20  # A phone gives up at 30, and a busy computer may take longer than that to be read.
+FRESH_SECONDS = 60
 
 
 class ToolsService:
@@ -30,15 +35,39 @@ class ToolsService:
         self.settings = settings
         self.stop = Event()
         self.link: LinkService | None = None
+        self._reading: Future[dict] | None = None
+        self._read_at = 0.0
+        self._lock = Lock()
 
     def connect(self, link: LinkService) -> None:
         """Computers answer when asked. A phone cannot be asked, so it sends its facts."""
         self.link = link
-        link.routes.add("GET", "/saude", lambda _request: _with_checks(self.facts()))
+        link.routes.add("GET", "/saude", lambda _request: _with_checks(self._facts_in_time()))
         link.routes.add("POST", "/saude", self._receive_health)
 
     def facts(self) -> dict:
         return probe.collect()
+
+    def _facts_in_time(self) -> dict:
+        """The whole reading, or only the quick part when it is late. The reading goes on, and the next request gets it."""
+        with self._lock:
+            reading = self._reading
+            if reading is None or (reading.done() and (reading.exception() or time.monotonic() - self._read_at > FRESH_SECONDS)):
+                reading = self._reading = Future()
+                Thread(target=self._read, args=(reading,), name="taskfy-health", daemon=True).start()
+        try:
+            return reading.result(ANSWER_SECONDS)
+        except TooSlow:
+            return probe.quick()
+
+    def _read(self, reading: Future[dict]) -> None:
+        try:
+            facts = self.facts()
+        except Exception as exc:
+            reading.set_exception(exc)
+        else:
+            self._read_at = time.monotonic()
+            reading.set_result(facts)
 
     def devices(self) -> list[Peer]:
         return self.link.devices() if self.link else []

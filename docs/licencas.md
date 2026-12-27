@@ -23,6 +23,24 @@ O código do Taskfy tem a [licença MIT](../LICENSE). O executável leva junto p
 
 A LGPL garante esse direito. O Qt, o PySide6 e o FFmpeg são usados sem nenhuma mudança, em arquivos `.dll` separados. O código do Taskfy e o arquivo que monta o executável são públicos: instale a versão que quiser no ambiente do Python e siga [Rodar pelo código](../README.md#rodar-pelo-código). Você pode mudar, estudar e depurar o programa à vontade.
 
+## Dentro do aplicativo do celular
+
+| O que é | Licença | Origem |
+| --- | --- | --- |
+| Vosk 0.3.75, da Alpha Cephei, que percebe a chamada por voz | Apache 2.0 | [vosk-api](https://github.com/alphacep/vosk-api) |
+| JNA 5.18.1 | Apache 2.0 ou LGPL 2.1, usado aqui pela Apache 2.0 | [jna](https://github.com/java-native-access/jna) |
+
+O aplicativo leva o texto da licença Apache 2.0 em `META-INF/AL2.0`.
+
+## Baixado só quando você liga
+
+| O que é | Licença | Quando |
+| --- | --- | --- |
+| Vosk 0.3.45, no computador | Apache 2.0 | Ao ligar a chamada por voz |
+| [Modelo de português pequeno](https://alphacephei.com/vosk/models) 0.3, do Vosk | Apache 2.0 | Ao ligar a chamada por voz, no computador e no celular |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) b13729 | MIT | Ao baixar o modelo do PC |
+| [Qwen3.5 2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) | Apache 2.0 | Ao baixar o modelo do PC |
+
 ## O que não vai junto
 
 O Teclado Virtual do Qt, que só tem licença GPL, fica de fora do executável. O whisper.cpp, o Hermes, os programas da Oficina e as ferramentas da página Defesa não estão no executável: cada um é baixado do site oficial só quando você pede, com a licença dele.

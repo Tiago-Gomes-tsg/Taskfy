@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import socket
 import subprocess
 import threading
 import urllib.error
@@ -33,8 +34,11 @@ from taskfy.core.services.settings_service import SettingsService
 from taskfy.core.time_utils import local_now, utc_now_iso
 from taskfy.core.vault import Vault
 from taskfy.integrations.agents.acp import AcpAgent
+from taskfy.integrations.agents.chat import GUIDE as CHAT_GUIDE
+from taskfy.integrations.agents.chat import ChatAgent, ChatServer
 from taskfy.integrations.agents.claude_code import ClaudeAgent, needs_login, read_usage, tool_title
 from taskfy.integrations.agents.engines import (
+    CHATS,
     ENGINES,
     OPENROUTER,
     HermesHome,
@@ -47,6 +51,7 @@ from taskfy.integrations.agents.engines import (
 )
 from taskfy.integrations.agents.events import Command, Event, Launch, Limit, Tokens
 from taskfy.integrations.agents.limits import ask_usage, passed
+from taskfy.integrations.agents.local_model import LocalModel, roomy_folder
 from taskfy.integrations.agents.plugins import ClaudePlugins
 from taskfy.integrations.agents.process import NO_WINDOW, clean_env, kill_tree
 from taskfy.integrations.agents.profiles import AgentProfile, ClaudeProfiles
@@ -57,6 +62,27 @@ from taskfy.integrations.agents.tools_server import VAULT_SETTING
 from taskfy.integrations.agents.trust import is_trusted, is_trusted_by_others
 
 HERMES_KEY = "agent_hermes_key"
+GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai"
+GEMINI_KEY = "agent_gemini_key"
+GEMINI_MODEL = "agent.gemini.model"
+# With a free tier, the ones with more requests a day first.
+GEMINI_MODELS = (
+    ("gemini-3.5-flash-lite", "Flash-Lite 3.5 (mais pedidos por dia)"),
+    ("gemini-3.8-flash", "Flash 3.8"),
+    ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+)
+GEMINI_REFUSALS = {
+    400: "O Gemini não aceitou o pedido. Confira a chave em Agente, Conexões.",
+    401: "O Gemini não aceitou a sua chave. Troque em Agente, Conexões.",
+    403: "O Gemini não aceitou a sua chave. Troque em Agente, Conexões.",
+    404: "Este modelo do Gemini não existe mais. Escolha outro.",
+    429: "O limite gratuito do Gemini acabou por agora. Espere um minuto, ou volte amanhã se for o do dia.",
+    503: "O Gemini está sobrecarregado agora. Tente de novo daqui a pouco.",
+}
+LOCAL_FOLDER = "agent.local.folder"
+RESERVE = "agent.reserve"  # The one that takes the place of Claude first.
+RESERVE_ALONE = "agent.reserve.alone"  # Without asking each time.
+WEEK = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
 CLAUDE_READY = "agent.claude_ready"
 CLAUDE_HOME = Path.home() / ".claude"
 FORK = "copia:"  # Before a session id: the next message goes on from a copy of that session.
@@ -72,8 +98,13 @@ FREE = "free"  # Chosen in this computer, for one conversation at a time.
 _ONLY_CLAUDE = {"auto", FREE}
 START_MODE = "agent.mode"
 CHROME = "agent.chrome"
+LIGHT = "agent.light"  # New conversations without a project open light.
 SCREEN = "agent.screen"
 LIMITS = "agent.limits"
+LIGHT_GUIDE = (
+    "Esta conversa é leve: não tem skills, plugins, conectores (como Gmail e Figma) nem comandos do sistema, para gastar menos. "
+    "Se o pedido precisar de um deles, diga isso em uma frase e explique que basta trocar de Leve para Completa, nas opções da conversa."
+)
 SERVER_NAME = re.compile(r"[A-Za-z0-9][\w:-]{0,120}")
 SCREEN_GUIDE = (
     "O usuário deixou você usar a tela deste computador. Prefira sempre uma ferramenta própria ou um comando, e use a "
@@ -129,8 +160,12 @@ class AgentService:
         self.kept_from_ai: Callable[[], list[Path]] = list  # Study files marked as only of the person.
         # How the tools of a conversation reach the open window. Filled by it.
         self.window_env: Callable[[], dict[str, str]] = dict
+        # The tools answered here, without a program of their own. Filled by the window.
+        self.tools: Callable[[str, dict], str] | None = None
         # Whether a routine leaves the microphone, the recordings and the house alone. Filled by the window too.
         self.routine_is_quiet: Callable[[str], bool] = lambda _name: False
+        self.local = LocalModel()
+        self._roomy: Path | None = None  # Where the model would go, looked up once.
         self.profiles = ClaudeProfiles(CLAUDE_HOME / "agents", folder / "agentes-removidos")
         self.sessions = ClaudeSessions(CLAUDE_HOME / "projects")
         self.memory = AgentMemory(self.vault, lambda: self.settings.get_bool(MEMORY_SETTING, True))
@@ -142,6 +177,8 @@ class AgentService:
     @staticmethod
     def modes(engine: str) -> dict[str, str]:
         """What each AI can do. The programs of the others have no safety check of their own."""
+        if engine in CHATS:
+            return {"ask": MODES["ask"]}
         return MODES if engine == "claude" else {key: text for key, text in MODES.items() if key not in _ONLY_CLAUDE}
 
     def start_mode(self, engine: str = "claude") -> str:
@@ -153,6 +190,10 @@ class AgentService:
         if mode not in MODES or mode == FREE:
             raise ValidationError("Escolha um dos modos da lista.")
         self.settings.set(START_MODE, mode)
+
+    def starts_light(self, project_id: int | None = None, engine: str = "claude", agent: str = "") -> bool:
+        """Work in a folder, and the user's own agents, need everything Claude Code has."""
+        return engine == "claude" and not project_id and not agent and self.settings.get_bool(LIGHT, True)
 
     # Projects and conversations
 
@@ -188,7 +229,7 @@ class AgentService:
             raise NotFoundError("Esta conversa não existe mais.")
         return thread
 
-    def create_thread(self, project_id: int | None, engine: str, first_message: str, model: str, mode: str, agent: str = ""):
+    def create_thread(self, project_id: int | None, engine: str, first_message: str, model: str, mode: str, agent: str = "", light: bool | None = None):
         if engine not in ENGINES:
             raise ValidationError("Escolha uma IA.")
         if agent:
@@ -197,7 +238,8 @@ class AgentService:
         title = title if len(title) <= 60 else title[:59].rstrip() + "…"
         agent = agent if engine == "claude" else ""
         mode = mode if mode in self.modes(engine) else "ask"
-        thread_id = self.agents.create_thread(project_id, engine, title or "Nova conversa", model, mode, agent)
+        light = self.starts_light(project_id, engine, agent) if light is None else light and engine == "claude"
+        thread_id = self.agents.create_thread(project_id, engine, title or "Nova conversa", model, mode, agent, light)
         return self.get_thread(thread_id)
 
     def rename_thread(self, thread_id: int, title: str) -> None:
@@ -231,7 +273,7 @@ class AgentService:
             raise ValidationError("Espere a primeira resposta desta conversa.")
         title = f"{thread.title[:110]} (cópia)"
         copy = self.agents.create_thread(
-            thread.project_id, "claude", title, thread.model, "ask" if thread.mode == FREE else thread.mode, thread.agent
+            thread.project_id, "claude", title, thread.model, "ask" if thread.mode == FREE else thread.mode, thread.agent, bool(thread.light)
         )
         messages = [(item.role, item.text, item.detail) for item in self.agents.list_messages(thread_id)]
         self.agents.add_messages(copy, messages)
@@ -249,7 +291,7 @@ class AgentService:
         messages = self.sessions.messages(session_id, tool_title)
         if not found or not messages:
             raise NotFoundError("Esta conversa não está mais neste computador.")
-        thread = self.create_thread(self._project_of(found.folder), "claude", found.title, "", self.start_mode())
+        thread = self.create_thread(self._project_of(found.folder), "claude", found.title, "", self.start_mode(), light=False)
         self.agents.add_messages(thread.id, [(role, text, "") for role, text in messages[-BROUGHT:]])
         spent = [[t.model, t.input, t.output, t.cached, t.cost_usd] for t in read_usage(self.sessions.spent(session_id))]
         self.agents.update_thread(thread.id, session_id=FORK + session_id, usage_total=json.dumps(spent))
@@ -333,15 +375,18 @@ class AgentService:
 
     # Running
 
-    def open_agent(self, thread: AgentThread, emit: Callable[[Event], None]) -> ClaudeAgent | AcpAgent:
+    def open_agent(self, thread: AgentThread, emit: Callable[[Event], None]) -> ClaudeAgent | AcpAgent | ChatAgent:
         """Start the program of a conversation. `emit` is called from another thread."""
-        self.require_online()
+        self.require_online(thread.engine)
+        if thread.engine in CHATS:
+            return self._open_chat(thread, emit)
         project = self.agents.get_project(thread.project_id) if thread.project_id else None
         profile = self._profile(thread)
         attachments = self.attachments
         attachments.mkdir(parents=True, exist_ok=True)
         folder = self._work_folder(project)
         by_claude = thread.engine == "claude"
+        light = by_claude and bool(thread.light) and not profile and thread.mode != "plan"
         trusted = is_trusted(folder, CLAUDE_HOME) if by_claude else self._trusts(folder)
         launch = Launch(
             folder=folder,
@@ -353,11 +398,13 @@ class AgentService:
             # The model of the agent is used, unless one was chosen for the conversation.
             model="" if profile and profile.model and thread.model == "default" else thread.model,
             mode=thread.mode,
-            instructions="\n\n".join(filter(None, ("" if profile else persona(self.name()), GUIDE, SCREEN_GUIDE if self.settings.get_bool(SCREEN) else "", "" if trusted or not by_claude else UNTRUSTED, project.instructions if project else "", self.memory.brief()))),
+            instructions="\n\n".join(filter(None, ("" if profile else persona(self.name()), GUIDE, LIGHT_GUIDE if light else "", SCREEN_GUIDE if self.settings.get_bool(SCREEN) else "", "" if trusted or light or not by_claude else UNTRUSTED, project.instructions if project else "", self.memory.brief()))),
             tools_command=tools_command(),
-            tools_env=tools_env(self.data_dir) | self.window_env(),
+            tools_env=tools_env(self.data_dir) | ({} if by_claude and self.tools else self.window_env()),
+            tools=self.tools if by_claude else None,
+            light=light,
             may=self._may,
-            chrome=by_claude and self.settings.get_bool(CHROME),
+            chrome=by_claude and not light and self.settings.get_bool(CHROME),
             kept=tuple(str(path) for path in self.kept_from_ai()),
         )
         engine = ENGINES[thread.engine]
@@ -375,6 +422,97 @@ class AgentService:
             return AcpAgent([program, *engine.arguments], launch, emit, trust=trust)
         except OSError as exc:
             raise IntegrationUnavailableError(f"Não foi possível abrir {engine.name}: {exc}") from exc
+
+    def _chat_guide(self) -> str:
+        """The same for every message: the light model keeps what it understood of it."""
+        return f"Você é {self.name()}. {CHAT_GUIDE}"
+
+    def _open_chat(self, thread: AgentThread, emit: Callable[[Event], None]) -> ChatAgent:
+        """These see only this conversation: not the memory, the instructions of the project or its files."""
+        if not self._program(thread.engine):
+            raise IntegrationUnavailableError(f"{ENGINES[thread.engine].name} ainda não está pronto. Veja em Agente, Conexões.")
+
+        def note() -> str:
+            now = local_now()
+            return f"Agora é {WEEK[now.weekday()]}, {now:%d/%m/%Y, %H:%M}."
+
+        launch = Launch(self._work_folder(None), model=thread.model, instructions=self._chat_guide(), tools=self.tools, may=self._may)
+        roles = {"user": "user", "agent": "assistant"}
+        said = [{"role": roles[item.role], "content": item.text} for item in self.list_messages(thread.id) if item.role in roles]
+        find = self._gemini if thread.engine == "gemini" else lambda: self.local.server(self.local_folder(), self._chat_guide())
+        return ChatAgent(find, launch, emit, said, note)
+
+    # Gemini, in the free tier of Google
+
+    def gemini_model(self) -> str:
+        chosen = self.settings.get(GEMINI_MODEL)
+        return chosen if chosen in dict(GEMINI_MODELS) else GEMINI_MODELS[0][0]
+
+    def _gemini(self) -> ChatServer:
+        key = self.settings.get_secret(GEMINI_KEY) or ""
+        return ChatServer("O Gemini", GEMINI, self.gemini_model(), key, GEMINI_MODELS, {"reasoning_effort": "low"}, GEMINI_REFUSALS)
+
+    def save_gemini(self, key: str, model: str) -> None:
+        key = key.strip()
+        if key and not re.fullmatch(r"[\w.-]{20,200}", key):
+            raise ValidationError("Isto não parece uma chave do Google AI Studio.")
+        if not key and not self.settings.get_secret(GEMINI_KEY):
+            raise ValidationError("Cole a chave que o Google AI Studio mostrou.")
+        if model not in dict(GEMINI_MODELS):
+            raise ValidationError("Escolha um dos modelos da lista.")
+        if key:
+            self.settings.set_secret(GEMINI_KEY, key)
+        self.settings.set(GEMINI_MODEL, model)
+
+    def remove_gemini(self) -> None:
+        self.settings.delete_secret(GEMINI_KEY)
+
+    # The model of this computer
+
+    def local_folder(self) -> Path:
+        if chosen := self.settings.get(LOCAL_FOLDER):
+            return Path(chosen)
+        if not self._roomy:
+            self._roomy = roomy_folder(self.data_dir / "modelo de IA")
+        if self.local.ready(self._roomy):  # Kept, since another disk may have more space one day.
+            self.settings.set(LOCAL_FOLDER, str(self._roomy))
+        return self._roomy
+
+    def install_local(self, folder: Path) -> bool:
+        self.require_online()
+        installed = self.local.install(folder)
+        if installed:
+            self.settings.set(LOCAL_FOLDER, str(folder))
+            with suppress(IntegrationUnavailableError):  # Read the tools now, so the first request is fast.
+                self.local.server(folder, self._chat_guide())
+        return installed
+
+    def remove_local(self) -> None:
+        self.local.remove(self.local_folder())
+        self.settings.set(LOCAL_FOLDER, "")
+
+    # Who takes the place of Claude
+
+    def reserve(self, *, online: bool = True) -> str:
+        """The one to use when Claude cannot be. Empty when the person connected none."""
+        chosen = self.settings.get(RESERVE) or ""
+        found = [key for key in sorted(CHATS, key=lambda key: key != chosen) if self._program(key)]
+        if not online or self.why_offline():
+            found = [key for key in found if key == "local"]
+        return found[0] if found else ""
+
+    def reserve_alone(self) -> bool:
+        return self.settings.get_bool(RESERVE_ALONE)
+
+    @staticmethod
+    def claude_in_reach() -> bool:
+        """Whether there is internet for Claude. Without it, Claude Code goes on trying for minutes. Blocks a little."""
+        if urllib.request.getproxies() or clean_env().get("ANTHROPIC_BASE_URL"):
+            return True  # The way is another, so only Claude Code itself knows.
+        for _try in range(2):
+            with suppress(OSError), socket.create_connection(("api.anthropic.com", 443), timeout=4):
+                return True
+        return False
 
     def _may(self, tool: str, fields: dict) -> bool:
         """Whether a tool that would ask may go on, because of what the user already chose."""
@@ -415,9 +553,22 @@ class AgentService:
     def _program(self, engine: str) -> str:
         if engine == "hermes":
             return self.hermes.program
+        if engine == "gemini":
+            return "gemini" if self.settings.get_secret(GEMINI_KEY) else ""
+        if engine == "local":
+            return str(self.local_folder()) if self.local.ready(self.local_folder()) else ""
         return find_program(ENGINES[engine].programs[0])
 
-    def require_online(self) -> None:
+    def why_offline(self) -> str:
+        try:
+            self.require_online()
+        except IntegrationUnavailableError as exc:
+            return str(exc)
+        return ""
+
+    def require_online(self, engine: str = "") -> None:
+        if engine == "local":
+            return
         if self.settings.get_bool("privacy.offline_mode") or self.settings.get_bool("privacy.block_external"):
             raise IntegrationUnavailableError(
                 "O modo offline está ligado. Desligue em Configurações, Privacidade, para usar a IA."
@@ -431,7 +582,7 @@ class AgentService:
         program = self._program(key)
         ready, note = bool(program), "Pronto para usar."
         if not program:
-            note = "Não instalado."
+            note = {"gemini": "Falta a sua chave.", "local": "Ainda não foi baixado."}.get(key, "Não instalado.")
         elif key == "claude":
             account = claude_signed_in(program)
             ready = self.note_claude(bool(account))

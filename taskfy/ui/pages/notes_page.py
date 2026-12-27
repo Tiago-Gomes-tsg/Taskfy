@@ -31,6 +31,7 @@ from taskfy.ui.components.form_dialog import Field, open_form
 from taskfy.ui.components.note_editor import NoteEditor
 from taskfy.ui.components.note_map import NoteMap, prepare
 from taskfy.ui.components.note_reader import NoteReader
+from taskfy.ui.components.open_folder import warn_if_open
 from taskfy.ui.components.widgets import (
     ElidedLabel,
     button,
@@ -323,7 +324,7 @@ class NotesPage(QWidget):
         clear_layout(self.choices)
         self.choices.addStretch(1)
         for folder in known_vaults()[:3]:
-            self.choices.addWidget(button(f"Usar {folder.name}", lambda folder=folder: self.use_folder(folder), "check"))
+            self.choices.addWidget(button(f"Usar {folder.name}", lambda folder=folder: warn_if_open(self, folder, lambda: self.use_folder(folder)), "check"))
         self.choices.addWidget(button("Escolher pasta", self.pick_folder, "folder"))
         self.choices.addWidget(button("Criar pasta nova", self.create_folder, "plus", primary=True))
         self.choices.addStretch(1)
@@ -341,11 +342,11 @@ class NotesPage(QWidget):
 
     def pick_folder(self) -> None:
         if folder := pick_folder(self, "Pasta das notas", Path.home()):
-            self.use_folder(folder)
+            warn_if_open(self, folder, lambda: self.use_folder(folder))
 
     def create_folder(self) -> None:
         if folder := pick_folder(self, "Onde criar a pasta de notas", Path.home() / "Documents"):
-            self.use_folder(folder / "Notas do Taskfy", create=True)
+            warn_if_open(self, folder, lambda: self.use_folder(folder / "Notas do Taskfy", create=True))
 
     def use_folder(self, folder: Path | None, *, create: bool = False) -> None:
         self.flush()

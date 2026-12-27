@@ -242,6 +242,26 @@ def test_health_of_another_computer(group):  # noqa: F811
     assert here.tools_service.device_facts(peer)[0] == facts
 
 
+def test_a_slow_reading_does_not_look_like_a_computer_out_of_reach(group, monkeypatch):  # noqa: F811
+    here, there = group("aqui"), group("sala")
+    pair(there, here)
+    tools, ready, times = there.tools_service, Event(), []
+
+    def slow():
+        times.append(1)
+        ready.wait(20)
+        return probe.quick() | {"system": "Windows completo"}
+
+    monkeypatch.setattr(tools, "facts", slow)
+    monkeypatch.setattr("taskfy.core.services.tools_service.ANSWER_SECONDS", 0.2)
+    ask = lambda: here.link.ask(there.link.device_id, "GET", "/saude")["facts"]  # noqa: E731
+    first = ask()
+    assert first["memory"]["total"] and first["system"] != "Windows completo"
+    ready.set()
+    monkeypatch.setattr("taskfy.core.services.tools_service.ANSWER_SECONDS", 20)
+    assert ask()["system"] == ask()["system"] == "Windows completo" and len(times) == 1
+
+
 def test_a_phone_sends_its_health(group):  # noqa: F811
     here, there = group("aqui"), group("celular")
     pair(there, here)

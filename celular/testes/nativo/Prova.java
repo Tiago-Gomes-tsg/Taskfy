@@ -25,6 +25,31 @@ class Prova {
         }
     }
 
+    /** As regras da chamada por voz, com os casos de tests/chamada.json. */
+    private static String chamada(String file) throws Exception {
+        JSONObject cases = new JSONObject(Files.readString(java.nio.file.Path.of(file)));
+        JSONArray calls = new JSONArray();
+        for (Object item : cases.getJSONArray("calls")) {
+            JSONArray result = new JSONArray();
+            for (Object word : ((JSONObject) item).getJSONArray("words")) {
+                JSONArray parts = (JSONArray) word;
+                result.put(new JSONObject().put("word", parts.get(0)).put("start", parts.get(1)).put("end", parts.get(2)).put("conf", parts.get(3)));
+            }
+            calls.put(Chamado.chamou(new JSONObject().put("result", result).toString()));
+        }
+        JSONArray heard = new JSONArray();
+        Chamado.Portao gate = new Chamado.Portao();
+        for (Object item : cases.getJSONObject("gate").getJSONArray("steps")) {
+            for (int i = 0; i < ((JSONArray) item).getInt(1); i++) {
+                short[] step = new short[Chamado.PASSO];
+                for (int at = 0; at < step.length; at++) step[at] = (short) (((JSONArray) item).getInt(0) * (at % 2 == 0 ? 1 : -1));
+                java.util.List<short[]> given = gate.passar(step);
+                heard.put(given == null ? -1 : given.size());
+            }
+        }
+        return new JSONObject().put("calls", calls).put("heard", heard).toString();
+    }
+
     /** Uma conversa inteira com o computador, comandada por linhas JSON. */
     private static String linha(String peer, String device) throws Exception {
         JSONObject allows = new JSONObject().put("clip", true).put("ring", true);
@@ -80,6 +105,11 @@ class Prova {
             }
         }
         if (args[0].equals("site")) return site(args);
+        if (args[0].equals("chamada")) return chamada(args[1]);
+        if (args[0].equals("modelo")) {
+            Modelo.abrir(new File(args[1]), new File(args[2]));
+            return Modelo.pronto(new File(args[2])) ? "pronto" : "falta";
+        }
         if (args[0].equals("linha")) return linha(args[1], args[2]);
         if (args[0].equals("segredos")) {
             JSONArray texts = new JSONArray(new String(System.in.readAllBytes(), StandardCharsets.UTF_8));

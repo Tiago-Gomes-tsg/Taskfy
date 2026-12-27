@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import getpass
 import shutil
 from contextlib import suppress
 from pathlib import Path
@@ -14,6 +15,8 @@ from taskfy.core.file_validation import (
 from taskfy.core.models.entities import LocalProfile
 from taskfy.core.repositories.profile_repository import ProfileRepository
 
+UNNAMED = "Usuário Taskfy"
+
 
 class ProfileService:
     def __init__(self, profiles: ProfileRepository, profile_images_dir: Path):
@@ -23,6 +26,16 @@ class ProfileService:
 
     def get_profile(self) -> LocalProfile:
         return self.profiles.get()
+
+    def owner(self) -> str:
+        """Whose Taskfy this is: the name in the profile or, while it has none, the one of the account of the system."""
+        name = " ".join(self.get_profile().name.split())
+        if name and name != UNNAMED:
+            return name
+        try:
+            return getpass.getuser()
+        except (OSError, KeyError, ImportError):
+            return ""
 
     def update_profile(
         self,
@@ -35,7 +48,7 @@ class ProfileService:
         changes: dict[str, object] = {}
         if name is not None:
             clean_name = clean_limited_text(name, MAX_PROFILE_NAME_LENGTH, "um nome para o perfil")
-            changes["name"] = clean_name or "Usuário Taskfy"
+            changes["name"] = clean_name or UNNAMED
         if theme_preference is not None:
             changes["theme_preference"] = theme_preference
         if privacy_mode is not None:

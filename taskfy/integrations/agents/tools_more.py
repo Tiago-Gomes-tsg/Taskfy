@@ -14,7 +14,14 @@ from pathlib import Path
 
 from taskfy.core.errors import NotFoundError, TaskfyError, ValidationError
 from taskfy.core.services.achievement_service import AREAS, number_text
-from taskfy.core.services.gym_service import set_text, time_text, weight_text
+from taskfy.core.services.gym_service import (
+    MUSCLES,
+    goal_text,
+    plan_text,
+    set_text,
+    time_text,
+    weight_text,
+)
 from taskfy.core.services.money_service import REPEATS, categories, money_text
 from taskfy.core.services.workshop_service import TOOLS as WORKSHOP
 from taskfy.core.services.worth_service import kinds as worth_kinds
@@ -72,15 +79,22 @@ TOOLS = [
          exercicio=text("Nome do exercício, como em ver_academia"),
          repeticoes=number("Repetições, ou segundos nos exercícios de tempo"),
          carga={"type": "number", "description": "Carga em kg"}),
-    tool("montar_treino", "Cria um treino, ou muda os dias e acrescenta exercícios ao treino que já tem esse nome. "
-         "Exercícios que não existem são criados.", False, ("nome",),
-         nome=text("Nome do treino"),
+    tool("montar_treino", "Cria um treino, ou muda o treino que já tem esse nome e acrescenta exercícios a ele. "
+         "Exercícios que não existem são criados. O que não for informado fica como está. Cada informação tem o seu campo: "
+         "não escreva faixa, descanso, cardio, duração ou calorias no nome nem na observação.", False, ("nome",),
+         nome=text("Nome curto do treino, até 60 letras"), descricao=text("Foco e instruções do treino"),
+         cardio=number("Minutos de cardio"), cardio_max=number("Fim da faixa, como 15 em 10 a 15 min"),
+         duracao=number("Duração estimada em minutos"), duracao_max=number("Fim da faixa da duração"),
+         calorias=number("Gasto estimado em kcal"), calorias_max=number("Fim da faixa do gasto"),
          dias={"type": "array", "items": text("Dia da semana", *DAYS), "description": "Dias em que ele é feito"},
          exercicios={"type": "array", "maxItems": 30, "items": {
              "type": "object", "required": ["nome"], "properties": {
-                 "nome": text("Nome do exercício"), "musculo": text("Músculo, se o exercício for novo"),
+                 "nome": text("Nome do exercício"), "musculo": text("Grupo muscular. Muda o do exercício que já existe", *MUSCLES),
                  "tipo": text("Como é medido, se for novo", *KINDS), "series": number("Séries"),
-                 "repeticoes": number("Repetições, ou segundos")}}}),
+                 "repeticoes": number("Repetições, ou segundos. Em uma faixa, o menor número"),
+                 "repeticoes_max": number("Fim da faixa, como 12 em 8 a 12"),
+                 "descanso": number("Descanso entre as séries, em segundos"),
+                 "observacao": text("Observação do exercício, como: ou na máquina")}}}),
     tool("ver_conquistas", "Mostra as conquistas ganhas, as metas em andamento e as medidas que podem contar uma meta nova.", True,
          area=text("Vazio mostra todas", *AREA_NAMES)),
     tool("criar_conquista", "Cria uma conquista com meta, para motivar a pessoa. Ela é ganha sozinha quando a medida chega à "
@@ -316,13 +330,16 @@ class MoreTools:
         for workout in gym.workouts():
             days = ", ".join(DAYS[day] for day in workout.days) or "sem dia"
             lines.append(f"Treino {workout.name} ({days})" + (", é o de hoje" if today and workout.id == today.id else ""))
+            lines += [text for text in (workout.about, plan_text(workout)) if text]
             for item, exercise in gym.items(workout.id):
                 before = gym.last_time(exercise.id)
                 last = f", última vez {self._sets(exercise, before.sets)}" if before else ""
-                plan = time_text(item.reps) if exercise.kind == "time" else item.reps
-                lines.append(f"- {exercise.name} ({exercise.muscle}): {item.sets} × {plan}{last}")
+                plan = goal_text(exercise.kind, item.reps, item.reps_max)
+                rest = f", descanso de {time_text(exercise.rest_seconds)}" if exercise.rest_seconds else ""
+                notes = f" Observação: {exercise.notes}" if exercise.notes else ""
+                lines.append(f"- {exercise.name} ({exercise.muscle}): {item.sets} × {plan}{rest}{last}.{notes}")
         planned = {exercise.id for workout in gym.workouts() for _item, exercise in gym.items(workout.id)}
-        if others := [item.name for item in exercises.values() if item.id not in planned]:
+        if others := [f"{item.name} ({item.muscle})" for item in exercises.values() if item.id not in planned]:
             lines.append(f"Fora dos treinos: {'; '.join(others)}")
         done = [f"{exercises[key].name} {self._sets(exercises[key], sets)}" for key, sets in gym.today().items() if key in exercises]
         week = gym.week()
@@ -352,7 +369,9 @@ class MoreTools:
         gym.log(exercise.id, int(repeticoes), float(carga), today.id if planned else None)
         return f"Registrado em {exercise.name}: {set_text(exercise.kind, float(carga), int(repeticoes))}"
 
-    def montar_treino(self, nome: str, dias: list[str] | None = None, exercicios: list[dict] | None = None) -> str:
+    def montar_treino(
+        self, nome: str, dias: list[str] | None = None, exercicios: list[dict] | None = None, descricao: str | None = None, **plano: int
+    ) -> str:
         gym = self.services.gym_service
         wrong = [day for day in dias or [] if fold(day) not in DAYS]
         if wrong:
@@ -360,26 +379,51 @@ class MoreTools:
         wanted = [item for item in exercicios or [] if str(item.get("nome", "")).strip()]
         current = next((item for item in gym.workouts() if fold(item.name) == fold(nome.strip())), None)
         days = [DAYS.index(fold(day)) for day in dias] if dias is not None else current.days if current else []
-        workout = gym.save_workout(nome, days, current.id if current else None)
+        ends = {"cardio": "cardio", "duracao": "minutes", "calorias": "calories"}
+        if unknown := set(plano) - {*ends, *(f"{name}_max" for name in ends)}:
+            raise ValidationError(f"Campos desconhecidos: {', '.join(sorted(unknown))}.")
+        plan = {
+            key: (plano.get(name) or 0, plano.get(f"{name}_max") or 0)
+            for name, key in ends.items()
+            if name in plano or f"{name}_max" in plano
+        }
+        workout = gym.save_workout(nome, days, current.id if current else None, descricao, **plan)
         inside = {exercise.id: item for item, exercise in gym.items(workout)}
         for item in wanted:
             name = str(item["nome"]).strip()
             exercise = next((known.id for known in gym.exercises() if fold(known.name) == fold(name)), None)
-            if exercise is None:
-                exercise = self._new_exercise(name, item)
-            sets, reps = int(item.get("series", 3)), int(item.get("repeticoes", 10))
-            if exercise in inside:
-                gym.plan_item(inside[exercise].id, sets, reps)
+            exercise = self._save_exercise(name, item, exercise)
+            before = inside.get(exercise)
+            sets = int(item.get("series") or (before.sets if before else 3))
+            if "repeticoes" in item or "repeticoes_max" in item or not before:
+                reps = int(item.get("repeticoes") or 0), int(item.get("repeticoes_max") or 0)
+                reps = reps if any(reps) else (60 if gym.exercise(exercise).kind == "time" else 10, 0)
             else:
-                gym.add_item(workout, exercise, sets, reps)
+                reps = before.reps, before.reps_max
+            if before:
+                gym.plan_item(before.id, sets, *reps)
+            else:
+                gym.add_item(workout, exercise, sets, *reps)
         return f"Treino {nome.strip()} {'atualizado' if current else 'criado'} com {len(gym.items(workout))} exercícios."
 
-    def _new_exercise(self, name: str, item: dict) -> int:
+    def _save_exercise(self, name: str, item: dict, exercise_id: int | None) -> int:
+        """Create the exercise, or change in the one that exists only what was told."""
         gym = self.services.gym_service
+        muscle = next((known for known in MUSCLES if fold(known) == fold(str(item.get("musculo") or ""))), "")
+        if item.get("musculo") and not muscle:
+            raise ValidationError(f"Grupos musculares: {', '.join(MUSCLES)}.")
+        rest, notes = item.get("descanso"), item.get("observacao")
+        if exercise_id is not None:
+            now = gym.exercise(exercise_id)
+            if muscle or rest is not None or notes is not None:
+                gym.save_exercise(
+                    now.name, muscle or now.muscle, now.kind, now.rest_seconds if rest is None else int(rest), exercise_id, notes
+                )
+            return exercise_id
         ready = next((known for known in gym.ready_exercises() if fold(known["name"]) == fold(name)), None) or {}
-        muscle = str(item.get("musculo") or ready.get("muscle") or "Outros")
+        muscle = muscle or ready.get("muscle") or "Outro"
         kind = KINDS.get(str(item.get("tipo", "")), ready.get("kind", "weight"))
-        return gym.save_exercise(ready.get("name", name), muscle, kind)
+        return gym.save_exercise(ready.get("name", name), muscle, kind, 90 if rest is None else int(rest), notes=notes)
 
     # Achievements
 

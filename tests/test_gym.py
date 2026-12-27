@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -7,7 +9,7 @@ import pytest
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
 from taskfy.core.errors import ValidationError
-from taskfy.core.services.gym_service import MUSCLES, set_text
+from taskfy.core.services.gym_service import MUSCLES, goal_text, plan_text, set_text
 from taskfy.core.time_utils import local_today
 
 
@@ -184,6 +186,66 @@ def test_the_next_load_is_suggested_when_all_was_done(gym):
     assert gym.suggestion(item) == 42.5
 
 
+def test_a_range_of_repetitions_goes_up_at_its_end(gym):
+    exercise, workout = gym.save_exercise("Supino", "Peito"), gym.save_workout("A", [])
+    item_id = gym.add_item(workout, exercise, 1, 8, 12)
+    past_set(gym, exercise, 3, 10, 40)
+    [(item, _exercise)] = gym.items(workout)
+    assert (item.reps, item.reps_max, gym.suggestion(item)) == (8, 12, None)
+    past_set(gym, exercise, 3, 12, 40)
+    assert gym.suggestion(item) == 42.5
+    gym.plan_item(item_id, 3, 10, 10)  # The same number twice is no range.
+    assert gym.items(workout)[0][0].reps_max == 0
+    for ends in ((12, 8), (0, 0), (-1, 5)):
+        with pytest.raises(ValidationError):
+            gym.plan_item(item_id, 3, *ends)
+    assert [goal_text(kind, 30, 60) for kind in ("weight", "reps", "time")] == ["30 a 60", "30 a 60 rep.", "30s a 1min"]
+
+
+def test_what_a_workout_plans(gym):
+    workout = gym.save_workout("C", [4], about=" Foco em pernas ", cardio=(10, 15), minutes=(65, 85), calories=(0, 690))
+    gym.save_workout("C", [5], workout)  # What is not told stays.
+    [item] = gym.workouts()
+    assert (item.about, item.days) == ("Foco em pernas", [5])
+    assert plan_text(item) == "Cardio de 10 a 15 min, duração de 65 a 85 min, gasto estimado de 690 kcal"
+    gym.save_workout("C", [5], workout, cardio=(0, 0), minutes=(0, 0), calories=(0, 0))
+    assert plan_text(gym.workouts()[0]) == ""
+    with pytest.raises(ValidationError):
+        gym.save_workout("C", [5], workout, cardio=(0, 301))
+    with pytest.raises(ValidationError):
+        gym.save_workout("C", [5], workout, about="a" * 501)
+
+
+def test_old_exercises_are_offered_their_new_group(gym):
+    wrong = {"Rosca de punho": ("Bíceps", "Antebraço"), "Encolhimento": ("Costas", "Trapézio"),
+             "Panturrilha sentado": ("Pernas", "Panturrilha"), "Crucifixo inverso": ("Ombros", "Ombro posterior")}  # fmt: skip
+    for name, (before, _after) in wrong.items():
+        gym.save_exercise(name, before, rest_seconds=60, notes="Leve")
+    gym.save_exercise("Crucifixo na máquina", "Peito")
+    gym.save_exercise("Encolhimento abdominal", "Abdômen")
+    found = gym.misplaced()
+    assert {item.name: muscle for item, muscle in found} == {name: after for name, (_before, after) in wrong.items()}
+    assert gym.exercise(found[0][0].id).muscle in ("Bíceps", "Costas", "Pernas", "Ombros")  # Nothing moves by itself.
+    for item, muscle in found:
+        gym.set_muscle(item.id, muscle)
+    assert gym.misplaced() == [] and {item.notes for item, _muscle in found} == {"Leve"}
+
+
+def test_a_database_from_before_gets_the_new_columns(tmp_path):
+    config = AppConfig.for_testing(tmp_path)
+    gym = build_services(config).gym_service
+    gym.add_item(gym.save_workout("A", [0]), gym.save_exercise("Supino", "Peito"), 4, 8)
+    with closing(sqlite3.connect(config.db_path)) as db:
+        for column in ("about", "cardio", "cardio_max", "minutes", "minutes_max", "calories", "calories_max"):
+            db.execute(f"ALTER TABLE gym_workouts DROP COLUMN {column}")
+        db.execute("ALTER TABLE gym_items DROP COLUMN reps_max")
+        db.commit()
+    gym = build_services(config).gym_service
+    [workout] = gym.workouts()
+    [(item, _exercise)] = gym.items(workout.id)
+    assert (workout.about, workout.days, item.sets, item.reps, item.reps_max) == ("", [0], 4, 8, 0)
+
+
 def test_photo_and_notes(gym):
     exercise = gym.save_exercise("Aparelho azul", "Peito", notes=" Banco no 4 ")
     gym.save_exercise("Aparelho azul", "Peito", exercise_id=exercise)  # What is not told stays.
@@ -201,6 +263,7 @@ def test_page_logs_a_set_and_keeps_what_was_being_typed(services, gym, monkeypat
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
+    from taskfy.ui.components.form_dialog import FormDialog
     from taskfy.ui.pages.gym_page import GymPage
 
     app = QApplication.instance() or QApplication([])
@@ -222,7 +285,13 @@ def test_page_logs_a_set_and_keeps_what_was_being_typed(services, gym, monkeypat
     services.body_service.save({"weight": 80, "height": 180})
     gym.set_photo(first, b"\xff\xd8\xffbroken")  # From another device, for example.
     gym.achievements.create("gym", "Meta")
+    gym.save_workout("A", [local_today().weekday()], workout, "Foco em peito", cardio=(10, 15))
+    gym.set_muscle(gym.save_exercise("Rosca de punho", "Peito"), "Bíceps")
     for view in page.tabs:
         page.open_view(view)
+    page.edit_workout(gym.workouts()[0])
+    [form] = page.findChildren(FormDialog)
+    assert form.values()["cardio"] == (10, 15) and form.values()["about"] == "Foco em peito"
+    page.fix_groups()
     page.close()
     app.processEvents()

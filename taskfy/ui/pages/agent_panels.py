@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -17,13 +17,25 @@ from PySide6.QtWidgets import (
 )
 
 from taskfy.core.errors import TaskfyError
-from taskfy.core.services.agent_service import CHROME, MODES, SCREEN, START_MODE, EngineState
+from taskfy.core.services.agent_service import (
+    CHROME,
+    GEMINI_MODELS,
+    LIGHT,
+    MODES,
+    RESERVE,
+    RESERVE_ALONE,
+    SCREEN,
+    START_MODE,
+    EngineState,
+)
 from taskfy.core.time_utils import format_moment
 from taskfy.core.vault import known_vaults
-from taskfy.integrations.agents.engines import ENGINES, OPENROUTER
+from taskfy.integrations.agents.engines import CHATS, ENGINES, OPENROUTER
 from taskfy.integrations.agents.limits import name_of
+from taskfy.integrations.agents.local_model import GIGABYTES, MODEL_NAME
 from taskfy.ui.agent_remote import ALLOWED
 from taskfy.ui.components.form_dialog import Field, open_form
+from taskfy.ui.components.open_folder import warn_if_open
 from taskfy.ui.components.stat_card import StatCard
 from taskfy.ui.components.widgets import (
     ElidedLabel,
@@ -223,6 +235,21 @@ class ConnectionsPanel(QWidget):
         )
         column.addLayout(self.engines)
         column.addSpacing(8)
+        column.addWidget(label("Quando o Claude não puder responder", "SectionTitle", wrap=False))
+        self.reserve = QComboBox()
+        self.reserve.setAccessibleName("IA de reserva")
+        self.reserve.activated.connect(lambda: self.service.settings.set(RESERVE, self.reserve.currentData()))
+        self.reserve_row = QWidget()
+        reserve_row = row(label("Usar primeiro", wrap=False), self.reserve, 1)
+        reserve_row.setContentsMargins(0, 0, 0, 0)
+        self.reserve_row.setLayout(reserve_row)
+        column.addWidget(self.reserve_row)
+        self.alone = QCheckBox("Deixar a reserva responder sem me perguntar")
+        self.alone.clicked.connect(self.allow_reserve)
+        column.addWidget(self.alone)
+        self.reserve_note = label()
+        column.addWidget(self.reserve_note)
+        column.addSpacing(8)
         column.addWidget(label("O que o Claude pode fazer", "SectionTitle", wrap=False))
         self.start_mode = QComboBox()
         self.start_mode.setAccessibleName("Como as novas conversas começam")
@@ -236,6 +263,15 @@ class ConnectionsPanel(QWidget):
                 " é mais seguro que o Livre, mas não é garantia. O modo Livre só pode ser ligado dentro de uma conversa."
             )
         )
+        self.light = QCheckBox("Começar leves as conversas fora de um projeto")
+        self.light.clicked.connect(lambda on: self.service.settings.set_bool(LIGHT, on))
+        column.addWidget(self.light)
+        column.addWidget(
+            label(
+                "Uma conversa leve responde mais rápido e gasta menos do plano. Ela usa as ferramentas do Taskfy e a internet, mas não"
+                " skills, plugins, conectores nem comandos. Para trocar, use Leve ou Completa no alto da conversa. Chamar uma skill com / já troca."
+            )
+        )
         self.hands = QCheckBox("Controle do computador: ver a tela e usar o mouse e o teclado")
         self.hands.clicked.connect(self.allow_screen)
         column.addWidget(self.hands)
@@ -243,7 +279,7 @@ class ConnectionsPanel(QWidget):
         self.chrome = QCheckBox("Usar o meu Chrome, com a extensão Claude in Chrome")
         self.chrome.clicked.connect(self.allow_chrome)
         column.addWidget(self.chrome)
-        column.addWidget(label("O Claude usa os sites em que você já entrou. A extensão é da Anthropic e precisa estar instalada e conectada à sua conta."))
+        column.addWidget(label("Vale nas conversas completas. O Claude usa os sites em que você já entrou. A extensão é da Anthropic e precisa estar instalada e conectada à sua conta."))
         column.addSpacing(8)
         column.addWidget(label("Seus outros aparelhos", "SectionTitle", wrap=False))
         self.remote = QCheckBox("Usar o agente deste computador pelo celular e pelos outros computadores")
@@ -257,6 +293,11 @@ class ConnectionsPanel(QWidget):
         self.aloud = QCheckBox("Ler a resposta em voz alta quando eu perguntar falando")
         self.aloud.clicked.connect(lambda on: self.service.settings.set(voice.ANSWER, "true" if on else "false"))
         column.addWidget(self.aloud)
+        self.wake = QCheckBox("Responder quando eu disser “Irmã Olho”, mesmo com a janela fechada")
+        self.wake.clicked.connect(self.allow_wake)
+        column.addWidget(self.wake)
+        self.wake_note = label()
+        column.addWidget(self.wake_note)
         self.voice_note = label()
         self.voice_remove = button("Remover", self.remove_voice, "delete")
         voice_row = row(self.voice_note, self.voice_remove)
@@ -270,10 +311,46 @@ class ConnectionsPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(scroll)
 
+    def _show_reserve(self) -> None:
+        ready = [key for key in CHATS if key in self.service.installed_engines()]
+        self.reserve.clear()
+        for key in ready:
+            self.reserve.addItem(ENGINES[key].name, key)
+        self.reserve.setCurrentIndex(max(0, self.reserve.findData(self.service.reserve())))
+        self.reserve_row.setVisible(len(ready) > 1)
+        self.alone.setVisible(bool(ready))
+        self.alone.setChecked(self.service.reserve_alone())
+        self.reserve_note.setText(
+            "Se o limite do plano acabar, a conta sair ou faltar internet, um botão na conversa passa a pergunta para a reserva. Ela"
+            " recebe só a última pergunta, em uma conversa nova."
+            if ready
+            else "Conecte o Gemini ou baixe o modelo do PC, acima, para ter uma reserva."
+        )
+
+    def allow_reserve(self, on: bool) -> None:
+        if not on:
+            self.service.settings.set_bool(RESERVE_ALONE, False)
+            return
+        self.alone.setChecked(False)  # Until it is confirmed.
+
+        def allow() -> None:
+            self.service.settings.set_bool(RESERVE_ALONE, True)
+            self.alone.setChecked(True)
+
+        confirm(
+            self,
+            "Deixar a reserva assumir sozinha?",
+            "Quando o Claude não puder responder, a sua última pergunta vai direto para a reserva. Se ela for o Gemini gratuito, a"
+            " pergunta vai para o Google, que pode ler e usar o texto. As ações que pedem confirmação continuam pedindo.",
+            "Deixar",
+            allow,
+        )
+
     def refresh(self) -> None:
         self.remote.setChecked(self.service.settings.get_bool(ALLOWED))
         self.hands.setChecked(self.service.settings.get_bool(SCREEN))
         self.chrome.setChecked(self.service.settings.get_bool(CHROME))
+        self.light.setChecked(self.service.settings.get_bool(LIGHT, True))
         self.start_mode.setCurrentIndex(max(0, self.start_mode.findData(self.service.settings.get(START_MODE) or "ask")))
         self._show_engines()
         self._show_vault()
@@ -309,6 +386,11 @@ class ConnectionsPanel(QWidget):
 
     def _show_voice(self) -> None:
         ready = self.voice.ready()
+        self.wake.setChecked(self.service.settings.get_bool(self.voice.WAKE))
+        self.wake_note.setText(
+            "O microfone fica ligado, e um detector neste computador espera a frase, sem internet. Nada é gravado nem"
+            " enviado antes dela. Depois, a sua pergunta vai para a IA escolhida."
+        )
         self.aloud.setChecked(self.voice.answers())
         self.voice_remove.setVisible(ready)
         self.voice_note.setText(
@@ -317,8 +399,45 @@ class ConnectionsPanel(QWidget):
             else "Para falar com o agente, clique em Falar em uma conversa. O Taskfy mostra o tamanho antes de baixar."
         )
 
+    def allow_wake(self, on: bool) -> None:
+        call = self.window().wake_call
+        if not on:
+            call.choose(False)
+            return
+        self.wake.setChecked(False)  # Until it is confirmed.
+
+        missing = self.voice.missing()
+
+        def turn_on(installed: bool = True) -> None:
+            self.wake.setEnabled(True)
+            if installed:
+                call.choose(True)
+            self._show_voice()
+
+        def failed(error: str) -> None:
+            self.wake.setEnabled(True)
+            self._show_voice()
+            toast(self, last_line(error, "O detector não foi instalado."))
+
+        def allow() -> None:
+            if not missing:
+                turn_on()
+                return
+            self.wake.setEnabled(False)
+            self.wake_note.setText("Baixando. Ela começa a esperar a chamada quando terminar.")
+            run_in_background(self, self.voice.install_call, turn_on, failed)
+
+        confirm(
+            self, "Deixar o microfone esperando a chamada?",
+            "Enquanto o Taskfy estiver aberto, mesmo só no ícone ao lado do relógio, o microfone fica ligado e o Windows"
+            " mostra isso. O som é conferido aqui, sem internet, e jogado fora. Ela pode confundir a frase às vezes."
+            + (f" É preciso baixar {sum(part.MEGABYTES for part, _folder in missing)} MB, uma vez só." if missing else ""),
+            "Baixar e ligar" if missing else "Ligar", allow,
+        )  # fmt: skip
+
     def remove_voice(self) -> None:
         def remove() -> None:
+            self.window().wake_call.choose(False)
             self.voice.remove()
             self._show_voice()
 
@@ -368,6 +487,7 @@ class ConnectionsPanel(QWidget):
     # AIs
 
     def _show_engines(self) -> None:
+        self._show_reserve()
         clear_layout(self.engines)
         for key in ENGINES:
             self.engines.addWidget(self._engine_card(key))
@@ -383,12 +503,12 @@ class ConnectionsPanel(QWidget):
         elif state.ready:
             text, tone = "Pronto", "ok"
         else:
-            text, tone = ("Falta conectar", "warn") if state.installed else ("Não instalado", "")
+            text, tone = ("Falta conectar", "warn") if state.installed else ("Desligado" if key == "gemini" else "Não baixado" if key == "local" else "Não instalado", "")
         badge = label(text, "Badge", wrap=False)
         badge.setProperty("state", tone)
         texts.addLayout(row(label(engine.name, "TaskTitle", wrap=False), badge, 1))
         texts.addWidget(label(engine.account))
-        if state and state.installed and (not state.ready or key != "hermes"):
+        if state and state.installed and (not state.ready or key not in {"hermes", *CHATS}):
             texts.addWidget(label(state.note))
         layout = row(texts)
         layout.setStretch(0, 1)
@@ -405,6 +525,16 @@ class ConnectionsPanel(QWidget):
             if not state.installed:
                 return [button("Instalar", self.install_hermes, "download", primary=True)]
             return [button("Escolher modelo", self.edit_hermes, "settings", primary=not state.ready)]
+        if key == "gemini":
+            if not state.installed:
+                return [button("Conectar", self.connect_gemini, "plus")]
+            return [button("Trocar", self.edit_gemini, "settings"), button("Remover", self.remove_gemini, "delete")]
+        if key == "local":
+            if self.service.local.progress is not None:
+                return [button(f"Cancelar ({self.service.local.progress}%)", self.service.local.cancel_install, "stop")]
+            if not state.installed:
+                return [button("Baixar", self.offer_local, "download")]
+            return [button("Remover", self.remove_local, "delete")]
         if not state.installed:
             return [button("Copiar comando", lambda: self._copy(engine.install), "copy", tooltip=engine.install)]
         if key == "claude" and state.ready:
@@ -460,6 +590,98 @@ class ConnectionsPanel(QWidget):
             save,
         )
 
+    # Gemini
+
+    def connect_gemini(self) -> None:
+        confirm(
+            self,
+            "Antes de ligar o Gemini gratuito",
+            "Na opção gratuita, o Google usa o que você envia para melhorar os produtos dele, e pessoas podem ler. Ele mesmo pede para"
+            " não enviar nada pessoal ou confidencial. O Taskfy envia as mensagens dessa conversa e o que as ferramentas responderem,"
+            " como as suas tarefas e o cronograma. Nunca envia e-mails, finanças, notas, arquivos, a tela ou a memória da IA.",
+            "Entendi, continuar",
+            self.edit_gemini,
+        )
+
+    def edit_gemini(self) -> None:
+        def save(values: dict) -> None:
+            self.service.save_gemini(values["key"], values["model"])
+            self.check()
+
+        has_key = "gemini" in self.service.installed_engines()
+        open_form(
+            self,
+            "Gemini gratuito",
+            [
+                Field(
+                    "note", "", "Crie a chave em aistudio.google.com/apikey, em um projeto sem cobrança ativada. Com cobrança, o Google cobra pelo"
+                    " uso. Os limites da sua conta aparecem em aistudio.google.com/rate-limit.", kind="note",
+                ),
+                Field("key", "Chave", kind="secret", limit=200, hint="Guardada. Preencha só para trocar" if has_key else "Fica criptografada neste PC"),
+                Field("model", "Modelo", self.service.gemini_model(), kind="choice", options=tuple((name, key) for key, name in GEMINI_MODELS)),
+            ],
+            save,
+        )  # fmt: skip
+
+    def remove_gemini(self) -> None:
+        def remove() -> None:
+            self.service.remove_gemini()
+            self.check()
+
+        confirm(self, "Remover o Gemini?", "A chave sai deste computador. Para apagá-la de vez, use também o Google AI Studio.", "Remover", remove)
+
+    # The model of this computer
+
+    def offer_local(self) -> None:
+        folder = self.service.local_folder()
+
+        def pick() -> None:
+            if chosen := pick_folder(self, "Onde guardar o modelo", folder.parent if folder.parent.exists() else Path.home()):
+                self.install_local(chosen / "modelo de IA")
+
+        open_form(
+            self,
+            "Baixar o modelo do PC?",
+            [
+                Field(
+                    "note", "", f"São {GIGABYTES:.1f} GB, uma vez só: o modelo {MODEL_NAME}, do Hugging Face, e o llama.cpp, programa livre do"
+                    " GitHub. Depois ele funciona sem internet, e nada do que você pede sai deste computador. Ele usa cerca de 2 GB de"
+                    " memória enquanto responde e fecha sozinho depois de 10 minutos parado.".replace(".", ",", 1), kind="note",
+                ),
+                Field("place", "Guardar em", str(folder), kind="choice", options=((str(folder), str(folder)), ("Escolher outra pasta", ""))),
+            ],
+            lambda values: self.install_local(Path(values["place"])) if values["place"] else QTimer.singleShot(0, self, pick),
+            "Baixar",
+        )  # fmt: skip
+
+    def install_local(self, folder: Path) -> None:
+        watch = QTimer(self)
+        watch.timeout.connect(self._show_engines)
+
+        def ended(text: str) -> None:
+            watch.stop()
+            watch.deleteLater()
+            self.check()
+            if text:
+                toast(self, text)
+
+        run_in_background(
+            self,
+            lambda: self.service.install_local(folder),
+            lambda installed: ended("Pronto. Escolha Modelo do PC em uma conversa nova." if installed else ""),
+            lambda error: ended(last_line(error, "O modelo não foi baixado.")),
+        )
+        watch.start(1000)
+
+    def remove_local(self) -> None:
+        def remove() -> None:
+            self.service.remove_local()
+            self.check()
+
+        confirm(
+            self, "Remover o modelo do PC?", f"Libera {GIGABYTES:.1f} GB. Para usar de novo, será preciso baixar outra vez.".replace(".", ",", 1), "Remover", remove,
+        )  # fmt: skip
+
     # Obsidian
 
     def _show_vault(self) -> None:
@@ -487,7 +709,7 @@ class ConnectionsPanel(QWidget):
         choices = row()
         for folder in known_vaults()[:3]:
             if not current or folder.resolve() != current.folder:
-                choices.addWidget(button(f"Usar {folder.name}", lambda folder=folder: self.use_vault(folder), "check"))
+                choices.addWidget(button(f"Usar {folder.name}", lambda folder=folder: warn_if_open(self, folder, lambda: self.use_vault(folder)), "check"))
         choices.addWidget(button("Escolher pasta", self.pick_vault, "folder"))
         choices.addWidget(button("Criar pasta nova", self.create_vault, "plus"))
         choices.addStretch(1)
@@ -495,11 +717,11 @@ class ConnectionsPanel(QWidget):
 
     def pick_vault(self) -> None:
         if folder := pick_folder(self, "Pasta das notas", Path.home()):
-            self.use_vault(folder)
+            warn_if_open(self, folder, lambda: self.use_vault(folder))
 
     def create_vault(self) -> None:
         if folder := pick_folder(self, "Onde criar a pasta de notas", Path.home() / "Documents"):
-            self.use_vault(folder / "Notas do Taskfy", create=True)
+            warn_if_open(self, folder, lambda: self.use_vault(folder / "Notas do Taskfy", create=True))
 
     def use_vault(self, folder: Path | None, *, create: bool = False) -> None:
         try:

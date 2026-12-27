@@ -446,6 +446,7 @@ class AgentThread:
     created_at: str
     updated_at: str
     agent: str = ""
+    light: int = 0  # Whether Claude opens without skills, plugins and connectors.
 
     @classmethod
     def from_row(cls, row: Row) -> AgentThread:
@@ -488,6 +489,13 @@ class GymWorkout:
     id: int
     name: str
     weekdays: str
+    about: str
+    cardio: int  # Minutes. In each of the three, `_max` is the end of the range, or 0.
+    cardio_max: int
+    minutes: int
+    minutes_max: int
+    calories: int
+    calories_max: int
     created_at: str
     updated_at: str
 
@@ -510,6 +518,7 @@ class GymItem:
     position: int
     sets: int
     reps: int
+    reps_max: int  # The end of the range, or 0.
     created_at: str
     updated_at: str
 

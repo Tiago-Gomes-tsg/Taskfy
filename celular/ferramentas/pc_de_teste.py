@@ -155,10 +155,15 @@ def fill(services, root: Path) -> None:
 class FakeAgent:
     """Um agente de mentira: pede para apagar um arquivo e responde. Nenhuma IA é chamada."""
 
-    def __init__(self, emit):
+    def __init__(self, emit, over=lambda: None):
         self.emit = emit
+        self.over = over
 
     def prompt(self, text: str) -> None:
+        if text.startswith("Sem plano"):
+            self.over()
+            self.emit(events.TurnFinished(error="O limite do plano acabou.", unavailable=True))
+            return
         self.emit(events.Started("sessao"))
         self.emit(events.ToolStarted("t1", "Ler: notas.txt", "file_path: notas.txt"))
         self.emit(events.ToolFinished("t1", True, "Comprar pão"))
@@ -559,8 +564,10 @@ def start_agent(services, app):
     from taskfy.ui.agent_runner import AgentRunner
 
     service = services.agent_service
-    service.open_agent = lambda _thread, emit: FakeAgent(emit)
-    service._program = lambda key: "x" if key == "claude" else ""
+    ready = {"claude"}
+    service.open_agent = lambda thread, emit: FakeAgent(emit, (lambda: ready.add("gemini")) if thread.engine == "claude" else lambda: ready.discard("gemini"))
+    service._program = lambda key: "x" if key in ready else ""
+    service.claude_in_reach = lambda: True
     service.settings.set(ALLOWED, "true")
     service.remember_offer("claude", (("default", "Padrão"),), (events.Command("revisar", "Revisa o código"),))
     service.profiles = ClaudeProfiles(service.folder / "claude" / "agents", service.folder / "removidos")
@@ -834,6 +841,12 @@ def main() -> None:
                     [[w.name, [exercise.name for _item, exercise in gym.items(w.id)]] for w in gym.workouts()],
                     sorted([item.weight, item.reps] for item in gym.gym.sets()),
                 ]
+            if command == "gym_plans":
+                return [
+                    [w.name, w.about, w.cardio, w.cardio_max, w.minutes, w.minutes_max, w.calories, w.calories_max,
+                     [[exercise.name, exercise.muscle, exercise.rest_seconds, exercise.notes, item.reps, item.reps_max] for item, exercise in gym.items(w.id)]]
+                    for w in gym.workouts()
+                ]  # fmt: skip
             if command == "gym_more":
                 return [
                     sorted([item.day, item.weight] for item in gym.gym.loads()),

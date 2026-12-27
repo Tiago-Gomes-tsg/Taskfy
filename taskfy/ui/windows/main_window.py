@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from taskfy.core.time_utils import local_today
+from taskfy.integrations.agents.tools_server import ToolBox
 from taskfy.integrations.system import startup
 from taskfy.link.service import AGAIN
 from taskfy.ui import motion
@@ -55,6 +56,7 @@ from taskfy.ui.threat.mode import ThreatMode
 from taskfy.ui.tray.system_tray import SystemTray
 from taskfy.ui.utils.outside import open_site
 from taskfy.ui.utils.worker import run_in_background
+from taskfy.ui.wake_call import WakeCall
 from taskfy.ui.windows.pages import PageMap, load_modules
 from taskfy.ui.world_remote import WorldAnswers
 
@@ -119,11 +121,13 @@ class MainWindow(QMainWindow):
         WorldAnswers(services)
         self.agent_hands = AgentHands(self)
         services.agent_service.window_env = self.agent_hands.env
+        services.agent_service.tools = ToolBox(services, self.agent_hands.act).call
         services.agent_service.routine_is_quiet = self.agent_hands.routine_is_quiet
         self.evolution_watch = EvolutionWatch(services, self)
         self.schedule_watch = ScheduleWatch(self)
         self.threat = ThreatMode(self)
         self.companion.teased.connect(lambda: self.threat.call(asked=True))
+        self.wake_call = WakeCall(self)
         self.link_changed.connect(self._link_changed)
         self.services.link.listen(self.link_changed.emit)
 
@@ -691,6 +695,7 @@ class MainWindow(QMainWindow):
         if self._left:
             return
         self._left = True
+        self.wake_call.close()
         self.services.focus_service.suspend()
         self.services.link.stop()
         self._close_live()

@@ -387,6 +387,7 @@ CREATE TABLE IF NOT EXISTS agent_threads (
     mode TEXT NOT NULL DEFAULT 'ask',
     usage_total TEXT NOT NULL DEFAULT '',
     agent TEXT NOT NULL DEFAULT '',
+    light INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -430,11 +431,19 @@ CREATE TABLE IF NOT EXISTS gym_exercises (
     updated_at TEXT NOT NULL
 );
 
--- `weekdays` has the days of the workout, from 0 for Monday to 6: "0,3".
+-- `weekdays` has the days of the workout, from 0 for Monday to 6: "0,3". What is planned may be a range, such as 10 to
+-- 15 minutes of cardio: the column that ends in `_max` has its end, or 0 when there is only one number.
 CREATE TABLE IF NOT EXISTS gym_workouts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
     weekdays TEXT NOT NULL DEFAULT '',
+    about TEXT NOT NULL DEFAULT '',
+    cardio INTEGER NOT NULL DEFAULT 0,
+    cardio_max INTEGER NOT NULL DEFAULT 0,
+    minutes INTEGER NOT NULL DEFAULT 0,
+    minutes_max INTEGER NOT NULL DEFAULT 0,
+    calories INTEGER NOT NULL DEFAULT 0,
+    calories_max INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -446,6 +455,7 @@ CREATE TABLE IF NOT EXISTS gym_items (
     position INTEGER NOT NULL DEFAULT 0,
     sets INTEGER NOT NULL DEFAULT 3,
     reps INTEGER NOT NULL DEFAULT 10,
+    reps_max INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -787,8 +797,17 @@ DEFAULT_TEMPLATES = [
 # Added after the table first existed: (table, column, type).
 NEW_COLUMNS = (
     ("gym_exercises", "notes", "TEXT NOT NULL DEFAULT ''"),
+    ("gym_items", "reps_max", "INTEGER NOT NULL DEFAULT 0"),
+    ("gym_workouts", "about", "TEXT NOT NULL DEFAULT ''"),
+    ("gym_workouts", "cardio", "INTEGER NOT NULL DEFAULT 0"),
+    ("gym_workouts", "cardio_max", "INTEGER NOT NULL DEFAULT 0"),
+    ("gym_workouts", "minutes", "INTEGER NOT NULL DEFAULT 0"),
+    ("gym_workouts", "minutes_max", "INTEGER NOT NULL DEFAULT 0"),
+    ("gym_workouts", "calories", "INTEGER NOT NULL DEFAULT 0"),
+    ("gym_workouts", "calories_max", "INTEGER NOT NULL DEFAULT 0"),
     ("agent_projects", "agent", "TEXT NOT NULL DEFAULT ''"),
     ("agent_threads", "agent", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_threads", "light", "INTEGER NOT NULL DEFAULT 0"),
     ("notebook_sources", "for_ai", "INTEGER NOT NULL DEFAULT 1"),
     ("notebook_sources", "material", "TEXT NOT NULL DEFAULT ''"),
     ("money_savings", "note", "TEXT NOT NULL DEFAULT ''"),

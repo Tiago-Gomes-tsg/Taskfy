@@ -67,8 +67,16 @@ $facts | ConvertTo-Json -Depth 4 -Compress
 
 def collect() -> dict:
     """Everything `health.evaluate` understands. It takes several seconds, so keep it out of the interface."""
+    facts = quick()
+    if sys.platform == "win32":
+        facts |= {key: value for key, value in _windows_facts().items() if value is not None}
+    return facts
+
+
+def quick() -> dict:
+    """The part that does not need to ask Windows, and is ready at once."""
     memory = psutil.virtual_memory()
-    facts = {
+    return {
         "name": platform.node(),
         "system": platform.platform(terse=True),
         "processor": platform.processor(),
@@ -77,9 +85,6 @@ def collect() -> dict:
         "volumes": volumes(),
         "booted_at": datetime.fromtimestamp(psutil.boot_time(), UTC).isoformat(timespec="seconds"),
     }
-    if sys.platform == "win32":
-        facts |= {key: value for key, value in _windows_facts().items() if value is not None}
-    return facts
 
 
 def volumes() -> list[dict]:

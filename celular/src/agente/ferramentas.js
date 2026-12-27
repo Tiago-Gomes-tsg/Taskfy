@@ -1,4 +1,5 @@
 // O que o agente deste celular pode fazer no Taskfy. O Spotify fica de fora: as regras dele não aceitam controle por IA.
+import ready from '../../../taskfy/resources/academia.json' with { type: 'json' }
 import * as academia from '../academia.js'
 import { fold, parseTask } from '../adicionar.js'
 import * as cadernos from '../cadernos.js'
@@ -348,11 +349,12 @@ const done = (kind, set) => academia.setText(kind, set)
 
 tool('ver_academia', 'read', 'Mostra os treinos, os exercícios e as séries mais recentes da academia.', {}, [],
   () => {
-    const plans = academia.workouts().map((workout) => `Treino ${workout.name} (${academia.daysOf(workout).map((day) => academia.WEEKDAYS[day]).join(', ') || 'sem dia'}): `
-      + academia.items(workout.uid).map((item) => `${item.exercise.name} ${item.sets}x${item.reps}`).join('; '))
+    const plans = academia.workouts().map((workout) => `Treino ${workout.name} (${academia.daysOf(workout).map((day) => academia.WEEKDAYS[day]).join(', ') || 'sem dia'})${[workout.about, academia.planText(workout)].filter(Boolean).map((part) => `\n${part}`).join('')}\n`
+      + academia.items(workout.uid).map(({ exercise, sets, reps, reps_max }) => `- ${exercise.name} (${exercise.muscle}): ${sets} × ${academia.goalText(exercise.kind, reps, reps_max)}`
+        + (exercise.rest_seconds ? `, descanso de ${academia.timeText(exercise.rest_seconds)}` : '') + (exercise.notes ? `. Observação: ${exercise.notes}` : '')).join('\n'))
     const last = academia.sets().slice(-60).map((set) => [set, dados.find(set.exercise_id)]).filter(([, exercise]) => exercise)
       .map(([set, exercise]) => `${formatMoment(set.done_at)}: ${exercise.name}, ${done(exercise.kind, set)}`)
-    return `${lines(plans, 'Nenhum treino montado.')}\n\nExercícios: ${academia.exercises().map((item) => item.name).join(', ') || 'nenhum'}\n\nÚltimas séries:\n${lines(last, 'nenhuma')}`
+    return `${lines(plans, 'Nenhum treino montado.')}\n\nExercícios: ${academia.exercises().map((item) => `${item.name} (${item.muscle})`).join(', ') || 'nenhum'}\n\nÚltimas séries:\n${lines(last, 'nenhuma')}`
   })
 
 tool('registrar_serie', 'add', 'Registra uma série feita agora na academia. O exercício precisa existir.',
@@ -364,18 +366,45 @@ tool('registrar_serie', 'add', 'Registra uma série feita agora na academia. O e
     return `Série registrada: ${found.name}, ${done(found.kind, dados.find(uid))}`
   })
 
-tool('montar_treino', 'add', 'Cria um treino da academia com seus exercícios. Exercícios que não existem são criados.',
+const MEASURES = { carga: 'weight', repeticoes: 'reps', tempo: 'time' }
+const PLANNED = { cardio: 'cardio', duracao: 'minutes', calorias: 'calories' }
+
+tool('montar_treino', 'change', 'Cria um treino da academia, ou muda o que já tem esse nome e acrescenta exercícios a ele. Exercícios que não existem são criados. O que não for informado fica como está. '
+  + 'Cada informação tem o seu campo: não escreva faixa, descanso, cardio, duração ou calorias no nome nem na observação.',
   {
-    nome: text('Nome do treino'), dias: { type: 'array', items: text('Dia', ...academia.WEEKDAYS) },
-    exercicios: { type: 'array', items: { type: 'object', properties: { nome: text('Nome'), musculo: text('Músculo', ...academia.MUSCLES), tipo: text('Carga, só repetições ou tempo', 'weight', 'reps', 'time'), series: number('Séries'), repeticoes: number('Repetições ou segundos') }, required: ['nome', 'musculo', 'tipo', 'series', 'repeticoes'], additionalProperties: false } },
-  }, ['nome', 'dias', 'exercicios'],
-  async ({ nome, dias, exercicios }) => {
-    const workout = await academia.saveWorkout(nome, dias.map((day) => academia.WEEKDAYS.indexOf(day)))
-    for (const item of exercicios.slice(0, 20)) {
-      const exercise = academia.exercises().find((mine) => fold(mine.name) === fold(item.nome))?.uid ?? await academia.saveExercise({ name: item.nome, muscle: item.musculo, kind: item.tipo })
-      await academia.addItem(workout, exercise, item.series, item.repeticoes)
+    nome: text('Nome curto do treino, até 60 letras'), dias: { type: 'array', items: text('Dia', ...academia.WEEKDAYS) }, descricao: text('Foco e instruções do treino'),
+    cardio: number('Minutos de cardio'), cardio_max: number('Fim da faixa, como 15 em 10 a 15 min'),
+    duracao: number('Duração estimada em minutos'), duracao_max: number('Fim da faixa da duração'),
+    calorias: number('Gasto estimado em kcal'), calorias_max: number('Fim da faixa do gasto'),
+    exercicios: { type: 'array', items: { type: 'object', properties: {
+      nome: text('Nome'), musculo: text('Grupo muscular. Muda o do exercício que já existe', ...academia.MUSCLES), tipo: text('Como é medido, se for novo', ...Object.keys(MEASURES)),
+      series: number('Séries'), repeticoes: number('Repetições, ou segundos. Em uma faixa, o menor número'), repeticoes_max: number('Fim da faixa, como 12 em 8 a 12'),
+      descanso: number('Descanso entre as séries, em segundos'), observacao: text('Observação do exercício, como: ou na máquina'),
+    }, required: ['nome'], additionalProperties: false } },
+  }, ['nome'],
+  async ({ nome, dias, descricao, exercicios = [], ...plan }) => {
+    const current = academia.workouts().find((item) => fold(item.name) === fold(nome.trim()))
+    const ends = Object.entries(PLANNED).filter(([name]) => plan[name] !== undefined || plan[`${name}_max`] !== undefined)
+      .map(([name, key]) => [key, [plan[name] ?? 0, plan[`${name}_max`] ?? 0]])
+    const days = dias ? dias.map((day) => academia.WEEKDAYS.indexOf(day)).filter((day) => day >= 0) : current ? academia.daysOf(current) : []
+    const workout = await academia.saveWorkout(nome, days, current?.uid, { about: descricao, ...Object.fromEntries(ends) })
+    for (const item of exercicios.slice(0, 30)) {
+      const mine = academia.exercises().find((one) => fold(one.name) === fold(item.nome.trim()))
+      const known = ready.find((one) => fold(one.name) === fold(item.nome.trim()))
+      let uid = mine?.uid
+      if (!mine || item.musculo || item.descanso !== undefined || item.observacao !== undefined) {
+        uid = await academia.saveExercise({
+          name: mine?.name ?? known?.name ?? item.nome, muscle: item.musculo ?? mine?.muscle ?? known?.muscle ?? 'Outro', kind: mine?.kind ?? MEASURES[item.tipo] ?? known?.kind ?? 'weight',
+          rest_seconds: item.descanso ?? mine?.rest_seconds ?? 90, notes: item.observacao,
+        }, uid)
+      }
+      const before = academia.items(workout).find((one) => one.exercise_id === uid)
+      const told = item.repeticoes || item.repeticoes_max
+      const reps = told ? [item.repeticoes ?? 0, item.repeticoes_max ?? 0] : before ? [before.reps, before.reps_max] : [dados.find(uid).kind === 'time' ? 60 : 10, 0]
+      if (before) await academia.planItem(before.uid, item.series ?? before.sets, ...reps)
+      else await academia.addItem(workout, uid, item.series ?? 3, ...reps)
     }
-    return `Treino ${nome} montado com ${Math.min(20, exercicios.length)} exercícios.`
+    return `Treino ${nome.trim()} ${current ? 'atualizado' : 'criado'} com ${academia.items(workout).length} exercícios.`
   })
 
 // Conquistas

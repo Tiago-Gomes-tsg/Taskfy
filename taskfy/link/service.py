@@ -49,6 +49,9 @@ from taskfy.link.sync import SyncEngine
 logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 47810
+# For the Taskfy of another person who uses the same computer. 47811 is the one of the discovery.
+OTHER_PORTS = range(47812, 47820)
+OWN_PORT = "link.port"
 TOKENS = "link.tokens"
 MET = "link.met"  # {device: {who introduced it: password}}. The one who introduced knows it too.
 PRIVATE = "p1."  # Starts the passwords that only the two devices know.
@@ -84,6 +87,7 @@ class LinkService:
         titles: Callable[[], dict[str, str]] = dict,
         *,
         notes: SharedNotes | None = None,
+        person: Callable[[], str] = str,
         port: int = DEFAULT_PORT,
         discovery_port: int = discovery.DISCOVERY_PORT,
         host: str = "0.0.0.0",
@@ -91,6 +95,7 @@ class LinkService:
         self.settings = settings
         self.downloads_dir = data_dir / "arquivos"
         self._library_folders = library_folders
+        self._person = person
         self._preferred_port = port
         self._discovery_port = discovery_port
         self._host = host
@@ -136,7 +141,8 @@ class LinkService:
 
     @property
     def name(self) -> str:
-        return self.settings.get("link.name") or default_name()
+        """Two people may use the same computer, so the one that nobody named also says whose it is."""
+        return self.settings.get("link.name") or default_name(self._person())
 
     def rename(self, name: str) -> None:
         name = name.strip()[:60]
@@ -184,19 +190,31 @@ class LinkService:
     def start(self) -> None:
         if self._server:
             return
-        self._server = LinkServer(
-            self.identity, self.routes, self._authorize, self._preferred_port, self._host
-        )
+        self._server = LinkServer(self.identity, self.routes, self._authorize, self._ports(), self._host)
+        if self._preferred_port and self.port != self.settings.get_int(OWN_PORT, 0):
+            self.settings.set(OWN_PORT, str(self.port))
         self._server.expect([address for peer in self.store.peers() for address in peer.addresses])
         self._server.start()
-        try:
-            self._beacon = discovery.Beacon(self._describe, self._discovery_port)
-        except OSError:
-            logger.warning(
-                "Outro programa usa a porta de descoberta. O pareamento pede o endereço."
-            )
+        if not self._answer_searches():
+            logger.warning("Outro programa usa a porta de descoberta. O pareamento pede o endereço.")
         self._stopped.clear()
         threading.Thread(target=self._work, name="taskfy-sync", daemon=True).start()
+
+    def _ports(self) -> list[int]:
+        """The one of the last time comes first, so that two people in this computer do not take turns with the same one."""
+        if not self._preferred_port:
+            return [0]
+        last = self.settings.get_int(OWN_PORT, 0)
+        return [*([last] if 1024 <= last < 65536 else []), self._preferred_port, *OTHER_PORTS]
+
+    def _answer_searches(self) -> bool:
+        with self._members:
+            if not self._beacon and self._server:
+                try:
+                    self._beacon = discovery.Beacon(self._describe, self._discovery_port)
+                except OSError:
+                    return False
+        return True
 
     def stop(self) -> None:
         self._stopped.set()
@@ -204,12 +222,13 @@ class LinkService:
         self.desk.close()
         self.door.close()
         self.relay.stop()
-        if self._beacon:
-            self._beacon.stop()
-            self._beacon = None
-        if self._server:
-            self._server.stop()
-            self._server = None
+        with self._members:
+            beacon, self._beacon = self._beacon, None
+            server, self._server = self._server, None
+        if beacon:
+            beacon.stop()
+        if server:
+            server.stop()
         self._seen.clear()
 
     def _work(self) -> None:
@@ -217,6 +236,7 @@ class LinkService:
         while not stopped.is_set():
             self._wake.clear()
             try:
+                self._answer_searches()  # An older Taskfy of another person holds the port until it closes.
                 if time.monotonic() - self._last_scan > SCAN_EVERY or not self._last_scan:
                     self.scan_library()
                 self.sync_all()

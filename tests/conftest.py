@@ -19,6 +19,7 @@ def no_agents(monkeypatch):
 
     monkeypatch.setattr(engines, "find_program", lambda name: "")
     monkeypatch.setattr(agent_service, "find_program", lambda name: "")
+    monkeypatch.setattr(agent_service, "roomy_folder", lambda usual: usual)  # The light model may be on this computer.
 
 
 @pytest.fixture(autouse=True)

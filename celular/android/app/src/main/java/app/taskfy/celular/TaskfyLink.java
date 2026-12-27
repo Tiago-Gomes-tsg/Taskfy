@@ -113,6 +113,8 @@ public class TaskfyLink extends Plugin {
             File[] left = pasta().listFiles((folder, name) -> name.matches("(site|novo-).*\\.part"));
             if (left != null) for (File file : left) file.delete();
         });
+        EscutaService.conferir(getContext());
+        handleOnNewIntent(getActivity().getIntent());
         MusicaService.aviso = (action, seconds) -> {
             JSObject data = new JSObject();
             data.put("action", action);
@@ -810,6 +812,58 @@ public class TaskfyLink extends Plugin {
     protected void handleOnPause() {
         // Com o aplicativo fora da tela o microfone nunca fica ligado.
         if (voz != null) voz.cancelar();
+    }
+
+    // Chamar por voz com o aplicativo fora da tela
+
+    @Override
+    protected void handleOnNewIntent(android.content.Intent intent) {
+        if (intent == null || !EscutaService.CHAMADA.equals(intent.getAction())) return;
+        intent.setAction(android.content.Intent.ACTION_MAIN); // Uma chamada vale uma vez.
+        // Guardado até a página abrir e perguntar.
+        notifyListeners("wake", new JSObject(), true);
+    }
+
+    @PluginMethod
+    public void wakeSet(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        if (on && getPermissionState("microfone") != PermissionState.GRANTED) requestPermissionForAlias("microfone", call, "depoisDaChamada");
+        else escolherChamada(call, on);
+    }
+
+    @PermissionCallback
+    private void depoisDaChamada(PluginCall call) {
+        if (getPermissionState("microfone") == PermissionState.GRANTED) escolherChamada(call, true);
+        else call.reject("Sem o microfone ela não ouve a chamada. Libere nas permissões do aplicativo.");
+    }
+
+    private void escolherChamada(PluginCall call, boolean on) {
+        emSegundoPlano(call, () -> {
+            // Na primeira vez, o detector vem antes. A página já mostrou o tamanho.
+            if (on) Modelo.baixar(Ouvido.pasta(getContext()), andamento("chamada", Modelo.TAMANHO));
+            EscutaService.escolher(getContext(), on);
+            return new JSObject();
+        });
+    }
+
+    @PluginMethod
+    public void wakeState(PluginCall call) {
+        EscutaService.conferir(getContext());
+        call.resolve(new JSObject()
+            .put("on", EscutaService.escolhida(getContext()))
+            .put("running", EscutaService.ligada())
+            .put("ready", Modelo.pronto(Ouvido.pasta(getContext())))
+            .put("megabytes", Math.round(Modelo.TAMANHO / 1e6))
+            .put("problem", EscutaService.problema())
+            .put("overlay", android.provider.Settings.canDrawOverlays(getContext()))
+            .put("shows", NotificationManagerCompat.from(getContext()).areNotificationsEnabled()));
+    }
+
+    /** A página avisa quando ela ouve ou fala, para o microfone da chamada sair da frente. */
+    @PluginMethod
+    public void wakeHold(PluginCall call) {
+        EscutaService.segurar(Boolean.TRUE.equals(call.getBoolean("on", false)));
+        call.resolve();
     }
 
     // Proteção e saúde

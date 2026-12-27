@@ -64,6 +64,8 @@ class AgentDoor(Door):
             ("POST", "/agente/conversa/<id>", here(self._edit)),
             ("DELETE", "/agente/conversa/<id>", here(self._delete)),
             ("POST", "/agente/mensagem", here(self._send)),
+            ("POST", "/agente/preparar", here(self._prepare)),
+            ("POST", "/agente/reserva", here(self._replace)),
             ("POST", "/agente/parar", here(self._stop)),
             ("POST", "/agente/resposta", here(self._answer)),
             ("POST", "/agente/projeto", here(self._save_project)),
@@ -121,6 +123,7 @@ class AgentDoor(Door):
             "engine": service.default_engine() if engines else "",
             "modes": [(key, text) for key, text in MODES.items() if key != FREE],
             "mode": service.start_mode(),
+            "light": service.starts_light(),
             "limits": [asdict(item) | {"name": name_of(item), "warning": warning(item)} for item in service.plan_limits()],
             "projects": [asdict(item) for item in service.list_projects()],
             "agents": [{"id": item.id, "title": item.title} for item in service.list_profiles()],
@@ -131,7 +134,7 @@ class AgentDoor(Door):
 
     def _thread(self, thread: AgentThread) -> dict:
         shown = ("id", "project_id", "engine", "title", "model", "mode", "agent", "created_at", "updated_at")
-        return {key: getattr(thread, key) for key in shown} | {"state": self._state(thread.id)}
+        return {key: getattr(thread, key) for key in shown} | {"light": bool(thread.light), "state": self._state(thread.id)}
 
     def _conversation(self, request) -> dict:
         """Messages from `desde` on. `next` is where the following request should start."""
@@ -159,6 +162,7 @@ class AgentDoor(Door):
             "opening": bool(busy and live.opening),
             "writing": live.text if live else "",
             "asked": [asdict(item) for item in live.asked[:1]] if live else [],
+            "reserve": ENGINES[reserve].name if (reserve := self.runner.offered(thread.id)) else "",
         }  # fmt: skip
 
     def _commands(self, request) -> dict:
@@ -188,13 +192,34 @@ class AgentDoor(Door):
         if project and project not in {item.id for item in self.service.list_projects()}:
             raise NotFoundError("Este projeto não existe mais.")
         model, agent = str(data.get("model") or "")[:200], str(data.get("agent") or "")
-        thread = self.service.create_thread(project, engine, text, model, mode, agent)
+        light = data["light"] if isinstance(data.get("light"), bool) else None
+        thread = self.service.create_thread(project, engine, text, model, mode, agent, light)
         try:
             self.runner.send(thread, text, request.device_id)
         except TaskfyError:
             self.service.delete_thread(thread.id)
             raise
         return {"thread": thread.id}
+
+    def _prepare(self, request) -> dict:
+        """The person opened the screen to write. The program opens meanwhile, and nothing is sent to the AI."""
+        data = request.json()
+        if data.get("thread"):
+            self.runner.open_early(number(data["thread"], "conversa"))
+            return {}
+        engine, mode = str(data.get("engine") or ""), str(data.get("mode") or "ask")
+        project = number(data["project"], "projeto") if data.get("project") else None
+        if engine != "claude" or not self.service.claude_program() or mode not in MODES or mode == FREE:
+            return {}
+        if project and project not in {item.id for item in self.service.list_projects()}:
+            return {}
+        agent = str(data.get("agent") or "")
+        light = data["light"] if isinstance(data.get("light"), bool) else self.service.starts_light(project, engine, agent)
+        self.runner.get_ready(project, engine, str(data.get("model") or "")[:200], mode, agent, light)
+        return {}
+
+    def _replace(self, request) -> dict:
+        return {"thread": self.runner.replace(number(request.json().get("thread"), "conversa"), request.device_id)}
 
     def _stop(self, request) -> dict:
         self.runner.stop(number(request.json().get("thread"), "conversa"))
@@ -226,6 +251,8 @@ class AgentDoor(Door):
             self.runner.move(thread.id, number(data["project_id"], "projeto") if data["project_id"] else None)
         if "agent" in data:
             self.runner.set_agent(thread.id, str(data["agent"] or ""))
+        if isinstance(data.get("light"), bool) and data["light"] != bool(thread.light):
+            self.runner.set_light(thread.id, data["light"])
         if data.get("mode") in self.service.modes(thread.engine) and data["mode"] != thread.mode:
             self.runner.set_mode(thread.id, data["mode"])
         if "model" in data:
@@ -359,6 +386,7 @@ class _Conversation:
     live: Live
     messages: dict[int, AgentMessage] = field(default_factory=dict)
     next: int = 0
+    reserve: str = ""  # Name of the AI that could take the last question.
 
 
 class RemoteComputer(QObject):
@@ -371,6 +399,7 @@ class RemoteComputer(QObject):
     finished = Signal(int, bool)
     loaded = Signal()  # The first answer arrived, or the reason why there is none changed.
     failed = Signal(str)
+    replaced = Signal(int, int)
 
     def __init__(self, link, device_id: str, name: str, active: Callable[[], bool], parent=None):
         super().__init__(parent)
@@ -474,7 +503,7 @@ class RemoteComputer(QObject):
                 self.message_added.emit(message)
             elif before != message:
                 self.message_changed.emit(message)
-        found.next = answer["next"]
+        found.next, found.reserve = answer["next"], str(answer.get("reserve") or "")
         live.busy, live.opening, live.text = answer["busy"], answer["opening"], answer["writing"]
         asked = [_permission(item) for item in answer["asked"]]
         live.asked = [item for item in asked if (thread_id, item.id) not in self._answered]
@@ -522,6 +551,15 @@ class RemoteComputer(QObject):
     def start_mode(self, engine: str = "claude") -> str:
         chosen = str(self._data.get("mode") or "ask")
         return chosen if chosen in self.modes(engine) else "ask"
+
+    def starts_light(self, project_id: int | None = None, engine: str = "claude", agent: str = "") -> bool | None:
+        """None when the other computer did not update yet, and has only complete conversations."""
+        if "light" not in self._data:
+            return None
+        return engine == "claude" and not project_id and not agent and bool(self._data["light"])
+
+    def claude_program(self) -> str:
+        return "claude" if "light" in self._data and "claude" in self.installed_engines() else ""
 
     def plan_limits(self) -> list[Limit]:
         shown = ("kind", "percent", "resets_at", "state")
@@ -594,6 +632,13 @@ class RemoteComputer(QObject):
             fail,
         )
 
+    def offered(self, thread_id: int) -> str:
+        found = self._conversations.get(thread_id)
+        return found.reserve if found else ""
+
+    def replace(self, thread_id: int) -> None:
+        self._do("POST", "/agente/reserva", {"thread": thread_id}, lambda answer: self.replaced.emit(thread_id, int(answer["thread"])))
+
     def stop(self, thread_id: int) -> None:
         self._do("POST", "/agente/parar", {"thread": thread_id})
 
@@ -630,6 +675,20 @@ class RemoteComputer(QObject):
 
     def set_mode(self, thread_id: int, mode: str) -> None:
         self._edit(thread_id, mode=mode)
+
+    def set_light(self, thread_id: int, light: bool) -> None:
+        self._edit(thread_id, light=light)
+
+    def get_ready(self, project_id: int | None, engine: str, model: str, mode: str, agent: str, light: bool) -> None:
+        self._prepare({"project": project_id, "engine": engine, "model": model, "mode": mode, "agent": agent, "light": light})
+
+    def open_early(self, thread_id: int) -> None:
+        if self.claude_program():
+            self._prepare({"thread": thread_id})
+
+    def _prepare(self, data: dict) -> None:
+        # Only saves time, so a failure is not told.
+        run_in_background(self, lambda: self._ask("POST", "/agente/preparar", data), lambda _answer: None, lambda _error: None)
 
     def set_model(self, thread_id: int, model: str) -> None:
         self._edit(thread_id, model=model)

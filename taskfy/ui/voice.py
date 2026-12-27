@@ -1,4 +1,4 @@
-"""The microphone and the voice of the computer. Nothing listens before the person presses to talk."""
+"""The microphone and the voice of the computer. Nothing listens before the person presses to talk or turns the call on."""
 
 from __future__ import annotations
 
@@ -19,6 +19,66 @@ NO_SOUND = "Este computador está sem saída de som. Ligue uma caixa ou um fone.
 LONGEST = 60  # Seconds of one recording.
 
 
+def open_input(parent: QObject):
+    """The usual microphone, at `RATE`, or the reason why it cannot be heard."""
+    try:
+        from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
+    except ImportError:
+        return "Falta a parte de áudio do sistema."
+    device = QMediaDevices.defaultAudioInput()
+    if device.isNull():
+        return "Nenhum microfone encontrado."
+    audio = QAudioFormat()
+    audio.setSampleRate(RATE)
+    audio.setChannelCount(1)
+    audio.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+    source = QAudioSource(device, audio, parent)
+    stream = source.start()
+    if stream is None:
+        source.deleteLater()
+        return "O Windows não liberou o microfone. Confira em Privacidade e segurança, Microfone."
+    return source, stream
+
+
+class OpenMicrophone(QObject):
+    """Stays on and hands over the sound as it comes. Nothing is kept here."""
+
+    sound = Signal(bytes)
+    lost = Signal()  # It was unplugged, or another one became the usual.
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._source = self._stream = self._devices = None
+
+    def start(self) -> str:
+        self.stop()
+        opened = open_input(self)
+        if isinstance(opened, str):
+            return opened
+        from PySide6.QtMultimedia import QMediaDevices
+
+        self._source, self._stream = opened
+        self._stream.readyRead.connect(self._read)
+        if not self._devices:
+            self._devices = QMediaDevices(self)
+            self._devices.audioInputsChanged.connect(self._changed)
+        return ""
+
+    def _read(self) -> None:
+        if self._stream and (data := bytes(self._stream.readAll())):
+            self.sound.emit(data)
+
+    def _changed(self) -> None:
+        if self._source:
+            self.lost.emit()
+
+    def stop(self) -> None:
+        if self._source:
+            self._source.stop()
+            self._source.deleteLater()
+        self._source = self._stream = None
+
+
 class Microphone(QObject):
     """Records while the person talks. The sound stays in memory."""
 
@@ -36,27 +96,14 @@ class Microphone(QObject):
     def listening(self) -> bool:
         return self._source is not None
 
-    def start(self) -> str:
-        """Returns the reason when it cannot listen, or an empty text."""
-        try:
-            from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
-        except ImportError:
-            return "Falta a parte de áudio do sistema."
-        device = QMediaDevices.defaultAudioInput()
-        if device.isNull():
-            return "Nenhum microfone encontrado."
-        audio = QAudioFormat()
-        audio.setSampleRate(RATE)
-        audio.setChannelCount(1)
-        audio.setSampleFormat(QAudioFormat.SampleFormat.Int16)
-        source = QAudioSource(device, audio, self)
-        stream = source.start()
-        if stream is None:
-            source.deleteLater()
-            return "O Windows não liberou o microfone. Confira em Privacidade e segurança, Microfone."
-        self._sound.clear()
-        self._source, self._stream = source, stream
-        stream.readyRead.connect(self._read)
+    def start(self, before: bytes = b"") -> str:
+        """Returns the reason when it cannot listen, or an empty text. `before` is what was already said."""
+        opened = open_input(self)
+        if isinstance(opened, str):
+            return opened
+        self._sound[:] = before
+        self._source, self._stream = opened
+        self._stream.readyRead.connect(self._read)
         self._limit.start()
         return ""
 

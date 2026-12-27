@@ -165,6 +165,40 @@ test('medidas, foto, carga e metas chegam iguais ao computador', async () => {
   assert.deepEqual((await pc.run('gym_more'))[1], [])
 })
 
+test('faixa, descanso, observação e plano do treino chegam iguais ao computador', async () => {
+  const { run } = await import('../src/agente/ferramentas.js')
+  await run('montar_treino', {
+    nome: 'Treino C', dias: ['Sexta'], descricao: 'Foco em pernas', cardio: 10, cardio_max: 15, duracao: 65, duracao_max: 85, calorias: 390, calorias_max: 690,
+    exercicios: [{ nome: 'Rosca de punho', series: 3, repeticoes: 12, repeticoes_max: 15, descanso: 150, observacao: 'Ou na polia' }],
+  })
+  await run('montar_treino', { nome: 'treino c', exercicios: [{ nome: 'rosca de punho', series: 4 }] })
+  const workout = academia.workouts().find((item) => item.about)
+  const [item] = academia.items(workout.uid)
+  assert.deepEqual([item.sets, item.reps, item.reps_max, academia.daysOf(workout)], [4, 12, 15, [4]])
+  assert.equal(academia.planText(workout), 'Cardio de 10 a 15 min, duração de 65 a 85 min, gasto estimado de 390 a 690 kcal')
+  assert.match(await run('ver_academia', {}), /Rosca de punho \(Antebraço\): 4 × 12 a 15 rep\., descanso de 2min 30s\. Observação: Ou na polia/)
+  await assert.rejects(academia.planItem(item.uid, 3, 12, 8), /segundo número/)
+  await conexao.sync()
+  const there = (await pc.run('gym_plans')).find(([, about]) => about)
+  assert.deepEqual(there, ['treino c', 'Foco em pernas', 10, 15, 65, 85, 390, 690, [['Rosca de punho', 'Antebraço', 150, 'Ou na polia', 12, 15]]])
+})
+
+test('os exercícios antigos recebem a sugestão do grupo novo', async () => {
+  for (const [name, muscle] of [['Encolhimento', 'Costas'], ['Panturrilha em pé', 'Pernas'], ['Encolhimento abdominal', 'Abdômen']]) await academia.saveExercise({ name, muscle })
+  const found = academia.misplaced()
+  assert.deepEqual(found.map(([item, muscle]) => [item.name, muscle]), [['Encolhimento', 'Trapézio'], ['Panturrilha em pé', 'Panturrilha']])
+  await academia.setMuscle(found[0][0].uid, found[0][1])
+  assert.equal(academia.misplaced().length, 1)
+})
+
+test('os grupos e as faixas são os mesmos do computador', () => {
+  const source = fs.readFileSync(new URL('../../taskfy/core/services/gym_service.py', import.meta.url), 'utf8')
+  const there = source.slice(source.indexOf('MUSCLES = ('), source.indexOf('# Groups that came later'))
+  assert.deepEqual(academia.MUSCLES, [...there.matchAll(/"([^"]+)"/g)].map(([, name]) => name))
+  const most = source.match(/^MOST = (\{.*?\})/m)[1]
+  assert.deepEqual(Object.fromEntries(academia.PLANS.map(([key, , , limit]) => [key, limit])), JSON.parse(most))
+})
+
 test('as medidas do corpo são as mesmas do computador', () => {
   const source = fs.readFileSync(new URL('../../taskfy/core/services/body_service.py', import.meta.url), 'utf8')
   const there = [...source.matchAll(/Size\("(\w+)", "([^"]+)", "([^"]+)", (\d+), (\d+)\)/g)].map(([, ...item]) => item.join())

@@ -290,14 +290,15 @@ FREE = tuple(tool["name"] for tool in TOOLS if tool["annotations"]["readOnlyHint
 
 
 class ToolBox(MoreTools, GoogleTools, NoteTools, StudyTools, CareTools, ScheduleTools):
-    def __init__(self, services):
+    def __init__(self, services, window: Callable[[str, dict], str] | None = None):
         self.services = services
+        self._window = window or bridge.ask
 
     def call(self, name: str, arguments: dict) -> str:
         if name not in {tool["name"] for tool in TOOLS}:
             raise ValidationError(f"Ferramenta desconhecida: {name}")
         if name in IN_WINDOW:
-            return bridge.ask(name, arguments)
+            return self._window(name, arguments)
         return getattr(self, name)(**arguments)
 
     def mudar_voz(self, velocidade: int | None = None, tom: int | None = None, robo: int | None = None) -> str:
@@ -409,7 +410,15 @@ def needs_yes(name: str) -> bool:
     return name not in FREE
 
 
-def respond(message: dict, call: Callable[[str, dict], str]) -> dict | None:
+# What is asked for most. Claude reads these with the conversation, and looks for the others when it needs them.
+AT_HAND = {"listar_tarefas", "criar_tarefa", "concluir_tarefa", "abrir_tela", "abrir_programa", "tocar_musica", "controlar_musica", "foco"}
+
+
+def tools_at_hand() -> list[dict]:
+    return [item | {"_meta": {"anthropic/alwaysLoad": True}} if item["name"] in AT_HAND else item for item in TOOLS]
+
+
+def respond(message: dict, call: Callable[[str, dict], str], tools: list[dict] | None = None) -> dict | None:
     """Answer one JSON-RPC message. Notifications have no answer."""
     if "id" not in message:
         return None
@@ -421,7 +430,7 @@ def respond(message: dict, call: Callable[[str, dict], str]) -> dict | None:
             "serverInfo": {"name": "taskfy", "version": __version__},
         }
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        result = {"tools": tools or TOOLS}
     elif method == "ping":
         result = {}
     elif method == "tools/call":

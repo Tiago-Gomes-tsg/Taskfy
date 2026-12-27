@@ -57,6 +57,11 @@ export const ponte = {
   hear: async () => (await call('hear')).text,
   stopHearing: (forget = false) => call('stopHearing', { forget }),
   onVoice: (listener) => native?.addListener('voice', listener),
+  // Chamar por voz com o aplicativo fora da tela. Veja src/chamada.js.
+  wakeSet: (on) => call('wakeSet', { on }),
+  wakeState: () => call('wakeState'),
+  wakeHold: (on) => native?.wakeHold({ on }).catch(() => {}),
+  onWake: (listener) => native?.addListener('wake', listener),
   // A tela do celular não apaga enquanto a pessoa usa a do computador.
   awake: (on) => native?.awake({ on }).catch(() => {}),
   // Se a internet de agora é cobrada por uso, como os dados móveis.

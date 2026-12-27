@@ -1374,3 +1374,79 @@ def test_who_brought_each_device_is_known(group):
     assert not pc.link.has_unknown_origin()
     pc.link.store.set_brought("e" * 32, None)  # As after an update.
     assert pc.link.has_unknown_origin() and len(pc.link.devices()) == 2
+
+
+def test_two_people_in_the_same_computer_are_both_found():
+    first = discovery.Beacon(lambda: {"id": "a" * 32, "name": "PC (Ana)", "port": 47810}, 0)
+    second = discovery.Beacon(lambda: {"id": "b" * 32, "name": "PC (Bia)", "port": 47812}, first.port)
+    try:
+        with discovery.socket.socket(discovery.socket.AF_INET, discovery.socket.SOCK_DGRAM) as asking:
+            asking.setsockopt(discovery.socket.SOL_SOCKET, discovery.socket.SO_BROADCAST, 1)
+            asking.settimeout(3)
+            asking.bind(("127.0.0.1", 0))
+            asking.sendto(discovery.QUESTION, ("127.255.255.255", first.port))
+            names = {json.loads(asking.recvfrom(2048)[0])["name"] for _ in range(2)}
+    finally:
+        first.stop()
+        second.stop()
+    assert names == {"PC (Ana)", "PC (Bia)"}
+
+
+def test_each_person_keeps_a_port_of_their_own(tmp_path, monkeypatch):
+    monkeypatch.setattr(discovery, "own_addresses", lambda: ["127.0.0.1"])
+    monkeypatch.setattr(LinkService, "_work", lambda self: None)
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        usual = free.getsockname()[1]
+    links = []
+    for name in ("ana", "bia"):
+        link = build_services(AppConfig.for_testing(tmp_path / name)).link
+        link._preferred_port, link._host, link._discovery_port = usual, "127.0.0.1", 0
+        links.append(link)
+    ana, bia = links
+    try:
+        ana.start()
+        bia.start()
+        taken = bia.port
+        assert ana.port == usual != taken
+        ana.stop()
+        bia.stop()
+        # Now the other one opens first, and nobody changes place.
+        bia.start()
+        ana.start()
+        assert (ana.port, bia.port) == (usual, taken)
+    finally:
+        ana.stop()
+        bia.stop()
+
+
+def test_searches_are_answered_when_the_port_is_free_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(LinkService, "_work", lambda self: None)
+    link = build_services(AppConfig.for_testing(tmp_path)).link
+    link._preferred_port, link._host = 0, "127.0.0.1"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as old:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            old.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        old.bind(("", 0))
+        link._discovery_port = old.getsockname()[1]
+        link.start()
+        assert link._beacon is None
+    try:
+        assert link._answer_searches() and link._beacon
+    finally:
+        link.stop()
+    assert link._answer_searches() and link._beacon is None
+
+
+def test_a_computer_without_a_name_says_whose_it_is(tmp_path, monkeypatch):
+    services = build_services(AppConfig.for_testing(tmp_path))
+    link = services.link
+    monkeypatch.setattr("taskfy.link.identity.socket.gethostname", lambda: "SALA")
+    monkeypatch.setattr("taskfy.core.services.profile_service.getpass.getuser", lambda: "bia")
+    assert link.name == "SALA (bia)"
+    services.profile_service.update_profile(name="Ana")
+    assert link.name == "SALA (Ana)"
+    services.profile_service.update_profile(name="A" * 80)
+    assert len(link.name) <= 60 and link.name.endswith(")")
+    link.rename("Quarto")
+    assert link.name == "Quarto"

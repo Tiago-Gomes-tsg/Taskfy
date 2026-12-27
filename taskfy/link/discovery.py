@@ -46,6 +46,8 @@ class Beacon:
     def __init__(self, describe: Callable[[], dict], port: int = DISCOVERY_PORT):
         self._describe = describe
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # Two people may have Taskfy open in the same computer. The question goes to the whole network, so both hear it.
+        self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._socket.bind(("", port))
         self.port = self._socket.getsockname()[1]
         self._closed = False

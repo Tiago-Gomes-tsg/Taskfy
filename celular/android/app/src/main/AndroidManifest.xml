@@ -41,6 +41,12 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
+        <!-- Espera "Irmã Olho" com o aplicativo fora da tela. Só com a escolha da pessoa, e o detector não usa a internet. -->
+        <service
+            android:name=".EscutaService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
         <receiver
             android:name=".LigarReceiver"
             android:exported="false">
@@ -124,6 +130,9 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Chamar por voz com o aplicativo fora da tela. Abrir sobre os outros é uma escolha à parte, nas configurações do Android. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Falar com o agente usa o reconhecimento que já existe no celular. -->
     <queries>

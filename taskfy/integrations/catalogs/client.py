@@ -141,12 +141,23 @@ def download(
     progress: Callable[[int], object] | None = None,
     *,
     home: str = "",
+    resume: bool = False,
 ) -> None:
-    """Save an address to a file. `progress` receives the percentage, when the server tells the size."""
-    size = 0
-    with _open(url, login, home=home) as response, target.open("wb") as file:
+    """Save an address to a file. `progress` receives the percentage, when the server tells the size.
+
+    With `resume`, what the file already has is kept, if the server can send only the rest.
+    """
+    size = target.stat().st_size if resume and target.exists() else 0
+    with _open(url, login, home=home, start=size) as response:
+        if response.status != 206:
+            size = 0
+        _save(response, target, size, progress)
+
+
+def _save(response: http.client.HTTPResponse, target: Path, size: int, progress: Callable[[int], object] | None) -> None:
+    with target.open("ab" if size else "wb") as file:
         expected = response.headers.get("Content-Length", "")
-        total = int(expected) if expected.isdecimal() else 0
+        total = size + int(expected) if expected.isdecimal() else 0
         while chunk := response.read(CHUNK):
             size += len(chunk)
             if size > MAX_BOOK_BYTES:
@@ -160,7 +171,7 @@ def download(
 
 @contextmanager
 def _open(
-    url: str, login: Login | None, authorization: str = "", body: bytes | None = None, home: str = ""
+    url: str, login: Login | None, authorization: str = "", body: bytes | None = None, home: str = "", start: int = 0
 ) -> Iterator[http.client.HTTPResponse]:
     _check(url)
     request = urllib.request.Request(
@@ -168,6 +179,8 @@ def _open(
     )
     if body is not None:
         request.add_header("Content-Type", "application/json")
+    if start:
+        request.add_header("Range", f"bytes={start}-")
     if authorization:
         request.add_unredirected_header("Authorization", authorization)
     if login and (value := login.header_for(url)):

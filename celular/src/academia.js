@@ -4,7 +4,17 @@ import * as conquistas from './conquistas.js'
 import * as dados from './dados.js'
 import { addDays, dayKey, parse } from './tempo.js'
 
-export const MUSCLES = ['Peito', 'Costas', 'Ombros', 'Bíceps', 'Tríceps', 'Pernas', 'Glúteos', 'Abdômen', 'Cardio', 'Outro']
+export const MUSCLES = ['Peito', 'Costas', 'Trapézio', 'Ombros', 'Ombro posterior', 'Bíceps', 'Tríceps', 'Antebraço', 'Pernas', 'Panturrilha', 'Glúteos', 'Abdômen', 'Cardio', 'Outro']
+// Grupos que vieram depois: onde os exercícios deles ficavam antes, e as palavras que os mostram.
+const LATER = {
+  Antebraço: [['Bíceps', 'Tríceps', 'Outro'], ['punho', 'antebraco']],
+  Trapézio: [['Costas', 'Ombros', 'Outro'], ['encolhimento', 'trapezio']],
+  Panturrilha: [['Pernas', 'Outro'], ['panturrilha', 'gemeos']],
+  'Ombro posterior': [['Ombros', 'Costas', 'Outro'], ['crucifixo inverso', 'crucifixo invertido', 'ombro posterior', 'posterior de ombro', 'deltoide posterior', 'face pull']],
+}
+// Do que um treino planeja: o nome do campo, o texto, a unidade e o limite.
+export const PLANS = [['cardio', 'Cardio', 'min', 300], ['minutes', 'Duração', 'min', 600], ['calories', 'Gasto estimado', 'kcal', 5000]]
+export const MAX_TEXT = 500 // Letras nas observações e na descrição.
 export const KINDS = [['weight', 'Carga e repetições'], ['reps', 'Só repetições'], ['time', 'Tempo']]
 export const WEEKDAYS = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo']
 const MAX_REPS = { weight: 1000, reps: 1000, time: 6 * 3600 }
@@ -44,13 +54,23 @@ export async function saveExercise({ name, muscle, kind = 'weight', rest_seconds
   }
   const before = dados.find(uid)
   if (before && before.kind !== kind && used(uid)) throw new Error('O tipo de medida não muda depois de registrar séries ou cargas. Crie outro exercício.')
-  if (notes?.length > 500) throw new Error('A anotação pode ter até 500 letras.')
+  if (notes?.trim().length > MAX_TEXT) throw new Error(`As observações podem ter até ${MAX_TEXT} letras.`)
   if (before && before.name !== name) await conquistas.renameSubject('gym', before.name, name)
   const values = { ...(notes !== undefined && { notes: notes.trim() }), name, muscle, kind, rest_seconds: Math.max(0, Math.min(900, Math.round(rest_seconds) || 0)), archived_at: null }
   return dados.save(uid ?? await newUid(EXERCISE, name), EXERCISE, values)
 }
 
 export const missing = (ready) => ready.filter((item) => !exercises().some((mine) => same(mine.name, item.name)))
+
+/** Exercícios feitos antes de o grupo deles existir, cada um com o grupo em que cabe. */
+export const misplaced = () => exercises().flatMap((item) => Object.entries(LATER)
+  .filter(([, [before, words]]) => before.includes(item.muscle) && words.some((word) => fold(item.name).includes(word)))
+  .map(([muscle]) => [item, muscle]))
+
+export async function setMuscle(uid, muscle) {
+  if (!MUSCLES.includes(muscle)) throw new Error('Escolha o grupo muscular.')
+  await dados.save(uid, EXERCISE, { muscle })
+}
 
 /** Tira da lista e dos treinos. Verdadeiro quando ficou guardado, por ter histórico. */
 export async function removeExercise(uid) {
@@ -93,10 +113,22 @@ export const items = (workout) => dados.list(ITEM)
   .filter((item) => item.exercise)
   .sort((a, b) => a.position - b.position || a.created_at.localeCompare(b.created_at))
 
-export async function saveWorkout(name, days, uid = null) {
+/** As duas pontas como ficam guardadas: um número só não tem fim. */
+function range(low, high, most) {
+  ;[low, high] = [Math.round(low || 0), Math.round(high || 0)]
+  if (!(low >= 0 && low <= most && high >= 0 && high <= most)) throw new Error(`Use números de 0 a ${most}.`)
+  if (high && high < low) throw new Error('Em uma faixa, o segundo número é o maior.')
+  return low ? [low, high > low ? high : 0] : [high, 0]
+}
+
+/** `more` pode ter `about` e as duas pontas de `cardio`, `minutes` e `calories`. O que não vier fica como estava. */
+export async function saveWorkout(name, days, uid = null, { about, ...plans } = {}) {
   name = cleanName(name)
   if (dados.list(WORKOUT).some((item) => item.uid !== uid && same(item.name, name))) throw new Error('Já existe um treino com esse nome.')
-  return dados.save(uid ?? await newUid(WORKOUT, name), WORKOUT, { name, weekdays: [...days].sort().join(',') })
+  const more = about === undefined ? {} : { about: about.trim() }
+  if (more.about?.length > MAX_TEXT) throw new Error(`A descrição pode ter até ${MAX_TEXT} letras.`)
+  for (const [key, , , most] of PLANS) if (plans[key]) [more[key], more[`${key}_max`]] = range(...plans[key], most)
+  return dados.save(uid ?? await newUid(WORKOUT, name), WORKOUT, { name, weekdays: [...days].sort().join(','), ...more })
 }
 
 /** As séries já feitas continuam no histórico. */
@@ -104,19 +136,20 @@ export async function removeWorkout(uid) {
   await dados.erase(...dados.list(ITEM).filter((item) => item.workout_id === uid).map((item) => item.uid), uid)
 }
 
-function plan(count, reps) {
-  if (!(count >= 1 && count <= 20) || !(reps >= 1 && reps <= MAX_REPS.time)) throw new Error('Use de 1 a 20 séries e pelo menos 1 repetição.')
-  return { sets: Math.round(count), reps: Math.round(reps) }
+function plan(count, low, high) {
+  const [reps, reps_max] = range(low, high, MAX_REPS.time)
+  if (!(count >= 1 && count <= 20) || !reps) throw new Error('Use de 1 a 20 séries e pelo menos 1 repetição.')
+  return { sets: Math.round(count), reps, reps_max }
 }
 
-export async function addItem(workout, exercise, count = 3, reps = 10) {
+export async function addItem(workout, exercise, count = 3, reps = 10, repsMax = 0) {
   const before = items(workout)
   if (before.some((item) => item.exercise_id === exercise)) throw new Error('Este exercício já está no treino.')
   const position = Math.max(-1, ...before.map((item) => item.position)) + 1
-  return dados.save(null, ITEM, { workout_id: workout, exercise_id: exercise, position, ...plan(count, reps) })
+  return dados.save(null, ITEM, { workout_id: workout, exercise_id: exercise, position, ...plan(count, reps, repsMax) })
 }
 
-export const planItem = (uid, count, reps) => dados.save(uid, ITEM, plan(count, reps))
+export const planItem = async (uid, count, reps, repsMax = 0) => dados.save(uid, ITEM, plan(count, reps, repsMax))
 export const removeItem = (uid) => dados.erase(uid)
 
 export async function moveItem(workout, uid, step) {
@@ -200,11 +233,11 @@ export function guess(exercise, planReps = 0, all = sets()) {
   return { weight: load && (!last || load.day > last.day) ? load.weight : weight, reps }
 }
 
-/** Uma carga maior, quando tudo o que foi planejado foi feito da última vez. */
+/** Uma carga maior, quando tudo o que foi planejado foi feito da última vez. Em uma faixa, até o fim dela. */
 export function suggestion(item, all = sets()) {
   const last = lastTime(item.exercise_id, all)
   if (!last?.best || dados.find(item.exercise_id).kind !== 'weight') return null
-  const full = last.sets.filter((set) => set.weight === last.best && set.reps >= item.reps)
+  const full = last.sets.filter((set) => set.weight === last.best && set.reps >= (item.reps_max || item.reps))
   return full.length >= item.sets && last.best + STEP <= 1000 && guess(item.exercise_id, 0, all).weight <= last.best ? last.best + STEP : null
 }
 
@@ -310,7 +343,13 @@ export function timeText(seconds) {
   return minutes && rest ? `${minutes}min ${rest}s` : minutes ? `${minutes}min` : `${rest}s`
 }
 
-export const goalText = (kind, reps) => (kind === 'time' ? timeText(reps) : `${reps} rep.`)
+const rangeText = (low, high) => (high ? `${low} a ${high}` : String(low))
+/** O que se planeja em cada série: 10 rep., 8 a 12 rep. ou 30s a 1min. */
+export const goalText = (kind, reps, repsMax = 0) => (kind === 'time' ? [reps, repsMax].filter(Boolean).map(timeText).join(' a ') || '0s' : `${rangeText(reps, repsMax)} rep.`)
+
+/** Cardio de 10 a 15 min, duração de 65 a 85 min, gasto estimado de 390 a 690 kcal. */
+export const planText = (workout) => PLANS.filter(([key]) => workout[key])
+  .map(([key, title, unit], index) => `${index ? title.toLowerCase() : title} de ${rangeText(workout[key], workout[`${key}_max`])} ${unit}`).join(', ')
 export const setText = (kind, { weight, reps }) => (kind === 'weight' ? `${weightText(weight)} × ${reps}` : goalText(kind, reps))
 export const bestText = (kind, value) => (kind === 'weight' ? weightText(value) : goalText(kind, value))
 

@@ -41,6 +41,7 @@ export async function render(place) {
     ligacao.on() && status(computers, state),
     h('div', { class: 'lista' },
       part('keep', 'devices', 'Continuar ligado com o aplicativo fechado', 'Um aviso fixo mostra que a ligação está de pé'),
+      part('data', 'globe', 'Usar também os dados do celular', 'Desligado, a ligação com o aplicativo fechado espera o Wi-Fi'),
       keep && !state.free && row({ name: 'timer', title: 'Tirar o limite de bateria', detail: 'Para ela não cair com a tela apagada', onclick: battery }),
       row({ name: 'shield', title: 'O que ainda pode cortar a ligação', onclick: limits })),
     h('div', { class: 'lista' },

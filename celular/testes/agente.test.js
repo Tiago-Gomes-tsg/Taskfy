@@ -54,6 +54,23 @@ test('uma conversa começa no celular, pergunta antes de apagar e termina', asyn
   assert.deepEqual((await conexao.ask(device, 'GET', '/agente')).threads, [])
 })
 
+test('conversas leves, o Claude aberto antes e a reserva', async () => {
+  const about = await conexao.ask(device, 'GET', '/agente')
+  assert.equal(about.light, true)
+  assert.deepEqual(await conexao.ask(device, 'POST', '/agente/preparar', { engine: 'claude', mode: 'ask', light: true }), {})
+  const { thread } = await send({ engine: 'claude', mode: 'ask', light: true, text: 'Sem plano hoje' })
+  const over = await until(async () => { const answer = await read(thread, 0); return !answer.busy && answer })
+  assert.equal(over.reserve, 'Gemini')
+  assert.equal((await conexao.ask(device, 'GET', '/agente')).threads.find((item) => item.id === thread).light, true)
+  await conexao.ask(device, 'POST', `/agente/conversa/${thread}`, { light: false })
+  assert.equal((await conexao.ask(device, 'GET', '/agente')).threads.find((item) => item.id === thread).light, false)
+  const next = (await conexao.ask(device, 'POST', '/agente/reserva', { thread })).thread
+  const taken = await until(async () => { const answer = await read(next, 0); return !answer.busy && answer })
+  assert.equal(taken.messages[0].text, 'Sem plano hoje')
+  assert.equal(taken.thread.engine, 'gemini')
+  for (const one of [thread, next]) await conexao.ask(device, 'DELETE', `/agente/conversa/${one}`)
+})
+
 test('agentes, anexos, cópias e projetos pelo celular', async () => {
   const { id } = await conexao.ask(device, 'POST', '/agente/perfis', { title: 'Professor', instructions: 'Explique com perguntas.' })
   const about = await conexao.ask(device, 'GET', '/agente')

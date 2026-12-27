@@ -6,7 +6,7 @@ from pathlib import Path
 from taskfy.core.errors import IntegrationUnavailableError, ValidationError
 from taskfy.core.repositories.voice_repository import VoiceRepository
 from taskfy.core.services.settings_service import SettingsService
-from taskfy.integrations.speech import whisper
+from taskfy.integrations.speech import ear, whisper
 from taskfy.integrations.speech.tone import Tone
 
 # The usual level in the first version of the voice. It was saved along with any other control, so it is not a choice and
@@ -19,10 +19,12 @@ class VoiceService:
 
     megabytes = whisper.MEGABYTES
     ANSWER = "agent.voice_answer"  # Whether what was asked by voice is answered by voice.
+    WAKE = "agent.wake"  # Whether the microphone stays on, waiting for "Irmã Olho".
 
     def __init__(self, folder: Path, settings: SettingsService, voices: VoiceRepository):
         self.voices = voices
         self.folder = folder
+        self.ear_folder = folder.with_name("chamada")
         self.settings = settings
         self.progress: int | None = None  # In percent, while it is installed.
         self._cancelled = False
@@ -45,8 +47,19 @@ class VoiceService:
     def answers(self) -> bool:
         return self.settings.get_bool(self.ANSWER, True)
 
+    def missing(self) -> list[tuple[object, Path]]:
+        """What the call by voice still needs: the detector, and what understands the question."""
+        parts = ((ear, self.ear_folder), (whisper, self.folder))
+        return [(part, folder) for part, folder in parts if not part.ready(folder)]
+
     def install(self) -> bool:
         """Returns whether it was installed. False when the person gave up."""
+        return self._install([(whisper, self.folder)])
+
+    def install_call(self) -> bool:
+        return self._install(self.missing())
+
+    def _install(self, parts: list[tuple[object, Path]]) -> bool:
         if self.settings.get_bool("privacy.offline_mode") or self.settings.get_bool("privacy.block_external"):
             raise IntegrationUnavailableError(
                 "O modo offline está ligado. Desligue em Configurações, Privacidade, para baixar o reconhecimento de voz."
@@ -56,7 +69,8 @@ class VoiceService:
                 raise ValidationError("O reconhecimento de voz já está sendo instalado.")
             self.progress, self._cancelled = 0, False
         try:
-            whisper.install(self.folder, self._advance)
+            for part, folder in parts:
+                part.install(folder, self._advance)
             return True
         except _Cancelled:
             return False
@@ -75,6 +89,11 @@ class VoiceService:
 
     def remove(self) -> None:
         whisper.remove(self.folder)
+        whisper.remove(self.ear_folder)
+
+    def ear(self):
+        """What notices the call. It has `feed(sound) -> bool` and `close()`, and is used in one thread."""
+        return ear.Ear(self.ear_folder)
 
     def understand(self, sound: bytes) -> str:
         return whisper.transcribe(self.folder, sound)

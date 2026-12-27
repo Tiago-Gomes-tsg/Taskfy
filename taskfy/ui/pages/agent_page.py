@@ -25,10 +25,11 @@ from taskfy.core.models.entities import AgentMessage, AgentProject, AgentThread
 from taskfy.core.services.agent_service import ATTACHMENT_LIMIT, FREE, MODES
 from taskfy.core.text import fold
 from taskfy.core.time_utils import format_moment
-from taskfy.integrations.agents.engines import ENGINES
+from taskfy.integrations.agents.engines import CHATS, ENGINES
 from taskfy.integrations.agents.events import Command, PermissionAsked
 from taskfy.integrations.agents.limits import name_of, warning
 from taskfy.integrations.agents.sessions import Session
+from taskfy.integrations.speech.pause import without_call
 from taskfy.ui.agent_remote import AgentDoor, RemoteComputer
 from taskfy.ui.agent_runner import AgentRunner
 from taskfy.ui.agent_state import ERROR, IDLE, LISTENING, SPEAKING, THINKING, WAITING, AgentState
@@ -339,6 +340,7 @@ class AgentPage(QWidget):
     """Conversations with AI agents, grouped by project, what they spend and how they connect."""
 
     data_changed = Signal()
+    call_empty = Signal()  # She was called, and nothing was asked.
 
     def __init__(self, services, state: AgentState | None = None, parent=None):
         super().__init__(parent)
@@ -354,12 +356,15 @@ class AgentPage(QWidget):
         self.engine = ""
         self._agent = ""  # Of the user, for the conversation that is about to start.
         self._mode = "ask"  # For the conversation that is about to start.
+        self._light: bool | None = None  # The same. None until the person chooses.
+        self._had_text = False  # Whether something was already written in the message box.
         self._opening: int | None = None
         self._views: dict[int, ToolStep] = {}
         self._writing: AgentText | None = None
         self._cards: list[PermissionCard] = []
         self._following = True
         self._aloud = False  # The question was spoken, so the answer is too.
+        self._called = False  # She was called by voice, maybe with the window closed.
         self.voice = VoiceButton(services.voice_service)
         self._voice_shown = IDLE  # What the eye was told.
         self._shown_threads: tuple = ()
@@ -396,6 +401,10 @@ class AgentPage(QWidget):
         self.panels["profiles"].changed.connect(lambda: self.local_runner.close_idle(engine="claude"))
         self.panels["profiles"].talk.connect(self.talk_to)
         self.panels["connections"].changed.connect(self._connections_changed)
+        self._ahead = QTimer(self)
+        self._ahead.setSingleShot(True)
+        self._ahead.setInterval(400)  # After the page is drawn, and once for several choices.
+        self._ahead.timeout.connect(self._open_ahead)
         self.stack = QStackedWidget()
         for panel in self.panels.values():
             self.stack.addWidget(panel)
@@ -441,8 +450,12 @@ class AgentPage(QWidget):
         self.model_combo = self._combo("Modelo", self._model_chosen)
         self.agent_combo = self._combo("Agente", self._agent_chosen)
         self.mode_combo = self._combo("Permissões", self._mode_chosen)
+        self.light_combo = self._combo("Leve: responde mais rápido e gasta menos. Completa: com skills, plugins, conectores e comandos", self._light_chosen)
+        self.light_combo.setAccessibleName("Leve ou completa")
+        self.light_combo.addItem("Leve", True)
+        self.light_combo.addItem("Completa", False)
         # What the conversation runs on goes beside its title, so nothing is cut in a small window.
-        header = row(self.title, self.engine_combo, self.model_combo, self.more)
+        header = row(self.title, self.engine_combo, self.model_combo, self.light_combo, self.more)
         for index, weight in enumerate((3, 2, 2)):
             header.setStretch(index, weight)
         self.scroll, self.messages = scroll_column()
@@ -455,6 +468,8 @@ class AgentPage(QWidget):
         self.limit_note.setProperty("tone", "danger")
         self.limit_note.setAccessibleName("Aviso do limite do plano")
         self.limit_note.hide()
+        self.reserve_button = button("Perguntar para a reserva", self._use_reserve, "branch")
+        self.reserve_button.hide()
         self.status = label()
         self.status.setAccessibleName("Situação")
         self.dots = Dots()
@@ -464,6 +479,7 @@ class AgentPage(QWidget):
         self.composer.setAccessibleName("Mensagem")
         self.composer.submitted.connect(self.send)
         self.composer.given.connect(self._attach)
+        self.composer.textChanged.connect(self._writing_started)
         self.attach_button = button("", self.pick_attachments, "upload", tooltip="Anexar arquivos")
         self._files: list[tuple[str, str]] = []  # Name and path of what goes with the next message.
         self.files_line = QWidget()
@@ -489,6 +505,7 @@ class AgentPage(QWidget):
             shortcut.activated.connect(action)
         self.mode_combo.setMinimumWidth(190)
         self.agent_combo.setMinimumWidth(175)
+        self.light_combo.setMinimumWidth(120)
         choices = row(self.agent_combo, self.mode_combo, self.skills_button, self.attach_button, 1)
         choices.addWidget(self.voice)
         choices.addWidget(self.stop_button)
@@ -502,6 +519,7 @@ class AgentPage(QWidget):
         situation = row(self.dots, self.status, spacing=6)
         situation.setStretch(1, 1)
         right.addLayout(situation)
+        right.addLayout(row(self.reserve_button, 1))
         right.addWidget(self.limit_note)
         right.addWidget(self.voice_level)
         right.addWidget(self.files_line)
@@ -566,6 +584,7 @@ class AgentPage(QWidget):
             (self.runner.text_changed, self._text_changed),
             (self.runner.state_changed, self._state_changed),
             (self.runner.finished, self._turn_ended),
+            (self.runner.replaced, self._replaced),
         ):
             signal.connect(slot) if on else signal.disconnect(slot)
 
@@ -800,7 +819,7 @@ class AgentPage(QWidget):
         self._agent = project.agent if project else ""
         self.engine = ""
         # What was allowed in the last conversation stays there.
-        self._mode = self.service.start_mode()
+        self._mode, self._light = self.service.start_mode(), None
         self._be_silent()
         if self.remote:
             self.remote.watch(None)
@@ -911,6 +930,7 @@ class AgentPage(QWidget):
         self._fill_models(thread.model if thread else "")
         self._fill_agents(thread.agent if thread else self._agent)
         self._fill_modes(thread.mode if thread else self._mode)
+        self._fill_light()
         self._show_limits()
         self._refresh_state()
 
@@ -922,6 +942,51 @@ class AgentPage(QWidget):
         if chosen == FREE and chosen not in modes:  # Turned on in the other computer.
             self.mode_combo.addItem(MODES[FREE], FREE)
         self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(chosen)))
+
+    def _is_light(self) -> bool:
+        """Of the conversation on screen, or of the one that is about to start."""
+        if thread := self._thread():
+            return bool(thread.light)
+        usual = self.service.starts_light(self.project_id, self.engine, self._agent)
+        return bool(usual if self._light is None or usual is None else self._light)
+
+    def _fill_light(self) -> None:
+        # The user's own agents bring their own skills and tools.
+        agent = thread.agent if (thread := self._thread()) else self._agent
+        known = self.service.starts_light() is not None
+        self.light_combo.setVisible(self.engine == "claude" and not agent and known)
+        self.light_combo.setCurrentIndex(self.light_combo.findData(self._is_light()))
+        self._ahead.start()
+
+    def _light_chosen(self) -> None:
+        light = self.light_combo.currentData()
+        if light == self._is_light():
+            return
+        if self.thread_id:
+            try:
+                self.runner.set_light(self.thread_id, light)
+            except TaskfyError as exc:
+                toast(self, str(exc))
+        else:
+            self._light = light
+        self._fill_light()
+
+    def _open_ahead(self) -> None:
+        """Open Claude while the person thinks of what to write. Nothing is sent before the message."""
+        if self.thread_id or not self.isVisible() or self.engine != "claude" or not self.service.claude_program():
+            return
+        self.runner.get_ready(
+            self.project_id, self.engine, self.model_combo.currentData() or "", self.mode_combo.currentData(), self._agent, self._is_light()
+        )
+
+    def _writing_started(self) -> None:
+        before, self._had_text = self._had_text, bool(self.composer.toPlainText())
+        if self._had_text and not before and self.thread_id and self.engine == "claude":
+            self.runner.open_early(self.thread_id)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._ahead.start()
 
     def _show_limits(self) -> None:
         found = self.service.plan_limits() if self.engine in {"", "claude"} else []
@@ -974,6 +1039,11 @@ class AgentPage(QWidget):
         self.send_button.setVisible(not busy and self.voice.state not in {"listening", "thinking"})
         for widget in (self.composer, self.send_button, self.skills_button, self.attach_button, self.mode_combo, self.voice):
             widget.setEnabled(bool(self.engine))
+        for widget in (self.skills_button, self.attach_button):
+            widget.setVisible(self.engine not in CHATS)
+        reserve = self.runner.offered(self.thread_id) if self.thread_id and not busy else ""
+        self.reserve_button.setText(f"Usar {ENGINES[reserve].name if reserve in ENGINES else reserve} nesta pergunta")
+        self.reserve_button.setVisible(bool(reserve))
         name = ENGINES[self.engine].name if self.engine else ""
         self.composer.setPlaceholderText(
             f"Mensagem para {name}. Enter envia, Shift+Enter quebra a linha." if name else "Conecte uma IA primeiro."
@@ -1013,10 +1083,54 @@ class AgentPage(QWidget):
     # Voice
 
     def _talk(self) -> None:
+        self._called = False
         if self.voice.isEnabled():
             self.voice.press()
 
+    def called(self, before: bytes) -> str:
+        """She was called by voice from anywhere. Returns the reason when she cannot hear."""
+        if self.voice.state == "speaking":
+            self.voice.speaker.hush()
+        if self.voice.state:
+            return "Já estou ocupada com outra fala."
+        self._called = True
+        if not self.voice.service.ready():
+            return "Falta baixar o reconhecimento de voz, em Conexões."
+        return self.voice.start(before)
+
+    def last_answer(self) -> str:
+        """What she said last in this conversation, after the last question."""
+        messages = self.service.list_messages(self.thread_id) if self.thread_id else []
+        last = next((item for item in reversed(messages) if item.role != "tool"), None)
+        return last.text if last and last.role == "agent" else ""
+
+    def _heard_call(self, text: str) -> None:
+        """It is sent even with the window closed, and what was half written stays as it was."""
+        text = without_call(text)
+        if not text:
+            self.call_empty.emit()
+            return
+        if self.thread_id and self.runner.busy(self.thread_id):
+            self.new_conversation(self.project_id)
+        draft, files = self.composer.toPlainText(), self._files
+        self._files = []
+        self.composer.setPlainText(text)
+        self.send()
+        self._aloud = True
+        if self.composer.toPlainText() and not self.remote:
+            # It was not sent, and the reason is in the window.
+            self.window().open_from_tray()
+            self.window().show_page("agent")
+        else:
+            self.composer.setPlainText(draft)
+        self._files = files
+        self._show_files()
+
     def _heard(self, text: str) -> None:
+        if self._called:
+            self._called = False
+            self._heard_call(text)
+            return
         before = self.composer.toPlainText().strip()
         self.composer.setPlainText(f"{before} {text}".strip())
         self.composer.moveCursor(self.composer.textCursor().MoveOperation.End)
@@ -1041,7 +1155,7 @@ class AgentPage(QWidget):
             self._refresh_state()
 
     def _be_silent(self) -> None:
-        self._aloud = False
+        self._aloud = self._called = False
         self.voice.cancel()
 
     def _turn_ended(self, thread_id: int, _by_itself: bool) -> None:
@@ -1085,6 +1199,7 @@ class AgentPage(QWidget):
                     self.model_combo.currentData() or "",
                     self.mode_combo.currentData(),
                     self._agent,
+                    self._is_light(),
                 )
                 self._clear_messages()
                 self.messages.addStretch(1)
@@ -1113,6 +1228,7 @@ class AgentPage(QWidget):
             "model": self.model_combo.currentData() or "",
             "mode": self.mode_combo.currentData(),
             "agent": self._agent,
+            "light": self._is_light(),
             "text": text,
         }
         before = self.thread_id
@@ -1131,6 +1247,24 @@ class AgentPage(QWidget):
             toast(self, last_line(error, "A mensagem não foi enviada."))
 
         remote.send(message, sent, fail)
+
+    def _use_reserve(self) -> None:
+        try:
+            self.runner.replace(self.thread_id)
+        except TaskfyError as exc:
+            toast(self, str(exc))
+
+    def _replaced(self, before: int, now: int) -> None:
+        if self.thread_id != before:
+            return
+        aloud = self._aloud
+        if self.remote:
+            self._opening = now
+            self.thread_id = None
+            self.remote.poll()
+        else:
+            self.open_thread(now)
+        self._aloud = aloud
 
     # Files that go with the next message
 
@@ -1196,12 +1330,15 @@ class AgentPage(QWidget):
         self._fill_models("")
         self._mode = self.service.start_mode(self.engine)
         self._fill_modes(self._mode)
+        self._fill_light()
         self._show_limits()
         self._refresh_state()
 
     def _model_chosen(self) -> None:
         if self.thread_id:
             self.runner.set_model(self.thread_id, self.model_combo.currentData() or "")
+        else:
+            self._ahead.start()
 
     def prepare(self, text: str) -> None:
         """A new conversation of this computer with this already written, for the person to read and send."""
@@ -1265,6 +1402,7 @@ class AgentPage(QWidget):
             return
         if not thread_id:
             self._mode = mode
+            self._ahead.start()
         else:
             try:
                 self.runner.set_mode(thread_id, mode)

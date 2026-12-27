@@ -15,6 +15,7 @@ from taskfy.core.services.material_service import MaterialService, moment_text
 from taskfy.ui.components.empty_state import EmptyState
 from taskfy.ui.components.form_dialog import Field, open_form
 from taskfy.ui.components.homework_panel import ask_homework
+from taskfy.ui.components.open_folder import warn_if_open
 from taskfy.ui.components.widgets import (
     ElidedLabel,
     button,
@@ -93,8 +94,10 @@ class MaterialsPanel(QWidget):
 
     def choose_folder(self) -> None:
         folder = pick_folder(self, "Pasta de materiais", self.service.folder() or Path.home())
-        if not folder:
-            return
+        if folder:
+            warn_if_open(self, folder, lambda: self._use_folder(folder))
+
+    def _use_folder(self, folder: Path) -> None:
         try:
             self.service.choose(folder)
         except TaskfyError as exc:

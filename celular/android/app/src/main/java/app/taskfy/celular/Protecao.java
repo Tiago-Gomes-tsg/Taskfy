@@ -73,6 +73,10 @@ final class Protecao {
             context.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, own).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return;
         }
+        if (page.equals("overlay")) {
+            context.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, own).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return;
+        }
         if (page.equals("battery")) {
             try {
                 // O Android pergunta com sim ou não. Onde essa pergunta não existe, abre a lista de sempre.

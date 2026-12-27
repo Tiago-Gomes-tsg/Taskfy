@@ -17,7 +17,7 @@ test('com um computador, o celular continua ligado sem a pessoa procurar a opÃ§Ã
     await dados.set('peers', [peer, { ...peer, id: 'b'.repeat(32), port: null }])
     await ligacao.tell()
     const { seen, ...sent } = peer
-    assert.deepEqual(bridge.linked(), { device: dados.get('device'), keep: true, clip: false, ring: false, peers: [sent] })
+    assert.deepEqual(bridge.linked(), { device: dados.get('device'), keep: true, clip: false, ring: false, data: false, peers: [sent] })
     assert.equal(dados.get('linkAsked'), true)
     await ligacao.choose({ clip: true })
     assert.equal(bridge.linked().clip, true)
@@ -32,5 +32,5 @@ test('com um computador, o celular continua ligado sem a pessoa procurar a opÃ§Ã
 
 test('o que a versÃ£o anterior guardou sobre os avisos some, e o resto fica', async () => {
   await dados.set('link', { notices: true, clip: true, ring: false, apps: ['com.zap'] })
-  assert.deepEqual(ligacao.choices(), { keep: true, clip: true, ring: false })
+  assert.deepEqual(ligacao.choices(), { keep: true, clip: true, ring: false, data: false })
 })

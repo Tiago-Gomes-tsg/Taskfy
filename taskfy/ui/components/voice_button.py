@@ -99,11 +99,13 @@ class VoiceButton(QPushButton):
 
         run_in_background(self, self.service.install, done, fail)
 
-    def start(self) -> None:
-        if problem := self.microphone.start():
+    def start(self, before: bytes = b"") -> str:
+        """Returns the reason when it cannot listen. `before` is the beginning of the speech, already recorded."""
+        if problem := self.microphone.start(before) if before else self.microphone.start():
             toast(self, problem)
-            return
+            return problem
         self._go("listening")
+        return ""
 
     def finish(self) -> None:
         if self.state != "listening":

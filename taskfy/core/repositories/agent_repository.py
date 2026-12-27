@@ -48,20 +48,20 @@ class AgentRepository(BaseRepository):
             row = connection.execute("SELECT * FROM agent_threads WHERE id = ?", (thread_id,)).fetchone()
         return AgentThread.from_row(row) if row else None
 
-    def create_thread(self, project_id: int | None, engine: str, title: str, model: str, mode: str, agent: str = "") -> int:
+    def create_thread(self, project_id: int | None, engine: str, title: str, model: str, mode: str, agent: str = "", light: bool = False) -> int:
         now = utc_now_iso()
         with self.scope() as connection:
             cursor = connection.execute(
                 """
-                INSERT INTO agent_threads (project_id, engine, title, model, mode, agent, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO agent_threads (project_id, engine, title, model, mode, agent, light, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (project_id, engine, title, model, mode, agent, now, now),
+                (project_id, engine, title, model, mode, agent, int(light), now, now),
             )
         return int(cursor.lastrowid)
 
     def update_thread(self, thread_id: int, **changes: str | int | None) -> None:
-        allowed = {"project_id", "agent", "title", "session_id", "model", "mode", "usage_total", "updated_at"}
+        allowed = {"project_id", "agent", "title", "session_id", "model", "mode", "light", "usage_total", "updated_at"}
         columns = [name for name in changes if name in allowed]
         with self.scope() as connection:
             connection.execute(

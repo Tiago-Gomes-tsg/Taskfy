@@ -1,6 +1,7 @@
 import './estilo.css'
 import * as ameaca from './ameaca/modo.js'
 import * as aparencia from './aparencia.js'
+import * as chamada from './chamada.js'
 import * as companhia from './companhia.js'
 import * as conexao from './conexao.js'
 import * as cronograma from './cronograma.js'
@@ -177,6 +178,7 @@ async function start() {
   })
   ligacao.tell().catch(() => {})
   answerTouches()
+  chamada.start()
   companhia.start()
   ameaca.start()
   window.addEventListener('hashchange', () => {

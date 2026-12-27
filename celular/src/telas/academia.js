@@ -3,7 +3,7 @@ import ready from '../../../taskfy/resources/academia.json'
 import * as academia from '../academia.js'
 import * as conquistas from '../conquistas.js'
 import * as dados from '../dados.js'
-import { button, card, chips, confirm, count, empty, field, h, icon, iconButton, input, row, select, sheet, toast, warn } from '../tela.js'
+import { button, card, chips, confirm, count, empty, field, h, icon, iconButton, input, row, select, sheet, textarea, toast, warn } from '../tela.js'
 import { dayKey, formatDay } from '../tempo.js'
 import { achievementList, newsCard } from './conquistas.js'
 import { body as bodyParts, line } from './corpo.js'
@@ -81,6 +81,7 @@ export function render(place, view = 'treinar', chosen = '') {
     const week = academia.week(all)
     return [
       h('div', { class: 'mb-3' }, picker),
+      ...(workout ? about(workout) : []),
       resting(),
       ...shown.map((item) => (item.exercise_id === open ? openCard(item, workout, all) : closedRow(item))),
       !shown.length && h('p', { class: 'text-secondary' }, 'Nenhum exercício aqui ainda.'),
@@ -90,6 +91,10 @@ export function render(place, view = 'treinar', chosen = '') {
     ]
   }
 
+  const about = (workout) => [workout.about && h('p', { class: 'mb-2 text-break texto-livre' }, workout.about),
+    academia.planText(workout) && h('p', { class: 'text-secondary mb-3' }, academia.planText(workout))]
+  const restText = (exercise) => (exercise.rest_seconds ? `, descanso de ${academia.timeText(exercise.rest_seconds)}` : '')
+
   const progress = (item) => (item.sets ? `${item.done.length} de ${count(item.sets, 'série', 'séries')}` : item.done.length ? count(item.done.length, 'série', 'séries') : 'Nenhuma série')
 
   const closedRow = (item) => h('div', { class: 'lista mb-2' }, row({
@@ -98,10 +103,10 @@ export function render(place, view = 'treinar', chosen = '') {
     onclick: () => { opened = item.exercise_id; draw() },
   }))
 
-  function openCard({ exercise, exercise_id: uid, sets, reps, done: made }, workout, all) {
+  function openCard({ exercise, exercise_id: uid, sets, reps, reps_max, done: made }, workout, all) {
     const last = academia.lastTime(uid, all)
     const entry = setEntry(exercise.kind, academia.guess(uid, reps ?? 0, all))
-    const more = sets && !made.length ? academia.suggestion({ exercise_id: uid, sets, reps }, all) : null
+    const more = sets && !made.length ? academia.suggestion({ exercise_id: uid, sets, reps, reps_max }, all) : null
     const save = async () => {
       await academia.log(uid, ...entry.values(), workout?.uid ?? null)
       // Ao completar o planejado, o próximo exercício abre sozinho.
@@ -113,9 +118,9 @@ export function render(place, view = 'treinar', chosen = '') {
       h('div', { class: 'd-flex align-items-center gap-2' }, photo(exercise),
         h('h2', { class: 'flex-fill m-0' }, exercise.name),
         iconButton(`Evolução de ${exercise.name}`, 'reports', () => see('evolucao', uid))),
-      h('p', { class: 'text-secondary mb-1' }, progress({ sets, done: made }) + (sets ? `, meta de ${academia.goalText(exercise.kind, reps)}` : '')),
+      h('p', { class: 'text-secondary mb-1' }, progress({ sets, done: made }) + (sets ? `, meta de ${academia.goalText(exercise.kind, reps, reps_max)}` : '') + restText(exercise)),
       h('p', { class: 'mb-3' }, last ? `Última vez, ${dayText(last.day)}: ${academia.setsText(exercise.kind, last.sets)}` : 'Primeira vez'),
-      exercise.notes && h('p', { class: 'mb-3 text-break' }, exercise.notes),
+      exercise.notes && h('p', { class: 'mb-3 text-break texto-livre' }, exercise.notes),
       more && button(`Você completou tudo da última vez. Usar ${academia.weightText(more)}`, () => entry.setWeight(more), { icon: 'up', class: 'btn btn-secondary w-100 mb-3' }),
       made.length > 0 && h('div', { class: 'd-flex flex-wrap gap-2 mb-3' }, made.map((item, index) =>
         h('button', { type: 'button', class: 'opcao', 'aria-label': `Corrigir a ${index + 1}ª série: ${academia.setText(exercise.kind, item)}`, onclick: () => editSet(exercise, item) },
@@ -202,8 +207,9 @@ export function render(place, view = 'treinar', chosen = '') {
         h('div', { class: 'd-flex align-items-center' }, h('div', { class: 'flex-fill' }, h('h2', { class: 'm-0' }, workout.name),
           h('span', { class: 'text-secondary' }, academia.daysOf(workout).map((number) => academia.WEEKDAYS[number]).join(', ') || 'Sem dia marcado')),
         iconButton(`Editar ${workout.name}`, 'edit', () => editWorkout(workout))),
+        ...about(workout),
         inside.map((item, index) => row({
-          title: `${index + 1}. ${item.exercise.name}`, detail: `${item.sets} × ${academia.goalText(item.exercise.kind, item.reps)}`,
+          title: `${index + 1}. ${item.exercise.name}`, detail: `${item.sets} × ${academia.goalText(item.exercise.kind, item.reps, item.reps_max)}${restText(item.exercise)}${item.exercise.notes ? `. ${item.exercise.notes}` : ''}`,
           end: icon('edit', 20), onclick: () => editItem(workout, item, index, inside.length),
         })),
         button('Exercício', () => addToWorkout(workout), { icon: 'plus', class: 'btn btn-secondary w-100 mt-2' }))
@@ -213,6 +219,8 @@ export function render(place, view = 'treinar', chosen = '') {
   function editWorkout(workout) {
     const name = input({ value: workout?.name ?? '', maxlength: 60, required: true, placeholder: 'Ex.: Treino A' })
     const days = new Set(workout ? academia.daysOf(workout) : [])
+    const text = textarea({ value: workout?.about ?? '', maxlength: academia.MAX_TEXT, placeholder: 'Ex.: foco em peito, com ombros leves' })
+    const plans = academia.PLANS.map(([key, title, unit]) => [key, rangeEntry(`${title}, em ${unit}`, workout?.[key], workout?.[`${key}_max`])])
     const buttons = academia.WEEKDAYS.map((text, number) => h('button', {
       type: 'button', class: 'opcao', 'aria-pressed': String(days.has(number)),
       onclick: ({ currentTarget }) => {
@@ -227,13 +235,14 @@ export function render(place, view = 'treinar', chosen = '') {
       draw()
     }
     const save = async () => {
-      await academia.saveWorkout(name.value, days, workout?.uid)
+      await academia.saveWorkout(name.value, days, workout?.uid, { about: text.value, ...Object.fromEntries(plans.map(([key, entry]) => [key, entry.ends()])) })
       panel.close()
       draw()
     }
     const panel = sheet(workout ? 'Editar treino' : 'Novo treino', form(save, field('Nome', name),
       h('div', { class: 'form-label', id: 'dias-do-treino' }, 'Dias'),
-      h('div', { class: 'd-flex flex-wrap gap-2', role: 'group', 'aria-labelledby': 'dias-do-treino' }, buttons),
+      h('div', { class: 'd-flex flex-wrap gap-2 mb-3', role: 'group', 'aria-labelledby': 'dias-do-treino' }, buttons),
+      field('Descrição', text), plans.map(([, entry]) => entry.element),
       workout && button('Excluir', remove, { kind: 'danger', icon: 'delete' })))
   }
 
@@ -249,13 +258,13 @@ export function render(place, view = 'treinar', chosen = '') {
   }
 
   function editItem(workout, item, index, total) {
-    const number = (value) => input({ type: 'text', inputmode: 'numeric', value })
     const timed = item.exercise.kind === 'time'
-    const [sets, reps] = [number(item.sets), number(item.reps)]
+    const sets = input({ type: 'text', inputmode: 'numeric', value: item.sets })
+    const reps = rangeEntry(timed ? 'Segundos em cada série' : 'Repetições em cada série', item.reps, item.reps_max)
     const run = (action) => async () => { await action(); panel.close(); draw() }
     const move = (text, name, step) => button(text, run(() => academia.moveItem(workout.uid, item.uid, step)), { icon: name, disabled: index + step < 0 || index + step >= total })
-    const panel = sheet(item.exercise.name, form(run(() => academia.planItem(item.uid, academia.toNumber(sets.value), academia.toNumber(reps.value))),
-      field('Séries', sets), field(timed ? 'Segundos em cada série' : 'Repetições em cada série', reps),
+    const panel = sheet(item.exercise.name, form(run(() => academia.planItem(item.uid, academia.toNumber(sets.value), ...reps.ends())),
+      field('Séries', sets), reps.element,
       h('div', { class: 'acoes' }, move('Subir', 'up', -1), move('Descer', 'down', 1)),
       button('Tirar do treino', run(() => academia.removeItem(item.uid)), { kind: 'danger', icon: 'close' })))
   }
@@ -264,8 +273,10 @@ export function render(place, view = 'treinar', chosen = '') {
 
   function exercicios() {
     const mine = academia.exercises()
-    const buttons = h('div', { class: 'acoes mt-0 mb-3' }, button('Lista pronta', () => pickReady(draw), { icon: 'tasks' }), button('Criar o meu', () => editExercise(), { icon: 'plus' }))
-    const groups = academia.MUSCLES.map((muscle) => [muscle, mine.filter((item) => item.muscle === muscle)]).filter(([, group]) => group.length)
+    const buttons = h('div', { class: 'acoes mt-0 mb-3' }, button('Lista pronta', () => pickReady(draw), { icon: 'tasks' }), button('Criar o meu', () => editExercise(), { icon: 'plus' }),
+      academia.misplaced().length > 0 && button('Arrumar grupos', () => fixGroups(draw), { icon: 'category' }))
+    // Um grupo de uma versão mais nova do computador ainda aparece aqui.
+    const groups = [...new Set([...academia.MUSCLES, ...mine.map((item) => item.muscle)])].map((muscle) => [muscle, mine.filter((item) => item.muscle === muscle)]).filter(([, group]) => group.length)
     const kinds = Object.fromEntries(academia.KINDS)
     const best = academia.bests()
     return [buttons, !mine.length && h('p', { class: 'text-secondary' }, 'Nenhum exercício ainda.'),
@@ -282,7 +293,7 @@ export function render(place, view = 'treinar', chosen = '') {
     const muscle = select(academia.MUSCLES.map((text) => [text, text]), exercise?.muscle ?? academia.MUSCLES[0])
     const kind = select(academia.KINDS, exercise?.kind ?? 'weight')
     const pause = input({ type: 'text', inputmode: 'numeric', value: exercise?.rest_seconds ?? 90 })
-    const notes = input({ value: exercise?.notes ?? '', maxlength: 200, placeholder: 'Ex.: banco na posição 4' })
+    const notes = textarea({ value: exercise?.notes ?? '', maxlength: academia.MAX_TEXT, placeholder: 'Ex.: banco na posição 4, ou na máquina' })
     const before = exercise && academia.photoOf(exercise.uid)
     const picture = photoPicker(before)
     const save = async () => {
@@ -302,7 +313,7 @@ export function render(place, view = 'treinar', chosen = '') {
         exercise.kind === 'weight' && button('Atualizar carga', () => { panel.close(); editLoad(exercise, now) }, { icon: 'dumbbell' }),
         button('Evolução', () => { panel.close(); see('evolucao', exercise.uid) }, { icon: 'reports' })),
       picture.element, field('Nome', name), field('Grupo muscular', muscle), field('O que anotar', kind),
-      field('Descanso, em segundos', pause, 'A contagem começa depois de cada série. Use 0 para não contar.'), field('Anotação', notes),
+      field('Descanso, em segundos', pause, 'A contagem começa depois de cada série. Use 0 para não contar.'), field('Observações', notes),
       exercise && button('Excluir', remove, { kind: 'danger', icon: 'delete' })))
   }
 
@@ -414,6 +425,35 @@ function setEntry(kind, { weight, reps }) {
       return kind === 'weight' ? [numbers[1], numbers[0]] : kind === 'reps' ? [numbers[0], 0] : [numbers[0] * 60 + numbers[1], 0]
     },
   }
+}
+
+/** Um número, ou uma faixa quando o segundo também é preenchido. */
+function rangeEntry(title, low, high) {
+  const [from, to] = [[low, 'de'], [high, 'até']].map(([value, name]) => input({ type: 'text', inputmode: 'numeric', value: value || '', 'aria-label': `${title}, ${name}` }))
+  to.placeholder = 'só em faixa'
+  return {
+    element: h('div', { class: 'mb-3', role: 'group', 'aria-label': title }, h('div', { class: 'form-label' }, title),
+      h('div', { class: 'd-flex align-items-center gap-2' }, from, 'até', to)),
+    ends() {
+      const ends = [from, to].map(({ value }) => academia.toNumber(value))
+      if (ends.some(Number.isNaN)) throw new Error(`${title}: use só números.`)
+      return ends
+    },
+  }
+}
+
+/** Exercícios feitos antes de o grupo deles existir vão para ele. A pessoa escolhe quais. */
+function fixGroups(done) {
+  const boxes = academia.misplaced().map(([item, muscle]) => [h('input', { type: 'checkbox', checked: true, class: 'form-check-input m-0', style: 'width:24px;height:24px;flex:none' }), item, muscle])
+  const save = async () => {
+    for (const [box, item, muscle] of boxes) if (box.checked) await academia.setMuscle(item.uid, muscle)
+    panel.close()
+    done()
+  }
+  const panel = sheet('Arrumar grupos', h('p', {}, 'Agora há grupos próprios para estes exercícios. O histórico continua igual.'),
+    h('div', { class: 'lista' }, boxes.map(([box, item, muscle]) => h('label', { class: 'linha' }, box,
+      h('span', { class: 'linha-texto' }, item.name, h('small', {}, `De ${item.muscle} para ${muscle}`))))),
+    h('div', { class: 'acoes' }, button('Mudar', save, { kind: 'primary', icon: 'check' })))
 }
 
 /** Os campos e, no fim, a outra ação ao lado de Salvar. A tecla Enter também salva. */

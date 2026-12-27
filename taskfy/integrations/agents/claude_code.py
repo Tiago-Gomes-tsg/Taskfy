@@ -6,11 +6,14 @@ Taskfy never sees the account: it only starts `claude` and talks through its JSO
 from __future__ import annotations
 
 import json
+import logging
 import re
 import tempfile
+import threading
 from collections.abc import Callable
 from itertools import count
 from pathlib import Path
+from queue import SimpleQueue
 
 from taskfy.integrations.agents.events import (
     Closed,
@@ -38,9 +41,10 @@ from taskfy.integrations.agents.tools_more import TITLES
 from taskfy.integrations.agents.tools_notes import TITLES as NOTE_TITLES
 from taskfy.integrations.agents.tools_schedule import TITLES as SCHEDULE_TITLES
 from taskfy.integrations.agents.tools_screen import TITLES as SCREEN_TITLES
-from taskfy.integrations.agents.tools_server import FREE
+from taskfy.integrations.agents.tools_server import FREE, respond, tools_at_hand
 from taskfy.integrations.agents.tools_study import TITLES as STUDY_TITLES
 
+logger = logging.getLogger(__name__)
 MODES = {"ask": "manual", "edits": "acceptEdits", "plan": "plan", "auto": "auto", "free": "bypassPermissions"}
 OUTPUT_LIMIT = 4000
 # Input fields that say what a tool is about to do, the clearest first.
@@ -60,6 +64,21 @@ TASKFY_ASKS = [f"mcp__taskfy__{name}" for name in ("criar_evento", "mudar_evento
 ONE_BY_ONE = {f"mcp__taskfy__{name}" for name in ("apagar", "energia", "fechar_janela")} | set(TASKFY_ASKS)
 
 
+# What a light conversation keeps of Claude Code: reading what the person attached, the internet and questions.
+LIGHT_TOOLS = "ToolSearch,Read,WebSearch,WebFetch,AskUserQuestion"
+OUT_OF_REACH = ("connection error", "unable to connect", "fetch failed", "enotfound", "etimedout", "econnre", "overloaded", "api error: 5")
+USER_SETTINGS = Path.home() / ".claude" / "settings.json"
+
+
+def own_refusals() -> dict[str, list[str]]:
+    """What the person told Claude Code never to do, or to ask about. A light conversation does not read the rest."""
+    try:
+        rules = json.loads(USER_SETTINGS.read_text(encoding="utf-8")).get("permissions") or {}
+        return {key: [str(item) for item in rules.get(key) or []] for key in ("ask", "deny")}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {"ask": [], "deny": []}
+
+
 def ask_rules(mode: str) -> list[str]:
     """What is asked even when the mode, or the user's own settings, would allow it."""
     return {"auto": TASKFY_ASKS, "free": []}.get(mode, ALWAYS_ASK)
@@ -74,11 +93,16 @@ class ClaudeAgent:
         self._over = ""  # Why the plan does not answer now.
         self._mode = launch.mode
         self._may = launch.may
-        self._session_id = launch.session_id
+        # Of a copy, only the one it gets with the first message. The other is the conversation it is copied from.
+        self._session_id = "" if launch.fork else launch.session_id
         self._started = False
         self._stopping = False
         self._busy = False
         self._info: dict = {}
+        self._tools = launch.tools
+        self._wanted: SimpleQueue = SimpleQueue()  # Tools of Taskfy to run, one at a time.
+        if self._tools:
+            threading.Thread(target=self._run_tools, name="agent-tools", daemon=True).start()
         # Texts go in files: a .cmd launcher on Windows does not pass quotes and line breaks safely.
         self._files = tempfile.TemporaryDirectory(prefix="taskfy-agente-", ignore_cleanup_errors=True)
         try:
@@ -91,8 +115,9 @@ class ClaudeAgent:
             )
         except OSError:
             self._files.cleanup()
+            self._wanted.put(None)
             raise
-        self._request("initialize")
+        self._request("initialize", **({"sdkMcpServers": ["taskfy"]} if self._tools else {}))
 
     def _arguments(self, launch: Launch) -> list[str]:
         folder = Path(self._files.name)
@@ -100,9 +125,12 @@ class ClaudeAgent:
         arguments += ["--include-partial-messages", "--permission-prompt-tool", "stdio"]
         arguments += ["--permission-mode", MODES.get(launch.mode, "manual")]
         path = folder / "ajustes.json"
-        path.write_text(json.dumps({"permissions": {"ask": ask_rules(launch.mode), "deny": [f"Read({_rule_path(path)}{'/**' if Path(path).is_dir() else ''})" for path in launch.kept]}}), encoding="utf-8")
+        own = own_refusals() if launch.light else {"ask": [], "deny": []}
+        path.write_text(json.dumps({"permissions": {"ask": [*ask_rules(launch.mode), *own["ask"]], "deny": [*own["deny"], *(f"Read({_rule_path(path)}{'/**' if Path(path).is_dir() else ''})" for path in launch.kept)]}}), encoding="utf-8")
         arguments += ["--settings", str(path)]
-        if not launch.trusted:
+        if launch.light:
+            arguments += ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--tools", LIGHT_TOOLS]
+        elif not launch.trusted:
             arguments += ["--setting-sources", "user"]
         if launch.model:
             arguments += ["--model", launch.model]
@@ -118,9 +146,12 @@ class ClaudeAgent:
             path = folder / "instrucoes.md"
             path.write_text(launch.instructions, encoding="utf-8")
             arguments += ["--append-system-prompt-file", str(path)]
-        if launch.tools_command:
-            command, *rest = launch.tools_command
-            server = {"command": command, "args": rest, "env": launch.tools_env}
+        if launch.tools or launch.tools_command:
+            if launch.tools:
+                server = {"type": "sdk", "name": "taskfy"}
+            else:
+                command, *rest = launch.tools_command
+                server = {"command": command, "args": rest, "env": launch.tools_env}
             path = folder / "mcp.json"
             path.write_text(json.dumps({"mcpServers": {"taskfy": server}}), encoding="utf-8")
             arguments += ["--mcp-config", str(path)]
@@ -233,7 +264,23 @@ class ClaudeAgent:
         )
         self._emit(Started(self._session_id, model, models, commands, mode))
 
+    def _run_tools(self) -> None:
+        """Apart from the thread that reads, so that a slow tool does not hold back a request to stop."""
+        listed = tools_at_hand()
+        while (wanted := self._wanted.get()) is not None:
+            request_id, message = wanted
+            try:
+                answer = respond(message, self._tools, listed)
+            except Exception:
+                logger.exception("Uma ferramenta pedida pelo agente falhou")
+                failed = {"content": [{"type": "text", "text": "O Taskfy não conseguiu fazer isto."}], "isError": True}
+                answer = {"jsonrpc": "2.0", "id": message.get("id"), "result": failed}
+            self._respond(request_id, {"mcp_response": answer or {"jsonrpc": "2.0", "id": 0, "result": {}}})
+
     def _asked(self, request_id: str, request: dict) -> None:
+        if request.get("subtype") == "mcp_message" and self._tools and isinstance(request.get("message"), dict):
+            self._wanted.put((request_id, request["message"]))
+            return
         if request.get("subtype") != "can_use_tool":
             error = {"subtype": "error", "request_id": request_id, "error": "Não suportado pelo Taskfy."}
             self._process.send({"type": "control_response", "response": error})
@@ -296,15 +343,17 @@ class ClaudeAgent:
             error = str(message.get("result") or "") or "\n".join(map(str, message.get("errors") or []))
             error = error or "O Claude Code não concluiu a resposta."
         login = needs_login(error)
+        missing = bool(error) and (login or bool(self._over) or any(mark in error.lower() for mark in OUT_OF_REACH))
         if error and self._over and not login:
             error = self._over
         if login:
             error = "Entre com a sua conta Claude para usar o Claude Code aqui."
-        self._emit(TurnFinished(usage, True, error, self._stopping, login))
+        self._emit(TurnFinished(usage, True, error, self._stopping, login, missing))
         self._stopping = False
 
     def _end(self, error: str) -> None:
         self._files.cleanup()
+        self._wanted.put(None)
         self._emit(Closed(error))
 
 

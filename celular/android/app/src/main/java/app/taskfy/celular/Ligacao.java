@@ -13,6 +13,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.PowerManager;
 import android.os.SystemClock;
@@ -49,16 +50,26 @@ final class Ligacao implements Linha.Casa {
     private final ExecutorService trabalho = Executors.newFixedThreadPool(2);
     private final Map<String, Vida> vidas = new LinkedHashMap<>();
     private volatile JSONObject escolhas = new JSONObject();
+    private volatile boolean medida; // A rede de agora gasta o pacote de dados.
 
     private Ligacao(Context context) {
         this.context = context;
         Toque.devolver(context);
         ler(guardado(context).getString("escolhas", "{}"));
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        medida = manager.isActiveNetworkMetered();
         manager.registerDefaultNetworkCallback(
             new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
+                    for (Vida vida : todas()) vida.redeNova();
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities able) {
+                    boolean now = !able.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+                    if (now == medida) return;
+                    medida = now;
                     for (Vida vida : todas()) vida.redeNova();
                 }
             }
@@ -104,6 +115,11 @@ final class Ligacao implements Linha.Casa {
             vidas.clear();
         }
         iniciar();
+    }
+
+    /** Fora do Wi-Fi a ligação não gasta o pacote de dados, a não ser que a pessoa libere. */
+    boolean poupando() {
+        return medida && !escolheu("data");
     }
 
     private boolean precisa() {
@@ -198,6 +214,13 @@ final class Ligacao implements Linha.Casa {
         public void run() {
             int falhas = 0;
             while (!acabou()) {
+                if (poupando()) {
+                    mudar(false, "Esperando o Wi-Fi, para não gastar os seus dados.");
+                    falhas = 0;
+                    // A rede nova acorda antes disso.
+                    dormir(CADA_MS);
+                    continue;
+                }
                 try {
                     linha.falar(ligada ? ESPERA_S : 0);
                     ultima = SystemClock.elapsedRealtime();
@@ -218,7 +241,7 @@ final class Ligacao implements Linha.Casa {
         }
 
         private void mudar(boolean on, String why) {
-            boolean changed = ligada != on;
+            boolean changed = ligada != on || !problema.equals(why);
             ligada = on;
             problema = why;
             if (changed) LigacaoService.mostrar();
@@ -418,7 +441,8 @@ final class Ligacao implements Linha.Casa {
         List<String> names = new ArrayList<>();
         IOException last = new IOException("Nenhum computador está ao alcance agora.");
         for (Vida vida : todas()) {
-            if (!vida.ligada) continue;
+            // Mandar é um toque da pessoa, então vale tentar mesmo fora do Wi-Fi.
+            if (!vida.ligada && !poupando()) continue;
             try {
                 envio.para(vida.linha);
                 names.add(vida.linha.nome);

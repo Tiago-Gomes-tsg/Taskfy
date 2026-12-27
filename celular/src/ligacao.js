@@ -3,7 +3,8 @@
 import * as dados from './dados.js'
 import { ponte } from './ponte.js'
 
-const USUAL = { keep: true, clip: false, ring: false }
+// `data` deixa a ligação usar o pacote de dados com o aplicativo fechado.
+const USUAL = { keep: true, clip: false, ring: false, data: false }
 const PARTS = Object.keys(USUAL)
 
 export function choices() {

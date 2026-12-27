@@ -113,6 +113,8 @@ class TurnFinished:
     error: str = ""
     stopped: bool = False
     needs_login: bool = False
+    # The AI could not be used at all: no plan left, no sign-in or no internet. Another one may take its place.
+    unavailable: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,6 +145,10 @@ class Launch:
     reads: str = ""  # One more folder it may read: the attachments.
     # Command that starts the Taskfy tools (MCP over stdio), and its environment.
     tools_command: list[str] = field(default_factory=list)
+    # The same tools answered by this process, for the engines that can ask through the open pipe.
+    tools: Callable[[str, dict], str] | None = None
+    # Without skills, plugins, hooks, connectors and the tools for code: much less is read with each message.
+    light: bool = False
     tools_env: dict[str, str] = field(default_factory=dict)
     # The folder may have hooks and servers of its own, which run without asking.
     trusted: bool = True

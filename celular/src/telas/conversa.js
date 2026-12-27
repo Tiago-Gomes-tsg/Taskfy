@@ -69,10 +69,32 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
   }
   engine.addEventListener('change', fillModes)
   fillModes()
+  const weight = select(WEIGHTS, '')
   const own = about.projects.find((item) => String(item.id) === project)
   const agent = select(agentsOf(about), chosenAgent ?? own?.agent ?? '')
   const files = attachments(device)
+  // Um computador ainda sem atualizar não conhece as conversas leves.
+  const knowsLight = device !== HERE && typeof about.light === 'boolean'
+  const weightField = field('Conversa', weight, WEIGHT_HINT)
+  const fillWeight = () => {
+    weightField.hidden = !knowsLight || engine.value !== 'claude'
+    weight.value = about.light && !project && !agent.value ? 'light' : 'full'
+  }
+  engine.addEventListener('change', fillWeight)
+  agent.addEventListener('change', fillWeight)
+  fillWeight()
+  // O Claude abre no computador enquanto a pessoa escreve. Nada é enviado a ele, e uma falha aqui não atrapalha.
+  let preparing
+  const prepareSoon = (content) => {
+    if (!knowsLight) return
+    clearTimeout(preparing)
+    preparing = setTimeout(() => conexao.ask(device, 'POST', '/agente/preparar', content()).catch(() => {}), 400)
+  }
+  const choices = () => ({ project: project ? Number(project) : null, engine: engine.value, model: model.value, mode: mode.value, agent: agent.value,
+    ...(knowsLight && engine.value === 'claude' ? { light: weight.value === 'light' } : {}) })
   if (fresh) {
+    for (const item of [engine, agent, model, mode, weight]) item.addEventListener('change', () => prepareSoon(choices))
+    prepareSoon(choices)
     const name = own?.name
     const heading = h('h2', { class: 'text-center' })
     const greet = () => { heading.textContent = agent.value ? `Conversa com ${agent.selectedOptions[0].text}` : `Sou a ${persona.name()}. O que vamos fazer?` }
@@ -81,7 +103,7 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
     messages.append(bigEye(), heading, h('p', { class: 'text-secondary' }, device === HERE
       ? 'Eu trabalho neste celular, com a sua chave, e peço a sua confirmação antes de apagar algo.'
       : `${name ? `Projeto ${name}. ` : ''}Eu trabalho no computador, e em Permissões você escolhe quando eu pergunto antes de agir.`),
-      ...(device === HERE ? [] : [field('IA', engine)]), ...(about.agents?.length ? [field('Agente', agent)] : []), field('Modelo', model), field('Permissões', mode))
+      ...(device === HERE ? [] : [field('IA', engine)]), ...(about.agents?.length ? [field('Agente', agent)] : []), field('Modelo', model), field('Permissões', mode), ...(knowsLight ? [weightField] : []))
   }
 
   const sendButton = button('Enviar', () => send(), { kind: 'primary', class: 'btn btn-primary' })
@@ -92,6 +114,14 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
   const skills = iconButton('Skills e comandos', 'list', () => chooseSkill(device, thread(device, id)?.engine ?? engine.value, text), { hidden: device === HERE })
   const attach = iconButton('Anexar arquivos', 'upload', files.pick, { hidden: device === HERE || !about.agents })
   const engineNow = () => thread(device, id)?.engine ?? engine.value
+  // Estas só conversam e obedecem a comandos: não leem arquivos nem têm skills.
+  const fitButtons = () => {
+    const simple = ['gemini', 'local'].includes(engineNow())
+    skills.hidden = device === HERE || simple
+    attach.hidden = device === HERE || !about.agents || simple
+  }
+  engine.addEventListener('change', fitButtons)
+  fitButtons()
   const here = `#/conversa/${device}/${id}`
   const talk = falar({
     agent: engineNow,
@@ -108,8 +138,12 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
     // Com algo já escrito, ou com o agente trabalhando, a pessoa decide quando enviar.
     done: (started) => (started || busy ? text.focus() : send(true)),
   })
-  const foot = h('div', { class: 'escrever' }, problem, limits, asking, status, talk.meter, files.view, text, h('div', { class: 'botoes' }, skills, attach, h('span', {}), talk.button, stopButton, sendButton))
+  const reserve = h('div', { class: 'acoes', hidden: true })
+  const foot = h('div', { class: 'escrever' }, problem, limits, reserve, asking, status, talk.meter, files.view, text, h('div', { class: 'botoes' }, skills, attach, h('span', {}), talk.button, stopButton, sendButton))
+  let wrote = false
   text.addEventListener('input', () => {
+    if (!fresh && !wrote && text.value) prepareSoon(() => ({ thread: Number(id) }))
+    wrote = Boolean(text.value)
     text.style.height = 'auto'
     text.style.height = `${Math.min(160, text.scrollHeight + 2)}px`
   })
@@ -125,7 +159,7 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
       if (!over) return
     }
     const message = fresh
-      ? { project: project ? Number(project) : null, engine: engine.value, model: model.value, mode: mode.value, agent: agent.value }
+      ? choices()
       : { thread: Number(id) }
     const answer = await conexao.ask(device, 'POST', '/agente/mensagem', { ...message, text: content, over_limit: over })
     if (spoken) {
@@ -181,6 +215,7 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
     working = !busy ? '' : request ? 'Esperando a sua resposta.' : answer.opening ? 'Abrindo…' : 'Trabalhando…'
     showStatus()
     showLimits()
+    showReserve(busy ? '' : answer.reserve)
     stopButton.hidden = !busy
     sendButton.hidden = busy || Boolean(hearing)
     if (follow) toEnd()
@@ -188,6 +223,17 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
       aloud = ''
       talk.say(last.role === 'agent' ? last.text : 'Não deu certo. O motivo está na tela.')
     }
+  }
+
+  /** Quando o Claude não pode responder, o computador diz quem pode assumir a pergunta. */
+  function showReserve(name) {
+    reserve.hidden = !name
+    reserve.replaceChildren(...(name ? [button(`Usar ${name} nesta pergunta`, async () => {
+      const answer = await conexao.ask(device, 'POST', '/agente/reserva', { thread: Number(id) })
+      if (aloud === id) aloud = String(answer.thread)
+      await load(device).catch(() => {})
+      if (open) location.hash = `#/conversa/${device}/${answer.thread}`
+    }, { icon: 'branch' })] : []))
   }
 
   function showLimits() {
@@ -240,6 +286,7 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
   }
   return () => {
     open = false
+    clearTimeout(preparing)
     talk.close()
     if (busy) follow(device, id, here)
     clearTimeout(waiting)
@@ -290,6 +337,8 @@ function permission(request, reply) {
   return box
 }
 
+const WEIGHTS = [['light', 'Leve'], ['full', 'Completa']]
+const WEIGHT_HINT = 'A leve responde mais rápido e gasta menos. A completa carrega as skills, os plugins e os servidores MCP do Claude Code.'
 // O Livre só é ligado no computador, mas quem já está nele aparece e pode sair.
 const modesOf = (about, engine, now) => {
   const own = about.engines.find((item) => item.key === engine)?.modes
@@ -365,6 +414,8 @@ function menu(device, id) {
   const models = about.engines.find((item) => item.key === now.engine)?.models ?? []
   const model = select([...(models.some(([value]) => value === now.model) ? [] : [[now.model, now.model || 'Modelo padrão']]), ...models], now.model)
   const claude = now.engine === 'claude' && Boolean(about.agents)
+  const weighs = claude && typeof now.light === 'boolean'
+  const weight = select(WEIGHTS, now.light ? 'light' : 'full')
   const agents = agentsOf(about)
   const agent = select(agents.some(([key]) => key === (now.agent ?? '')) ? agents : [...agents, [now.agent, 'Agente removido']], now.agent)
   const project = select([['', 'Sem projeto'], ...about.projects.map((item) => [String(item.id), item.name])], String(now.project_id ?? ''))
@@ -383,6 +434,7 @@ function menu(device, id) {
     const wanted = { title: name.value.trim(), mode: mode.value, model: model.value }
     if (about.agents) wanted.project_id = project.value ? Number(project.value) : null
     if (claude) wanted.agent = agent.value
+    if (weighs) wanted.light = weight.value === 'light'
     const changes = Object.fromEntries(Object.entries(wanted).filter(([key, value]) => value !== now[key]))
     if (Object.keys(changes).length) {
       await conexao.ask(device, 'POST', `/agente/conversa/${id}`, changes)
@@ -400,7 +452,7 @@ function menu(device, id) {
       goBack()
     } catch (error) { warn(error.message) }
   }
-  const panel = sheet('Opções da conversa', field('Nome', name), field('Modelo', model), field('Permissões', mode),
+  const panel = sheet('Opções da conversa', field('Nome', name), field('Modelo', model), field('Permissões', mode), weighs && field('Conversa', weight, WEIGHT_HINT),
     claude && agents.length > 1 && field('Agente', agent), about.agents && about.projects.length > 0 && field('Projeto', project),
     claude && button('Continuar em uma cópia', branch, { icon: 'copy', class: 'btn btn-secondary w-100 mb-3' }),
     h('div', { class: 'acoes' }, button('Excluir', remove, { kind: 'danger', icon: 'delete' }), button('Salvar', save, { kind: 'primary' })))

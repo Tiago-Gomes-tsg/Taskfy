@@ -43,7 +43,7 @@ class Field:
     key: str
     title: str
     value: object = ""
-    kind: str = "line"  # line, secret, text, color, number, decimal, photo, money, choice, days, date, time or note
+    kind: str = "line"  # line, secret, text, color, number, decimal, photo, money, choice, days, range, date, time or note
     limit: int = 200
     hint: str = ""
     options: tuple[tuple[str, object], ...] = ()
@@ -68,6 +68,30 @@ class DayPicker(QWidget):
 
     def days(self) -> list[int]:
         return [day for day, widget in enumerate(self.buttons) if widget.isChecked()]
+
+
+class RangeInput(QWidget):
+    """A number, or a range when the second one is also filled. An empty side is 0."""
+
+    def __init__(self, title: str, ends: tuple[int, int], most: int, unit: str = ""):
+        super().__init__()
+        self.low, self.high = QSpinBox(), QSpinBox()
+        for widget, name, value in ((self.low, "de", ends[0]), (self.high, "até", ends[1])):
+            widget.setRange(0, most)
+            widget.setSpecialValueText(" ")
+            widget.setSuffix(f" {unit}" if unit else "")
+            widget.setValue(int(value))
+            widget.setAccessibleName(f"{title}, {name}")
+        self.high.setToolTip("Preencha só se for uma faixa")
+        layout = row(self.low, label("até", wrap=False), self.high)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setStretch(0, 1)
+        layout.setStretch(2, 1)
+        self.setLayout(layout)
+        self.setFocusProxy(self.low)
+
+    def ends(self) -> tuple[int, int]:
+        return self.low.value(), self.high.value()
 
 
 class MoneyEdit(QLineEdit):
@@ -147,6 +171,8 @@ class FormDialog(QWidget):
             widget.setRange(0, field.limit)
             widget.setValue(int(field.value or 0))
             widget.setToolTip(field.hint)
+        elif field.kind == "range":
+            widget = RangeInput(field.title, field.value, field.limit, field.hint)
         elif field.kind == "decimal":
             widget = DecimalInput(field.limit, float(field.value or 0), unit=field.hint)
         elif field.kind == "photo":
@@ -182,6 +208,8 @@ class FormDialog(QWidget):
                 found[key] = widget.current_color
             elif isinstance(widget, DayPicker):
                 found[key] = widget.days()
+            elif isinstance(widget, RangeInput):
+                found[key] = widget.ends()
             elif isinstance(widget, QDateEdit):
                 found[key] = widget.date().toString("yyyy-MM-dd")
             elif isinstance(widget, PhotoPicker):

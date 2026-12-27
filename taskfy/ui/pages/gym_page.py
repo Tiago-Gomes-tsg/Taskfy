@@ -12,10 +12,13 @@ from taskfy.core.services.gym_service import (
     KINDS,
     MAX_REPS,
     MAX_WEIGHT,
+    MOST,
     MUSCLES,
     RELIABLE_REPS,
     Best,
     Day,
+    goal_text,
+    plan_text,
     set_text,
     time_text,
     weight_text,
@@ -180,6 +183,8 @@ class GymPage(QWidget):
         picker.activated.connect(lambda _index: self._pick_workout(picker.currentData()))
         add = button("Outro exercício", self.add_extra, "plus")
         self.content.addLayout(row(picker, add, 1, label(self._week_text(), wrap=False)))
+        if workout := next((item for item in workouts if item.id == workout_id), None):
+            self._add_about(self.content, workout)
 
         done = self.gym.today()
         planned = {item.exercise_id: item for item, _exercise in self.gym.items(workout_id)}
@@ -196,6 +201,13 @@ class GymPage(QWidget):
                 "Adicionar exercício",
                 self.add_extra,
             )
+
+    @staticmethod
+    def _add_about(layout, workout: GymWorkout) -> None:
+        if workout.about:
+            layout.addWidget(label(workout.about, ""))
+        if plan := plan_text(workout):
+            layout.addWidget(label(plan))
 
     def _week_text(self) -> str:
         week = self.gym.week()
@@ -214,8 +226,10 @@ class GymPage(QWidget):
         last = self.gym.last_time(exercise.id)
         about = [exercise.muscle]
         if plan:
-            about.append(f"{len(sets)} de {plan.sets} séries, meta de {_goal(exercise.kind, plan.reps)}")
+            about.append(f"{len(sets)} de {plan.sets} séries, meta de {goal_text(exercise.kind, plan.reps, plan.reps_max)}")
         previous = f"Última vez, {_date(last.day)}: {_sets_text(exercise.kind, last.sets)}" if last else "Primeira vez"
+        if exercise.rest_seconds:
+            previous += f". Descanso de {time_text(exercise.rest_seconds)}"
 
         entry = self.inputs[exercise.id] = SetInput(
             exercise.kind, *self.gym.guess(exercise.id, plan.reps if plan else 0)
@@ -351,6 +365,7 @@ class GymPage(QWidget):
                 button("", lambda: self.remove_workout(workout), "delete", tooltip=f"Excluir {workout.name}"),
             ),
         )
+        self._add_about(layout, workout)
         items = self.gym.items(workout.id)
         if not items:
             layout.addWidget(label("Nenhum exercício ainda."))
@@ -369,10 +384,13 @@ class GymPage(QWidget):
             )
             up.setEnabled(index > 0)
             down.setEnabled(index < len(items) - 1)
+            plan = f"{item.sets} × {goal_text(exercise.kind, item.reps, item.reps_max)}"
+            if exercise.rest_seconds:
+                plan += f", descanso de {time_text(exercise.rest_seconds)}"
             layout.addLayout(
                 row(
                     label(f"{index + 1}. {exercise.name}", "", wrap=False),
-                    label(f"{item.sets} × {_goal(exercise.kind, item.reps)}", wrap=False),
+                    label(plan, wrap=False),
                     1,
                     up,
                     down,
@@ -390,6 +408,8 @@ class GymPage(QWidget):
                     ),
                 )
             )
+            if exercise.notes:
+                layout.addWidget(label(exercise.notes))
         return frame
 
     def edit_workout(self, workout: GymWorkout | None = None) -> None:
@@ -403,6 +423,11 @@ class GymPage(QWidget):
             [
                 Field("name", "Nome", workout.name if workout else "", limit=60, hint="Ex.: Treino A, Peito e tríceps"),
                 Field("days", "Dias", workout.days if workout else [], "days"),
+                Field("about", "Descrição", workout.about if workout else "", "text", hint="Ex.: foco em peito, com ombros leves"),
+                *(
+                    Field(key, title, (getattr(workout, key), getattr(workout, f"{key}_max")) if workout else (0, 0), "range", MOST[key], unit)
+                    for key, title, unit in (("cardio", "Cardio", "min"), ("minutes", "Duração", "min"), ("calories", "Gasto estimado", "kcal"))
+                ),
             ],
             save,
         )
@@ -420,19 +445,21 @@ class GymPage(QWidget):
         def save(values: dict) -> None:
             exercise = self.gym.exercise(values["exercise"])
             # Ten seconds is no goal for a plank or a treadmill, so a timed one starts at a minute.
-            self.gym.add_item(workout.id, exercise.id, values["sets"], 60 if exercise.kind == "time" else values["reps"])
+            reps = (60, 0) if exercise.kind == "time" else values["reps"]
+            self.gym.add_item(workout.id, exercise.id, values["sets"], *reps)
             self._saved()
 
         self._choose_exercise(
             f"Exercício em {workout.name}",
             save,
             Field("sets", "Séries", 3, "number", 20),
-            Field("reps", "Repetições", 10, "number", MAX_REPS["reps"], "Nos exercícios por tempo, ajuste depois no lápis"),
+            Field("reps", "Repetições", (10, 0), "range", MAX_REPS["reps"]),
+            Field("about", "", "O segundo número é só para uma faixa, como 8 até 12. Nos exercícios por tempo, ajuste depois no lápis.", "note"),
         )
 
     def edit_item(self, item: GymItem, exercise: GymExercise) -> None:
         def save(values: dict) -> None:
-            self.gym.plan_item(item.id, **values)
+            self.gym.plan_item(item.id, values["sets"], *values["reps"])
             self._saved()
 
         title = "Segundos" if exercise.kind == "time" else "Repetições"
@@ -441,7 +468,7 @@ class GymPage(QWidget):
             exercise.name,
             [
                 Field("sets", "Séries", item.sets, "number", 20),
-                Field("reps", title, item.reps, "number", MAX_REPS[exercise.kind]),
+                Field("reps", title, (item.reps, item.reps_max), "range", MAX_REPS[exercise.kind]),
             ],
             save,
         )
@@ -458,9 +485,11 @@ class GymPage(QWidget):
                 self.pick_ready,
             )
             return
+        fix = [button("Arrumar grupos", self.fix_groups, "category")] if self.gym.misplaced() else []
         self.content.addLayout(
             row(
                 1,
+                *fix,
                 button("Lista pronta", self.pick_ready, "tasks"),
                 button("Novo exercício", self.edit_exercise, "plus", primary=True),
             )
@@ -550,7 +579,7 @@ class GymPage(QWidget):
                     900,
                     "O celular conta esse tempo depois de cada série",
                 ),
-                Field("notes", "Anotação", exercise.notes if exercise else "", limit=200, hint="Ex.: banco na posição 4"),
+                Field("notes", "Observações", exercise.notes if exercise else "", "text", hint="Ex.: banco na posição 4, ou na máquina"),
                 Field("photo", "Foto", before, "photo"),
             ],
             save,
@@ -591,6 +620,27 @@ class GymPage(QWidget):
         dialog.layout().addLayout(
             row(create, 1, button("Cancelar", close), button("Adicionar", save, "check", primary=True))
         )
+
+    def fix_groups(self) -> None:
+        """Exercises made before their group existed go to it. The person chooses which."""
+        boxes, lines = [], []
+        for exercise, muscle in self.gym.misplaced():
+            box = QCheckBox(exercise.name)
+            lines += [box, label(f"De {exercise.muscle} para {muscle}")]
+            box.setChecked(True)
+            boxes.append((box, exercise.id, muscle))
+        dialog, _notice, close = self._dialog(
+            "Arrumar grupos", label("Agora há grupos próprios para estes exercícios. O histórico continua igual."), *lines
+        )
+
+        def save() -> None:
+            close()
+            for box, exercise_id, muscle in boxes:
+                if box.isChecked():
+                    self.gym.set_muscle(exercise_id, muscle)
+            self._saved()
+
+        dialog.layout().addLayout(row(1, button("Cancelar", close), button("Mudar", save, "check", primary=True)))
 
     # Progress
 
@@ -687,11 +737,7 @@ BEST = {"weight": "Maior carga", "reps": "Mais repetições", "time": "Maior tem
 
 
 def _value(kind: str, value: float) -> str:
-    return weight_text(value) if kind == "weight" else _goal(kind, int(value))
-
-
-def _goal(kind: str, reps: int) -> str:
-    return time_text(reps) if kind == "time" else str(reps) if kind == "weight" else f"{reps} rep."
+    return weight_text(value) if kind == "weight" else goal_text(kind, int(value))
 
 
 def _date(day: date) -> str:

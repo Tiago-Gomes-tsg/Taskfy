@@ -16,6 +16,7 @@ from taskfy.link.pairing import VALID_SECONDS, show_code
 from taskfy.link.service import DEFAULT_PORT
 from taskfy.ui.components.control_panel import ControlPanel
 from taskfy.ui.components.form_dialog import Field, open_form
+from taskfy.ui.components.open_folder import warn_if_open
 from taskfy.ui.components.widgets import (
     ElidedLabel,
     button,
@@ -490,12 +491,15 @@ class DevicesPage(QWidget):
         dialog.confirmed.connect(remove)
 
     def add_folder(self) -> None:
-        if folder := pick_folder(self, "Mostrar esta pasta nos meus aparelhos", Path.home()):
+        def share() -> None:
             try:
                 self.link.share_folder(folder)
             except TaskfyError as exc:
                 toast(self, str(exc))
             self.refresh()
+
+        if folder := pick_folder(self, "Mostrar esta pasta nos meus aparelhos", Path.home()):
+            warn_if_open(self, folder, share)
 
     def remove_folder(self, folder) -> None:
         self.link.unshare_folder(folder)

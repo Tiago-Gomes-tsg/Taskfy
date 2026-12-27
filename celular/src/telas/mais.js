@@ -1,12 +1,14 @@
 import * as ameaca from '../ameaca/modo.js'
 import { volume } from '../ameaca/som.js'
 import * as aparencia from '../aparencia.js'
+import * as chamada from '../chamada.js'
 import * as companhia from '../companhia.js'
 import * as conexao from '../conexao.js'
 import * as dados from '../dados.js'
 import * as google from '../google.js'
 import * as persona from '../persona.js'
 import * as ligacao from '../ligacao.js'
+import { ponte } from '../ponte.js'
 import { button, count, field, h, icon, input, row, select, sheet, warn } from '../tela.js'
 import * as voz from '../voz/voz.js'
 
@@ -58,6 +60,7 @@ export function render(place) {
       row({ name: 'devices', title: 'Aparelhos', detail: linked ? count(linked, 'aparelho conectado', 'aparelhos conectados') : 'Nenhum conectado', onclick: go('aparelhos') }),
       row({ name: 'image', title: 'Aparência', detail: aparencia.options.find(([key]) => key === aparencia.current())[1], onclick: themes }),
       row({ name: 'agent', title: 'Sua IA', detail: `${persona.name()}: nome, voz e olho`, onclick: character }),
+      ponte.voice && row({ name: 'mic', title: 'Chamar por voz', detail: 'Dizer “Irmã Olho” com o Taskfy fora da tela', onclick: calling }),
       row({ name: 'gamepad', title: 'Modo ameaça', detail: ameaca.on() ? 'Ela se vira contra você de vez em quando' : 'Só quando você chama', onclick: threat })),
   ].filter(Boolean))
 }
@@ -93,6 +96,34 @@ function character() {
     voz.hush()
     window.dispatchEvent(new HashChangeEvent('hashchange'))
   })
+}
+
+/** Ligar e desligar o microfone que espera a chamada. */
+async function calling() {
+  const state = await ponte.wakeState()
+  const box = h('input', { type: 'checkbox', role: 'switch', class: 'form-check-input', checked: state.on, 'aria-label': 'Esperar a chamada' })
+  const progress = h('p', { class: 'dica', role: 'status' }, state.ready ? '' : `Ao ligar, o celular baixa o detector uma vez só: ${state.megabytes} MB. Prefira o Wi-Fi.`)
+  const panel = sheet('Chamar por voz',
+    h('p', {}, 'Diga “Irmã Olho”, espere ela abrir e faça a pergunta.'),
+    h('div', { class: 'lista' }, row({ title: 'Esperar a chamada', detail: state.on && !state.running ? state.problem || 'Desligada agora. Abra o Taskfy de novo.' : 'Um aviso fixo mostra que o microfone está ligado', end: h('span', { class: 'form-switch' }, box) }),
+      !state.overlay && row({ name: 'devices', title: 'Deixar ela abrir sozinha', detail: 'Permita “Aparecer sobre outros aplicativos”. Sem isso, chega um aviso para você tocar', onclick: () => ponte.settings('overlay') }),
+      row({ name: 'timer', title: 'Tirar o limite de bateria', detail: 'Para o Android não fechar a escuta', onclick: () => ponte.settings('battery') })),
+    progress, ...chamada.FACTS.map((text) => h('p', { class: 'text-secondary' }, text)))
+  box.addEventListener('change', async () => {
+    box.disabled = true
+    if (box.checked && !state.ready) progress.textContent = await ponte.metered() ? 'Baixando o detector pelos dados do celular…' : 'Baixando o detector…'
+    try {
+      await ponte.wakeSet(box.checked)
+      state.ready ||= box.checked
+      progress.textContent = box.checked ? 'Pronto. Saia do Taskfy e chame.' : 'Desligada. O microfone não está ligado.'
+    } catch (error) {
+      box.checked = !box.checked
+      progress.textContent = ''
+      warn(error.message)
+    }
+    box.disabled = false
+  })
+  return panel
 }
 
 /** O jogo em que ela se vira contra a pessoa. */

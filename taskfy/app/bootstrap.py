@@ -214,6 +214,7 @@ def build_services(config: AppConfig | None = None) -> Services:
         ],
         book_service.titles_by_path,
         notes=shared_notes,
+        person=profile_service.owner,
     )
     tools_service = ToolsService(settings_service)
     tools_service.connect(link)
