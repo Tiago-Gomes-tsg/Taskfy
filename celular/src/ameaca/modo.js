@@ -167,5 +167,9 @@ export function start() {
   new MutationObserver(() => showing && document.querySelector('#sheet dialog') && showing.close()).observe(document.getElementById('sheet'), { childList: true })
   estado.watch(() => estado.now.state === 'waiting' && showing?.close())
   window.addEventListener('hashchange', () => setTimeout(look, 400))
-  setInterval(look, LOOK)
+  let looking = setInterval(look, LOOK)
+  document.addEventListener('visibilitychange', () => {
+    clearInterval(looking)
+    looking = document.hidden ? null : setInterval(look, LOOK)
+  })
 }

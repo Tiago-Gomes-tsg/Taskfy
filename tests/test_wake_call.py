@@ -18,6 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
 from taskfy.core.errors import ValidationError
+from taskfy.core.one_thread import NAME, one_thread
 from taskfy.integrations.agents.events import TextBlock, TurnFinished
 from taskfy.integrations.speech import ear, whisper
 from taskfy.integrations.speech.pause import Pause, without_call
@@ -183,14 +184,54 @@ def test_what_is_a_call(case):
     assert ear.is_call(heard(*case["words"])) is case["call"]
 
 
-def test_a_silent_room_does_not_reach_the_detector():
+@pytest.mark.parametrize("case", CASES["gates"], ids=lambda case: case["name"])
+def test_only_the_beginning_of_a_sound_reaches_the_detector(case):
     gate = ear.Gate()
     answers = []
-    for level, times in CASES["gate"]["steps"]:
+    for level, times in case["steps"]:
         for _ in range(times):
-            given = gate.feed(array("h", [level, -level] * (ear.STEP // 2)).tobytes())
+            given = gate.feed(array("h", [level, -level] * (ear.STEP // 2)).tobytes(), case["near"])
             answers.append(-1 if given is None else len(given))
-    assert answers == CASES["gate"]["heard"]
+    assert answers == case["heard"]
+
+
+def test_the_detector_only_stays_in_memory_while_there_is_sound(tmp_path, monkeypatch):
+    (tmp_path / ear.MODEL).mkdir()
+    for name in (ear.LIBRARY, f"{ear.MODEL}/final.mdl"):
+        (tmp_path / name).write_bytes(b"x")
+    calls = []
+
+    class Library:
+        def __getattr__(self, name):
+            def answer(*_given):
+                calls.append(name)
+                return b'{"partial": ""}' if "result" in name else 0 if "accept" in name else 1
+
+            return answer
+
+    monkeypatch.setattr(ear, "_library", lambda folder: Library())
+    monkeypatch.setattr(ear, "QUIET", 30)
+    quiet, loud = (array("h", [level, -level] * (ear.STEP // 2)).tobytes() for level in (10, 2000))
+    listener = ear.Ear(tmp_path)
+    listener.feed(quiet * 5)
+    assert not calls
+    listener.feed(loud * 2)
+    assert calls.count("vosk_model_new") == 1
+    listener.feed(quiet * 60)
+    assert calls.count("vosk_model_free") == 1
+    listener.feed(loud)
+    assert calls.count("vosk_model_new") == 2
+
+
+def test_the_math_library_opens_with_one_thread_and_leaves_nothing_behind(monkeypatch):
+    monkeypatch.delenv(NAME, raising=False)
+    with one_thread():
+        assert os.environ[NAME] == "1"
+    assert NAME not in os.environ
+    monkeypatch.setenv(NAME, "3")
+    with one_thread():
+        assert os.environ[NAME] == "3"
+    assert os.environ[NAME] == "3"
 
 
 def test_the_words_are_the_same_on_the_phone():

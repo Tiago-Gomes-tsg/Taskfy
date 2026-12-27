@@ -855,8 +855,26 @@ public class TaskfyLink extends Plugin {
             .put("ready", Modelo.pronto(Ouvido.pasta(getContext())))
             .put("megabytes", Math.round(Modelo.TAMANHO / 1e6))
             .put("problem", EscutaService.problema())
+            .put("when", EscutaService.quando(getContext()))
+            .put("resting", EscutaService.descanso())
             .put("overlay", android.provider.Settings.canDrawOverlays(getContext()))
             .put("shows", NotificationManagerCompat.from(getContext()).areNotificationsEnabled()));
+    }
+
+    /** Quando o microfone fica ligado: `sempre`, `tela` ou `tomada`. */
+    @PluginMethod
+    public void wakeWhen(PluginCall call) {
+        EscutaService.escolherQuando(getContext(), call.getString("when", "tela"));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void wakeSpent(PluginCall call) {
+        try {
+            call.resolve(JSObject.fromJSONObject(EscutaService.gasto()));
+        } catch (org.json.JSONException error) {
+            call.reject("Não consegui contar o gasto.");
+        }
     }
 
     /** A página avisa quando ela ouve ou fala, para o microfone da chamada sair da frente. */

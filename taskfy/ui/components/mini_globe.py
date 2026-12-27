@@ -10,12 +10,13 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import QPushButton, QSizePolicy, QStyle
 
 from taskfy.ui import motion
+from taskfy.ui.attention import watched
 from taskfy.ui.themes import theme
 from taskfy.ui.utils.worker import run_in_background
 
 SMALLEST = 96
 TILT = -14.0
-FRAME_MS = 80
+FRAME_MS = 125  # It turns about one pixel in this time.
 
 
 class _Sphere:
@@ -148,7 +149,7 @@ class MiniGlobe(QPushButton):
     def _tick(self) -> None:
         side, window = self._side(), self.window()
         handle = window.windowHandle()
-        if side < SMALLEST - 18 or window.isMinimized() or (handle and not handle.isExposed()):
+        if side < SMALLEST - 18 or window.isMinimized() or (handle and not handle.isExposed()) or not watched(self):
             self._timer.setInterval(1000)
             self._clock = time.perf_counter()
             return

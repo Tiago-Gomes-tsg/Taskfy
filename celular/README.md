@@ -43,7 +43,7 @@ O arquivo sai em `android/app/build/outputs/apk/release`.
 npm run publico
 ```
 
-Sai em `dist-publico/Taskfy-celular.apk`, sem o que está em `.env.local`. `ferramentas/publico.js` procura dentro dele os valores desta máquina (Client ID, e-mail, usuário, pastas, senha da assinatura) e não entrega o arquivo se achar algum. Vai para cada Release com esse nome exato, porque o computador e o celular apontam para ele (`taskfy/core/about.py` e `src/versao.js`). Tem a mesma assinatura do aplicativo comum, então um instala por cima do outro e mantém os dados.
+Sai em `dist-publico/Taskfy-celular.apk`, sem o que está em `.env.local`. `ferramentas/publico.js` procura dentro dele os valores desta máquina (Client ID, e-mail, usuário, pastas, senha da assinatura) e não entrega o arquivo se achar algum. A soma do arquivo fica em `publicado.sha256`, que o GitHub confere antes de publicar. Vai para cada Release com esse nome exato, porque o computador e o celular apontam para ele (`taskfy/core/about.py` e `src/versao.js`). Tem a mesma assinatura do aplicativo comum, então um instala por cima do outro e mantém os dados.
 
 ## Onde fica cada coisa
 

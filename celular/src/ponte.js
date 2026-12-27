@@ -60,6 +60,8 @@ export const ponte = {
   // Chamar por voz com o aplicativo fora da tela. Veja src/chamada.js.
   wakeSet: (on) => call('wakeSet', { on }),
   wakeState: () => call('wakeState'),
+  wakeWhen: (when) => call('wakeWhen', { when }),
+  wakeSpent: () => call('wakeSpent'),
   wakeHold: (on) => native?.wakeHold({ on }).catch(() => {}),
   onWake: (listener) => native?.addListener('wake', listener),
   // A tela do celular não apaga enquanto a pessoa usa a do computador.

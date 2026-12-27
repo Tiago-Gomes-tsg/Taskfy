@@ -48,5 +48,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (found.length) throw new Error(`O aplicativo não foi entregue. Ficou dentro dele: ${found.join('; ')}.`)
   mkdirSync(join(HERE, 'dist-publico'), { recursive: true })
   writeFileSync(join(HERE, 'dist-publico/Taskfy-celular.apk'), apk)
-  console.log(`dist-publico/Taskfy-celular.apk, sem nada desta máquina.\nSHA-256: ${createHash('sha256').update(apk).digest('hex')}`)
+  const sum = createHash('sha256').update(apk).digest('hex')
+  writeFileSync(join(HERE, 'publicado.sha256'), `${sum}  Taskfy-celular.apk\n`) // O GitHub só publica o arquivo com esta soma.
+  console.log(`dist-publico/Taskfy-celular.apk, sem nada desta máquina.\nSHA-256: ${sum}`)
 }

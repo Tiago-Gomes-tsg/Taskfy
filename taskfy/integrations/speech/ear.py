@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -17,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from taskfy.core.errors import NotFoundError, ValidationError
+from taskfy.core.one_thread import one_thread
 from taskfy.integrations.speech.whisper import Package, fetch
 
 RATE = 16_000
@@ -49,8 +51,14 @@ APART = 0.2  # The least seconds of silence before them: "minha irmã" is not a 
 WAIT = 4  # Steps heard after the two words, because "olho" may still become "olhou".
 FLOOR, OVER = 60.0, 1.8  # A step is sound when it is louder than this, and than the noise of the room by this much.
 RISE = 1.003  # How the noise of the room is learned, for each step.
-HANG = 10  # Steps still heard after the sound ends.
+HANG = 6  # Steps still heard after the sound ends.
 BEFORE = 4  # Steps from before the sound began.
+# The call only counts after a pause, so talk or music that goes on needs no detector until the next pause.
+FIRST = 20  # Steps heard after a pause without anything like the call.
+LONGEST = 40  # And with it.
+PAUSE, JUMP = 0.08, 4.0  # A step this much lower than the sound of now is a pause, and one this much louder is somebody else.
+NEAR = "irm"  # What the detector hears first when it is the call.
+QUIET = 6000  # Steps with nothing to hear before the detector leaves the memory: ten minutes.
 
 
 def ready(folder: Path) -> bool:
@@ -107,39 +115,69 @@ def is_call(words: list[dict]) -> bool:
 
 
 class Gate:
-    """Lets only sound through, so a silent room costs almost nothing."""
+    """Lets only the beginning of a sound through, so a silent room, a fan or a long talk cost almost nothing."""
 
     def __init__(self) -> None:
         self.noise: float | None = None
+        self._usual = 0.0  # How loud the sound of now is.
         self._left = 0
+        self._heard = 0
+        self._paused = True
+        self._enough = False
         self._before: deque[bytes] = deque(maxlen=BEFORE)
 
-    def feed(self, step: bytes) -> list[bytes] | None:
-        """The steps to listen to now. An empty list is silence, and None is the moment when the sound ended."""
-        samples = array("h", step)
-        loud = (sum(value * value for value in samples[::4]) / max(1, len(samples[::4]))) ** 0.5
+    def feed(self, step: bytes, near: bool = False) -> list[bytes] | None:
+        """The steps to listen to now. An empty list is nothing to hear, and None is the moment to conclude.
+
+        `near` tells that what was heard until now may become the call.
+        """
+        samples = array("h", step)[::4]
+        loud = math.sqrt(sum(value * value for value in samples) / max(1, len(samples)))
         self.noise = loud if self.noise is None else min(loud, max(1.0, self.noise) * RISE)
-        if loud >= max(FLOOR, self.noise * OVER):
-            began, self._left = not self._left, HANG
-            steps = [*self._before, step] if began else [step]
-            self._before.clear()
-            return steps
-        if self._left:
-            self._left -= 1
+        if loud < max(FLOOR, self.noise * OVER):
+            self._paused, self._enough = True, False
             if self._left:
-                return [step]
+                self._left -= 1
+                return [step] if self._left else None
+            self._before.append(step)
+            return []
+        if loud < self._usual * PAUSE:
+            self._paused = True
+        elif self._paused or loud > self._usual * JUMP:
+            self._paused, self._enough = False, False
+            self._heard, self._usual = 0, loud
+        self._usual += (loud - self._usual) * 0.1
+        if self._enough:
+            self._before.append(step)
+            return []
+        self._heard += 1
+        if self._heard > (LONGEST if near else FIRST):
+            self._enough, self._left = True, 0
             return None
-        self._before.append(step)
-        return []
+        steps = [step] if self._left else [*self._before, step]
+        self._left = HANG
+        self._before.clear()
+        return steps
 
 
 class Ear:
     """Used in one thread. `feed` takes 16-bit mono sound at `RATE`, of any size."""
 
     def __init__(self, folder: Path):
-        self._vosk = _library(folder)
-        self._recognizer = None
-        self._model = self._vosk.vosk_model_new(_plain(folder / MODEL))
+        if not ready(folder):
+            raise NotFoundError("O detector da chamada não está instalado.")
+        self._folder = folder
+        self._vosk = self._recognizer = self._model = None
+        self._gate = Gate()
+        self._rest = b""
+        self._waiting = 0
+        self._near = False
+        self._quiet = 0
+
+    def _open(self) -> None:
+        """Only when there is something to hear: the detector takes about 140 MB."""
+        self._vosk = _library(self._folder)
+        self._model = self._vosk.vosk_model_new(_plain(self._folder / MODEL))
         if not self._model:
             raise NotFoundError("O detector da chamada não abriu. Desligue e ligue de novo para baixar outra vez.")
         self._recognizer = self._vosk.vosk_recognizer_new_grm(self._model, float(RATE), json.dumps(WORDS, ensure_ascii=False).encode())
@@ -147,9 +185,6 @@ class Ear:
             self.close()
             raise NotFoundError("O detector da chamada não abriu.")
         self._vosk.vosk_recognizer_set_words(self._recognizer, 1)
-        self._gate = Gate()
-        self._rest = b""
-        self._waiting = 0
 
     def feed(self, sound: bytes) -> bool:
         called = False
@@ -160,24 +195,35 @@ class Ear:
         return called
 
     def _step(self, step: bytes) -> bool:
-        steps = self._gate.feed(step)
+        steps = self._gate.feed(step, self._near)
         if steps is None:
             return self._ended()
+        if not steps:
+            self._quiet += 1
+            if self._quiet == QUIET:
+                self.close()
+            return False
+        self._quiet = 0
+        if not self._recognizer:
+            self._open()
         for part in steps:
             if self._vosk.vosk_recognizer_accept_waveform(self._recognizer, part, len(part)):
-                self._waiting = 0
+                self._waiting, self._near = 0, False
                 if is_call(_words(self._vosk.vosk_recognizer_result(self._recognizer))):
                     return True
             elif self._waiting:
                 self._waiting -= 1
                 if not self._waiting and self._ended():
                     return True
-            elif "irmã olho" in json.loads(self._vosk.vosk_recognizer_partial_result(self._recognizer))["partial"]:
-                self._waiting = WAIT
+            else:
+                partial = json.loads(self._vosk.vosk_recognizer_partial_result(self._recognizer))["partial"]
+                self._near = NEAR in partial
+                if "irmã olho" in partial:
+                    self._waiting = WAIT
         return False
 
     def _ended(self) -> bool:
-        self._waiting = 0
+        self._waiting, self._near = 0, False
         return is_call(_words(self._vosk.vosk_recognizer_final_result(self._recognizer)))
 
     def close(self) -> None:
@@ -211,7 +257,7 @@ def _library(folder: Path) -> ctypes.CDLL:
     if not (folder / LIBRARY).is_file():
         raise NotFoundError("O detector da chamada não está instalado.")
     pointer, text, whole = ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int
-    with os.add_dll_directory(str(folder)):
+    with os.add_dll_directory(str(folder)), one_thread():
         vosk = ctypes.CDLL(str(folder / LIBRARY))
     for name, result, arguments in (
         ("vosk_set_log_level", None, [whole]),

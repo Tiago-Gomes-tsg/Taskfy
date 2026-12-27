@@ -37,17 +37,31 @@ class Prova {
             }
             calls.put(Chamado.chamou(new JSONObject().put("result", result).toString()));
         }
+        JSONArray all = new JSONArray();
+        for (Object one : cases.getJSONArray("gates")) all.put(portao((JSONObject) one));
+        JSONArray rests = new JSONArray();
+        for (String at : new String[] { "sempre", "tela", "tomada" }) {
+            rests.put(Chamado.descanso(at, true, false, false, 80));
+            rests.put(Chamado.descanso(at, false, false, false, 80));
+            rests.put(Chamado.descanso(at, true, false, true, 80));
+            rests.put(Chamado.descanso(at, true, false, false, 10));
+            rests.put(Chamado.descanso(at, false, true, true, 10));
+        }
+        return new JSONObject().put("calls", calls).put("heard", all).put("rests", rests).toString();
+    }
+
+    private static JSONArray portao(JSONObject given) {
         JSONArray heard = new JSONArray();
         Chamado.Portao gate = new Chamado.Portao();
-        for (Object item : cases.getJSONObject("gate").getJSONArray("steps")) {
+        for (Object item : given.getJSONArray("steps")) {
             for (int i = 0; i < ((JSONArray) item).getInt(1); i++) {
                 short[] step = new short[Chamado.PASSO];
                 for (int at = 0; at < step.length; at++) step[at] = (short) (((JSONArray) item).getInt(0) * (at % 2 == 0 ? 1 : -1));
-                java.util.List<short[]> given = gate.passar(step);
-                heard.put(given == null ? -1 : given.size());
+                java.util.List<short[]> steps = gate.passar(step, given.getBoolean("near"));
+                heard.put(steps == null ? -1 : steps.size());
             }
         }
-        return new JSONObject().put("calls", calls).put("heard", heard).toString();
+        return heard;
     }
 
     /** Uma conversa inteira com o computador, comandada por linhas JSON. */

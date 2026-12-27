@@ -114,12 +114,16 @@ async function calling() {
   const state = await ponte.wakeState()
   const box = h('input', { type: 'checkbox', role: 'switch', class: 'form-check-input', checked: state.on, 'aria-label': 'Esperar a chamada' })
   const progress = h('p', { class: 'dica', role: 'status' }, state.ready ? '' : `Ao ligar, o celular baixa o detector uma vez só: ${state.megabytes} MB. Prefira o Wi-Fi.`)
+  const when = select(chamada.WHEN, state.when)
+  when.addEventListener('change', () => ponte.wakeWhen(when.value).catch((error) => warn(error.message)))
+  const spent = state.on ? chamada.spentText(await ponte.wakeSpent().catch(() => ({}))) : 'Aparece depois que você ligar.'
   const panel = sheet('Chamar por voz',
     h('p', {}, 'Diga “Irmã Olho”, espere ela abrir e faça a pergunta.'),
-    h('div', { class: 'lista' }, row({ title: 'Esperar a chamada', detail: state.on && !state.running ? state.problem || 'Desligada agora. Abra o Taskfy de novo.' : 'Um aviso fixo mostra que o microfone está ligado', end: h('span', { class: 'form-switch' }, box) }),
+    h('div', { class: 'lista' }, row({ title: 'Esperar a chamada', detail: state.on && !state.running ? state.problem || 'Desligada agora. Abra o Taskfy de novo.' : state.on && state.resting ? `Descansando agora: ${state.resting.toLowerCase()}` : 'Um aviso fixo mostra que o microfone está ligado', end: h('span', { class: 'form-switch' }, box) }),
+      row({ name: 'timer', title: 'Quanto gastou', detail: spent, onclick: () => ponte.settings('taskfy') }),
       !state.overlay && row({ name: 'devices', title: 'Deixar ela abrir sozinha', detail: 'Permita “Aparecer sobre outros aplicativos”. Sem isso, chega um aviso para você tocar', onclick: () => ponte.settings('overlay') }),
       row({ name: 'timer', title: 'Tirar o limite de bateria', detail: 'Para o Android não fechar a escuta', onclick: () => ponte.settings('battery') })),
-    progress, ...chamada.FACTS.map((text) => h('p', { class: 'text-secondary' }, text)))
+    field('Quando ouvir', when, 'Com a tela apagada, a chamada só mostraria um aviso para tocar.'), progress, ...chamada.FACTS.map((text) => h('p', { class: 'text-secondary' }, text)))
   box.addEventListener('change', async () => {
     box.disabled = true
     if (box.checked && !state.ready) progress.textContent = await ponte.metered() ? 'Baixando o detector pelos dados do celular…' : 'Baixando o detector…'

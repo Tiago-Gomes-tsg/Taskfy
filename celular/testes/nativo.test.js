@@ -274,7 +274,13 @@ test('reconhece a chamada por voz com as mesmas regras do PC', async () => {
   const cases = JSON.parse(fs.readFileSync(file, 'utf8'))
   const found = JSON.parse(await run('chamada', file))
   assert.deepEqual(found.calls, cases.calls.map((item) => item.call))
-  assert.deepEqual(found.heard, cases.gate.heard)
+  assert.deepEqual(found.heard, cases.gates.map((item) => item.heard))
+  // Tela acesa, apagada, economia, bateria fraca e na tomada com tudo contra.
+  assert.deepEqual(found.rests, [
+    '', '', '', 'Bateria fraca', '',
+    '', 'Tela apagada', 'Economia de bateria ligada', 'Bateria fraca', '',
+    'Só ouve carregando', 'Só ouve carregando', 'Economia de bateria ligada', 'Bateria fraca', '',
+  ])
 })
 
 test('só guarda o detector da chamada quando o pacote é o esperado', async () => {

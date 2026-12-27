@@ -28,6 +28,7 @@ def main() -> int:
         from PySide6.QtWidgets import QApplication
 
         from taskfy.app.single_instance import SingleInstance
+        from taskfy.core.one_thread import open_numpy
         from taskfy.integrations.system import startup
         from taskfy.ui.fonts import app_font
         from taskfy.ui.windows.main_window import MainWindow
@@ -67,6 +68,7 @@ def main() -> int:
         window.hide()
     else:
         window.show()
+    open_numpy()  # The eye needs it to draw the first picture. Not earlier, so that the window comes first.
     QTimer.singleShot(1500, window.prepare_agent)
     QTimer.singleShot(1800, window.day_teller.open_day)
     QTimer.singleShot(2500, window.prepare_pages)

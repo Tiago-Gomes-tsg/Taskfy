@@ -20,6 +20,7 @@ from taskfy.ui.agent_state import (
     WAITING,
     AgentState,
 )
+from taskfy.ui.attention import watched
 from taskfy.ui.themes import theme
 
 FRAME_MS = {IDLE: 160, WAITING: 125, ERROR: 125, LISTENING: 66, THINKING: 100, SPEAKING: 66}
@@ -123,7 +124,8 @@ class AgentEye(QWidget):
         handle = window.windowHandle()
         now = time.perf_counter()
         hidden = window.isMinimized() or (handle and not handle.isExposed()) or self.visibleRegion().isEmpty()
-        if hidden or not motion.on():
+        resting = self.state.state == IDLE and not hidden and not watched(self)
+        if hidden or resting or not motion.on():
             self._clock = now
             self._timer.setInterval(1000)
             return
@@ -135,8 +137,9 @@ class AgentEye(QWidget):
             pace = max(pace, AWAY_MS, self.slowest * 2)
         elif not quick and self.state.state == IDLE:
             pace = max(pace, self.slowest)
-        # The eye never takes more than a tenth of the time of the interface.
-        self._timer.setInterval(int(max(pace, self.spent_ms * 10)))
+        # The eye never takes more than a tenth of the time of the interface, and half of that while nothing happens.
+        share = 20 if self.state.state == IDLE and not quick else 10
+        self._timer.setInterval(int(max(pace, self.spent_ms * share)))
 
     def _move(self, now: float, passed: float) -> bool:
         """Blink and look around. Returns whether something quick is happening."""

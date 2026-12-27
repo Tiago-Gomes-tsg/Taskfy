@@ -22,6 +22,10 @@ test('o microfone da chamada é um serviço à parte, fechado para outros aplica
   assert.match(ler('app/src/main/AndroidManifest.xml'), /"\.EscutaService"\s+android:exported="false"\s+android:foregroundServiceType="microphone"/)
   const servico = ler('app/src/main/java/app/taskfy/celular/EscutaService.java')
   assert.match(servico, /getBoolean\("chamada", false\)/)
+  // Sem escolha, o microfone descansa com a tela apagada, e as opções da página são as que o serviço conhece.
+  assert.match(servico, /getString\("chamadaQuando", "tela"\)/)
+  const pagina = readFileSync(new URL('../src/chamada.js', import.meta.url), 'utf8')
+  assert.deepEqual([...pagina.split('WHEN = ')[1].split('\n')[0].matchAll(/\['(\w+)'/g)].map((one) => one[1]), ['tela', 'tomada', 'sempre'])
   // O detector ouve tudo, então nada nele pode falar com a internet.
   for (const nome of ['EscutaService', 'Ouvido']) assert.doesNotMatch(ler(`app/src/main/java/app/taskfy/celular/${nome}.java`), /java\.net|HttpsURLConnection|Conexao/)
 })

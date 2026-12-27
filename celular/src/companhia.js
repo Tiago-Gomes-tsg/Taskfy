@@ -214,7 +214,16 @@ function listen() {
     resting = setTimeout(find, 180)
   }, { passive: true })
   window.addEventListener('resize', arrive)
-  document.addEventListener('visibilitychange', () => document.hidden || review())
+  document.addEventListener('visibilitychange', () => {
+    watch()
+    document.hidden || review()
+  })
+}
+
+/** Com o aplicativo fora da frente, nenhum relógio dele acorda o processador. */
+function watch() {
+  clearInterval(checking)
+  checking = document.hidden ? null : setInterval(check, 900)
 }
 
 export function start() {
@@ -226,8 +235,7 @@ export function start() {
   wear(SIZES[0])
   listen()
   estado.watch(review)
-  clearInterval(checking)
-  checking = setInterval(check, 900)
+  watch()
   arrive()
 }
 
