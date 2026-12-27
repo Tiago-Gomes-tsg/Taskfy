@@ -87,12 +87,14 @@ def say(**message): print(json.dumps(message), flush=True)
 open(sys.argv[-1] if sys.argv[-1].endswith(".log") else "argumentos.log", "w").write(json.dumps(sys.argv[1:]))
 settings = sys.argv[sys.argv.index("--settings") + 1]
 open("ajustes.log", "w").write(open(settings).read())
+said = open("mensagens.log", "a", encoding="utf-8")
 for line in sys.stdin:
     message = json.loads(line)
     if message["type"] == "control_request" and message["request"]["subtype"] == "initialize":
         info = {"commands": [{"name": "pdf", "description": "PDF"}], "models": [{"value": "opus", "displayName": "Opus"}]}
         say(type="control_response", response={"request_id": message["request_id"], "response": info})
     elif message["type"] == "user":
+        print(json.dumps(message["message"]["content"]), file=said, flush=True)
         say(type="system", subtype="init", session_id="s1", model="opus")
         say(type="stream_event", event={"delta": {"type": "text_delta", "text": "Olá"}})
         tool = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "rm a.txt"}}
@@ -345,10 +347,12 @@ def test_claude_code_conversation(tmp_path):
         program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
         program.chmod(0o755)
     events: list = []
-    launch = Launch(str(tmp_path), session_id="s0", mode="edits", trusted=False, instructions='Diga "oi"\nsempre')
+    launch = Launch(str(tmp_path), session_id="s0", mode="edits", trusted=False, instructions='Diga "oi"\nsempre', news="Mudou.")
     agent = ClaudeAgent(str(program), launch, events.append, {"PYTHONUTF8": "1"})
     try:
+        agent.prompt("/pdf")
         agent.prompt("apague")
+        agent.prompt("de novo")
         asked = wait_for(lambda: [event for event in events if isinstance(event, PermissionAsked)])[0]
         assert asked.detail == "rm a.txt"
         assert [option.id for option in asked.options] == ["allow", "deny"]
@@ -362,6 +366,9 @@ def test_claude_code_conversation(tmp_path):
     assert any(isinstance(event, Started) and event.commands == (Command("pdf", "PDF"),) for event in events)
     arguments = json.loads((tmp_path / "argumentos.log").read_text())
     assert arguments[arguments.index("--resume") + 1] == "s0"
+    # The news of the tools go once, and never inside a command.
+    said = [json.loads(line) for line in (tmp_path / "mensagens.log").read_text(encoding="utf-8").splitlines()]
+    assert said[:2] == ["/pdf", "apague\n\nMudou."] and said[2:] in ([], ["de novo"])
     assert arguments[arguments.index("--setting-sources") + 1] == "user"
     # Deleting and publishing are asked even when edits are accepted.
     assert json.loads((tmp_path / "ajustes.log").read_text())["permissions"]["ask"] == ALWAYS_ASK
@@ -670,6 +677,35 @@ def test_a_conversation_from_the_terminal_goes_on_here(service, claude_home, tmp
     for wrong in ("../../segredo", "*"):
         with pytest.raises(NotFoundError):
             service.bring_session(wrong)
+
+
+def test_an_old_conversation_hears_once_about_tools_that_changed(service, claude_home, monkeypatch):
+    now = {item["name"]: item for item in TOOLS}
+    entries = [
+        {"name": f"mcp__taskfy__{name}", "description": now[name]["description"], "input_schema": now[name]["inputSchema"]}
+        for name in ("montar_treino", "ver_academia")
+    ]
+    entries[0] = entries[0] | {"input_schema": {"type": "object", "properties": {"nome": {"type": "string"}}}}
+    place = claude_home / "projects" / "conversas"
+    place.mkdir(parents=True)
+    path = place / f"{SESSION}.jsonl"
+    record = {"type": "attachment", "attachment": {"type": "deferred_tools_record", "entries": entries}}
+    path.write_text(json.dumps(record, separators=(",", ":")) + "\n{quebrada\n", encoding="utf-8")
+
+    launches = []
+    monkeypatch.setattr("taskfy.core.services.agent_service.find_program", lambda name: name)
+    monkeypatch.setattr("taskfy.core.services.agent_service.ClaudeAgent", lambda program, launch, emit: launches.append(launch))
+    thread = service.create_thread(None, "claude", "Oi", "", "ask")
+    service.update_thread(thread.id, session_id=SESSION)
+    service.open_agent(service.get_thread(thread.id), print)
+    news = launches[0].news
+    assert "[ferramenta montar_treino:" in news and "repeticoes_max" in news and "ver_academia" not in news
+
+    said = {"type": "user", "message": {"content": f"Monte\n\n{news}"}}
+    path.write_text(path.read_text(encoding="utf-8") + json.dumps(said, ensure_ascii=False) + "\n", encoding="utf-8")
+    service.open_agent(service.get_thread(thread.id), print)
+    assert not launches[1].news
+    assert not service.sessions.news("", TOOLS)  # A new conversation.
 
 
 def test_attachments_stay_in_their_folder(service):

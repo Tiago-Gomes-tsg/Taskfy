@@ -58,7 +58,7 @@ from taskfy.integrations.agents.profiles import AgentProfile, ClaudeProfiles
 from taskfy.integrations.agents.servers import ClaudeServers
 from taskfy.integrations.agents.sessions import ClaudeSessions, Session
 from taskfy.integrations.agents.tools_google import CHANGES, FREE_SETTING
-from taskfy.integrations.agents.tools_server import VAULT_SETTING
+from taskfy.integrations.agents.tools_server import TOOLS, VAULT_SETTING
 from taskfy.integrations.agents.trust import is_trusted, is_trusted_by_others
 
 HERMES_KEY = "agent_hermes_key"
@@ -402,6 +402,7 @@ class AgentService:
             tools_command=tools_command(),
             tools_env=tools_env(self.data_dir) | ({} if by_claude and self.tools else self.window_env()),
             tools=self.tools if by_claude else None,
+            news=self.sessions.news(thread.session_id.removeprefix(FORK), TOOLS) if by_claude else "",
             light=light,
             may=self._may,
             chrome=by_claude and not light and self.settings.get_bool(CHROME),

@@ -100,6 +100,7 @@ class ClaudeAgent:
         self._busy = False
         self._info: dict = {}
         self._tools = launch.tools
+        self._news = launch.news
         self._wanted: SimpleQueue = SimpleQueue()  # Tools of Taskfy to run, one at a time.
         if self._tools:
             threading.Thread(target=self._run_tools, name="agent-tools", daemon=True).start()
@@ -163,6 +164,8 @@ class ClaudeAgent:
     def prompt(self, text: str) -> None:
         self._stopping = False
         self._busy = True
+        if self._news and not text.startswith("/"):  # After a command it would become part of it.
+            text, self._news = f"{text}\n\n{self._news}", ""
         message = {"role": "user", "content": text}
         self._process.send({"type": "user", "message": message, "parent_tool_use_id": None})
 

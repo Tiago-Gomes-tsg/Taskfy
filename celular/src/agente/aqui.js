@@ -60,6 +60,22 @@ function touch({ thread }, message, changes) {
   Object.assign(message, changes, { at: thread.count })
 }
 
+/**
+ * O que mudou nas ferramentas desde que a conversa começou, como uma mensagem no fim dela.
+ * As do começo ficam como estavam: trocá-las invalida o que o Claude já pensou e o que está no cache.
+ */
+function news(thread) {
+  const known = new Map(thread.tools.map((tool) => [tool.name, JSON.stringify(tool)]))
+  for (const { role, content } of thread.messages) {
+    if (role !== 'system') continue
+    for (const { type, tool } of content) type === 'tool_addition' ? known.set(tool.definition.name, JSON.stringify(tool.definition)) : known.delete(tool.name)
+  }
+  const now = [...ferramentas.schemas, SEARCH]
+  const content = now.filter((tool) => known.get(tool.name) !== JSON.stringify(tool)).map((definition) => ({ type: 'tool_addition', tool: { type: 'tool_definition', definition } }))
+  for (const name of known.keys()) if (!now.some((tool) => tool.name === name)) content.push({ type: 'tool_removal', tool: { type: 'tool_reference', name } })
+  return content.length ? [{ role: 'system', content }] : []
+}
+
 const cut = (result) => ({ type: 'tool_result', ...result })
 
 /** Todo pedido de ferramenta precisa de uma resposta, até o que o aplicativo fechado interrompeu. */
@@ -193,9 +209,11 @@ async function send({ thread: id, model, mode = 'ask', text, over_limit: over })
     chat = { thread, busy: false, writing: '', asked: null, stop: null }
     live.set(thread.id, chat)
   }
+  // O aviso só pode ficar logo antes de uma resposta. Se ela não veio, ele vai de novo depois da mensagem nova.
+  if (chat.thread.messages.at(-1)?.role === 'system') chat.thread.messages.pop()
   repair(chat.thread)
   const now = new Date().toLocaleString('pt-BR', { dateStyle: 'full', timeStyle: 'short' })
-  chat.thread.messages.push({ role: 'user', content: [{ type: 'text', text: `Agora: ${now}.` }, { type: 'text', text }] })
+  chat.thread.messages.push({ role: 'user', content: [{ type: 'text', text: `Agora: ${now}.` }, { type: 'text', text }] }, ...news(chat.thread))
   show(chat, 'user', text)
   chat.thread.updated_at = dados.utcNow()
   begin(chat, over)

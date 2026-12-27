@@ -147,6 +147,8 @@ class Launch:
     tools_command: list[str] = field(default_factory=list)
     # The same tools answered by this process, for the engines that can ask through the open pipe.
     tools: Callable[[str, dict], str] | None = None
+    # Goes once with the first message: the tools that changed since the conversation loaded them.
+    news: str = ""
     # Without skills, plugins, hooks, connectors and the tools for code: much less is read with each message.
     light: bool = False
     tools_env: dict[str, str] = field(default_factory=dict)

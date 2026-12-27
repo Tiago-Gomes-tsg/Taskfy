@@ -107,6 +107,8 @@ export async function create({ model: name = model(), system, messages, tools, s
     body.fallbacks = 'default'
     extra['anthropic-beta'] = 'server-side-fallback-2026-07-01'
   }
+  // Ferramentas que mudaram no meio da conversa.
+  if (messages.some(({ role }) => role === 'system')) extra['anthropic-beta'] = [extra['anthropic-beta'], 'inline-tools-2026-09-15'].filter(Boolean).join(',')
   const reply = await send('/messages', secret(KEY), { method: 'POST', body: JSON.stringify(body), headers: extra, signal })
   const content = []
   const inputs = new Map()

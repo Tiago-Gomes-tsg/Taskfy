@@ -95,6 +95,33 @@ test('o agente cria uma tarefa e reenvia a conversa sem mudar nada', async () =>
   assert.ok(Math.abs(ia.spent() - 2 * (1000 * 4 + 500 * 20) / 1e6) < 1e-9)
 })
 
+test('uma conversa antiga recebe uma vez as ferramentas que mudaram', async () => {
+  const { schemas } = await import('../src/agente/ferramentas.js')
+  const say = async (thread, message) => { await ask('POST', '/agente/mensagem', { thread, text: message }); await until(thread, quiet) }
+  answers = [stream([text('Oi!')], 'end_turn')]
+  const id = await start('Oi')
+  await until(id, quiet)
+  const at = schemas.findIndex(({ name }) => name === 'montar_treino')
+  const [before] = schemas.splice(at, 1, { ...schemas[at], description: 'Com campos novos.' })
+  const [gone] = schemas.splice(0, 1)
+  try {
+    // Sem resposta, o aviso não pode ficar no meio: ele vai de novo no fim.
+    answers = [new Response('{}', { status: 400 }), stream([text('Certo.')], 'end_turn'), stream([text('Sim.')], 'end_turn')]
+    for (const message of ['Monte', 'De novo', 'E agora?']) await say(id, message)
+    const [first, failed, second, third] = asked.map(({ body }) => body)
+    assert.deepEqual(failed.messages.at(-1).content.map(({ type, tool }) => [type, tool.name ?? tool.definition.description]), [['tool_addition', 'Com campos novos.'], ['tool_removal', gone.name]])
+    assert.deepEqual(second.messages.map(({ role }) => role), ['user', 'assistant', 'user', 'user', 'system'])
+    assert.deepEqual(third.messages.slice(0, 5), second.messages)
+    assert.deepEqual(third.messages.map(({ role }) => role).slice(5), ['assistant', 'user'])
+    for (const body of [failed, second, third]) assert.deepEqual(body.tools, first.tools)
+    assert.doesNotMatch(asked[0].headers['anthropic-beta'], /inline-tools/)
+    assert.match(asked[3].headers['anthropic-beta'], /^server-side-fallback-[\d-]+,inline-tools-2026-09-15$/)
+  } finally {
+    schemas.unshift(gone)
+    schemas[at] = before
+  }
+})
+
 test('mudar e apagar esperam a pessoa, e um não é respeitado', async () => {
   const uid = await regras.newTask({ title: 'Importante' })
   answers = [stream([call('apagar_tarefa', { id: uid.slice(0, 8) })], 'tool_use'), stream([text('Deixei como estava.')], 'end_turn')]
