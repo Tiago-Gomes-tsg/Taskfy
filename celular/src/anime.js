@@ -179,7 +179,7 @@ async function readYoutube(kind, value) {
 
 function session(server) {
   const saved = secret(`jellyfin:${server}`)
-  if (!saved) throw Object.assign(new Error('Entre no servidor Jellyfin também neste celular.'), { server })
+  if (!saved) throw Object.assign(new Error('Entre no servidor Jellyfin também neste celular, ou receba as contas do computador em Mais, na sua conta.'), { server })
   return saved
 }
 

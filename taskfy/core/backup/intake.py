@@ -18,7 +18,7 @@ OF_THIS_COMPUTER = (
     "security.openhack_path", "home.address", "obs.port", "phone.clip", "remote.share", "google.free",
     "google.client_secret_path", "agent.remote", "agent.vault", "agent.claude_ready", "agent.trusted", "agent.hermes.", "agent.offer.",
     "notes.",
-    "control.", "privacy.", "runtime.start_with_windows", "link.name", "link.folders", "link.enabled", "link.port",
+    "accounts.", "control.", "privacy.", "runtime.start_with_windows", "link.name", "link.folders", "link.enabled", "link.port",
 )  # fmt: skip
 FTS = "notebook_passages"
 _NEVER = ("backup_history", "google_account", "google_sync_state")  # They tell what this computer did.

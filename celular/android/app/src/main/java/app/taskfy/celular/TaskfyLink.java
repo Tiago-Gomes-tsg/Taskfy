@@ -189,6 +189,17 @@ public class TaskfyLink extends Plugin {
         });
     }
 
+    /** O cofre das contas. Veja Cofre.java. */
+    @PluginMethod
+    public void seal(PluginCall call) {
+        emSegundoPlano(call, () -> new JSObject().put("text", Cofre.fechar(call.getString("text", ""))));
+    }
+
+    @PluginMethod
+    public void unseal(PluginCall call) {
+        emSegundoPlano(call, () -> new JSObject().put("text", Cofre.abrir(call.getString("text", ""))));
+    }
+
     /** Pergunta quem está na rede. A resposta só traz nome, número e porta. */
     @PluginMethod
     public void find(PluginCall call) {

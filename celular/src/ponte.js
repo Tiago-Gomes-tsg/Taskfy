@@ -45,6 +45,9 @@ export const ponte = {
   google: { access: ofGoogle('access'), forget: ofGoogle('forget'), identity: ofGoogle('identity') },
   onProgress: (listener) => native?.addListener('progress', listener),
   health: () => call('health'),
+  // O cofre do Android. Veja src/internet.js.
+  seal: async (text) => (await call('seal', { text })).text,
+  unseal: async (text) => (await call('unseal', { text })).text,
   // A ligação com o aplicativo fechado. `ask`: pede antes para mostrar o aviso fixo. Veja src/ligacao.js.
   linkSet: (choices, ask) => call('linkSet', { choices, ask }),
   linkState: () => call('linkState'),

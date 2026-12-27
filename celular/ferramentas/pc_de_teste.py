@@ -655,6 +655,34 @@ def notes_command(services, root: Path, action: str, *values) -> object:
     return {path: vault.exact(path) for path in vault.files()}
 
 
+def answer_accounts(services, value) -> object:
+    """A conta e as conexões, com senhas inventadas. Veja testes/contas.test.js."""
+    action, *values = value
+    if action == "connect":
+        for name, secret in values[0].items():
+            services.settings_service.set_secret(name, secret)
+        for name, text in values[1].items():
+            services.settings_service.set(name, text)
+        return None
+    if action == "give":
+        return [services.accounts.give_to(peer.device_id, values[0]) for peer in services.link.devices()]
+    if action == "given":
+        return [services.accounts.given_to(peer.device_id) for peer in services.link.devices()]
+    if action == "profile":
+        profile = services.profile_service.get_profile()
+        return [profile.name, profile.photo, bool(profile.photo_path)]
+    if action == "rename":
+        return services.profile_service.update_profile(name=values[0]).name
+    if action == "focus":
+        for days, seconds in values:
+            start = datetime.now().astimezone() - timedelta(days=days)
+            record = services.focus_service.focus.create(None, None)
+            services.focus_service.focus.update(record.id, {"state": "completed", "elapsed_seconds": seconds, "started_at": start.isoformat(), "ended_at": start.isoformat()})
+        return None
+    found = services.gamification_service.snapshot()
+    return [found["level"], found["xp"], found["xp_into_level"], max(found["streaks"].values())]
+
+
 def main() -> None:
     discovery.own_addresses = lambda: ["127.0.0.1"]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
@@ -689,6 +717,8 @@ def main() -> None:
                 return cronograma_de_teste.answer(services, value)
             if command == "devices":
                 return [[peer.name, peer.kind] for peer in link.devices()]
+            if command == "accounts":
+                return answer_accounts(services, value)
             if command == "remove":
                 return [link.remove_device(peer.device_id) for peer in link.devices()]
             if command == "scan":

@@ -14,11 +14,14 @@ class ProfileRepository(BaseRepository):
         return LocalProfile.from_row(row)
 
     def update(self, **changes: object) -> LocalProfile:
-        allowed = {"name", "email", "photo_path", "theme_preference", "privacy_mode"}
+        allowed = {"name", "email", "photo", "photo_path", "theme_preference", "privacy_mode"}
         data = {key: value for key, value in changes.items() if key in allowed}
         if "privacy_mode" in data:
             data["privacy_mode"] = int(bool(data["privacy_mode"]))
-        data["updated_at"] = utc_now_iso()
+        if data.keys() & {"name", "photo"}:  # The rest is of this computer, and must not win over a name written on another.
+            data["updated_at"] = utc_now_iso()
+        if not data:
+            return self.get()
         assignments = ", ".join(f"{key} = ?" for key in data)
         with self.scope() as connection:
             connection.execute(

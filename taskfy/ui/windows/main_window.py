@@ -76,6 +76,7 @@ class MainWindow(QMainWindow):
         self.force_quit = False
         self._knock_overlay: QWidget | None = None
         self._knocked_at = -KNOCK_SECONDS
+        self._offered: set[str] = set()
         self._left = False
         self._with_windows = False  # What this copy already asked of Windows.
         QGuiApplication.instance().commitDataRequest.connect(self._windows_ends)
@@ -338,12 +339,23 @@ class MainWindow(QMainWindow):
         elif subject == "data":
             if not self._modal_open():
                 self.refresh_all()
+        elif subject == "accounts":
+            self._accounts_changed()
         else:
             if subject == "devices":
                 self.phone_door.review_devices()
                 self.screen_door.review_devices()
             if self.stack.currentWidget() in (self.pages.open("devices"), self.pages.open("files"), self.pages.open("remote")):
                 self.stack.currentWidget().refresh()
+
+    def _accounts_changed(self) -> None:
+        offers = self.services.accounts.offers()
+        if new := {device_id for device_id, _names in offers} - self._offered:
+            names = [device.name for device in self.services.link.devices() if device.device_id in new]
+            self.toast(f"{' e '.join(names)} pode passar as suas contas para este computador. Veja em Aparelhos.")
+        self._offered = {device_id for device_id, _names in offers}
+        if not self._modal_open():
+            self.refresh_all()
 
     def answer_knock(self) -> None:
         """A device on the network asked to enter. Only a click on this computer lets it in."""
@@ -360,7 +372,7 @@ class MainWindow(QMainWindow):
             self._knock_overlay.close()
         name = str(knock.about["name"])[:60]
         self.notify("Um aparelho quer se conectar", f"{name} pediu para entrar no seu grupo.")
-        dialog = KnockDialog(name, knock.number)
+        dialog = KnockDialog(name, knock.number, accounts=self.services.accounts.names())
         overlay = self._knock_overlay = open_modal(self, dialog)
 
         def close() -> None:
@@ -370,7 +382,10 @@ class MainWindow(QMainWindow):
             overlay.close()
 
         def answer(allowed: bool) -> None:
+            accounts = allowed and dialog.accounts.isChecked()
             close()
+            if accounts:
+                self.services.accounts.promise(knock.device_id)
             if not link.answer_knock(knock.ticket, allowed):
                 self.toast("O pedido não vale mais. Peça de novo no outro aparelho.")
             elif allowed:

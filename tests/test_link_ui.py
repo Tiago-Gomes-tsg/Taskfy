@@ -177,3 +177,56 @@ def test_the_phone_app_and_the_version_are_at_hand(pair_of, monkeypatch):
     next(item for item in page.findChildren(QPushButton) if item.text() == "Baixar neste computador").click()
     assert opened == [PHONE_APP]
     assert window.sidebar.version.text() == __version__ and window.sidebar.version.isVisible()
+
+
+def _button(page, text: str) -> QPushButton:
+    found = []
+
+    def shown() -> bool:
+        found[:] = [item for item in page.findChildren(QPushButton) if item.text() == text and item.isVisibleTo(page)]
+        return bool(found)
+
+    wait(shown)
+    return found[0]
+
+
+def _says(page, text: str) -> bool:
+    return any(text in item.text() and item.isVisibleTo(page) for item in page.findChildren(QLabel))
+
+
+def test_passing_and_receiving_the_accounts_through_the_screens(pair_of):
+    window, pc, notebook = pair_of
+    pc.settings_service.set_secret("github.token", "github_pat_" + "a1" * 20)
+    pc.settings_service.set("github.login", "ana")
+    notebook.settings_service.set_secret("steam.api_key", "0123456789abcdef" * 2)
+    pc.link.set_enabled(True)
+    notebook.link.join("127.0.0.1", pc.link.port, pc.link.open_code())
+    window.show_page("devices")
+    page = window.pages["devices"]
+    wait(pc.link.devices)
+    page.refresh()
+    _button(page, "Passar contas").click()
+    dialog = window.findChildren(ConfirmDialog)[-1]
+    assert not pc.accounts.gives_to(notebook.link.device_id)
+    dialog.accept_button.click()
+    wait(lambda: pc.accounts.gives_to(notebook.link.device_id))
+    assert _button(page, "Parar de passar contas")
+
+    # The other way: this computer is offered the accounts and takes them.
+    notebook.link.start()
+    notebook.accounts.give_to(pc.link.device_id, True)
+    notebook.link.sync_all()
+    pc.link.sync_all()
+    pc.accounts.look(notebook.link.device_id)
+    page.refresh()
+    wait(lambda: _says(page, "pode passar: Steam"))
+    assert not pc.steam_service.has_key()
+    _button(page, "Receber").click()
+    wait(pc.steam_service.has_key)
+    wait(lambda: _says(page, "recebe as contas de notebook"))
+
+
+def test_the_question_of_entering_passes_nothing_unless_marked(pair_of):
+    assert KnockDialog("celular", "123456").accounts.isHidden()
+    asked = KnockDialog("celular", "123456", accounts=["GitHub"])
+    assert not asked.accounts.isHidden() and not asked.accounts.isChecked()

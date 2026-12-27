@@ -81,6 +81,7 @@ from taskfy.integrations.google.auth_service import GoogleAuthService
 from taskfy.integrations.google.calendar_service import GoogleCalendarService
 from taskfy.integrations.google.drive_service import GoogleDriveService
 from taskfy.integrations.google.gmail_service import GmailService
+from taskfy.link.accounts import AccountSharing
 from taskfy.link.library import SharedFolder
 from taskfy.link.service import LinkService
 from taskfy_evolution.engine import Engine as EvolutionEngine
@@ -140,6 +141,7 @@ class Services:
     google_drive: GoogleDriveService
     gmail: GmailService
     link: LinkService
+    accounts: AccountSharing
     evolution: EvolutionEngine
 
 
@@ -242,6 +244,13 @@ def build_services(config: AppConfig | None = None) -> Services:
     schedule_service = ScheduleService(StudyRepository(config.db_path), task_service, gym_service, notebook_service)
     notification_service.quiet = schedule_service.task_ids
     homework_service.free_slots = schedule_service.free_slots
+    github_service = GithubService(settings_service)
+    steam_service = SteamService(settings_service, config.data_dir / "steam-biblioteca.json")
+    spotify_service = SpotifyService(settings_service)
+    accounts = AccountSharing(
+        link, settings_service, github=github_service, steam=steam_service, agent=agent_service, home=home_service, world=world_service,
+        reading=reading_service, anime=anime_service, google=google_auth, spotify=spotify_service, discord=discord_service,
+    )  # fmt: skip
     return Services(
         config=config,
         task_service=task_service,
@@ -283,7 +292,7 @@ def build_services(config: AppConfig | None = None) -> Services:
         money_service=money_service,
         worth_service=WorthService(money_service.money),
         rates_service=RatesService(settings_service),
-        github_service=GithubService(settings_service),
+        github_service=github_service,
         export_service=export_service,
         workshop_service=workshop_service,
         tools_service=tools_service,
@@ -291,7 +300,7 @@ def build_services(config: AppConfig | None = None) -> Services:
         security_service=security_service,
         world_service=world_service,
         settings_service=settings_service,
-        steam_service=SteamService(settings_service, config.data_dir / "steam-biblioteca.json"),
+        steam_service=steam_service,
         wallpaper_service=wallpaper_service,
         routine_service=RoutineService(
             settings=settings_service,
@@ -304,13 +313,14 @@ def build_services(config: AppConfig | None = None) -> Services:
         discord_service=discord_service,
         home_service=home_service,
         voice_service=VoiceService(voice_folder, settings_service, VoiceRepository(config.db_path)),
-        spotify_service=SpotifyService(settings_service),
+        spotify_service=spotify_service,
         profile_service=profile_service,
         google_auth=google_auth,
         google_calendar=google_calendar,
         google_drive=google_drive,
         gmail=gmail,
         link=link,
+        accounts=accounts,
         evolution=EvolutionEngine(
             evolution_dir(config.data_dir),
             Host(

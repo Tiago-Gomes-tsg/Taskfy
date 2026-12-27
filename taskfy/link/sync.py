@@ -67,7 +67,7 @@ MAX_SOURCE = 8_000_000  # characters: a record must fit in one request
 
 # Parents come before their children.
 KINDS = (
-    Kind("profile", "local_profile", only=("name", "updated_at", "created_at")),
+    Kind("profile", "local_profile", only=("name", "photo", "updated_at", "created_at")),
     Kind(VOICE, "voice_tone"),
     Kind("category", "categories", key="name"),
     Kind("priority", "priorities", key="name"),

@@ -112,7 +112,7 @@ class ReadingService:
                 ) from exc
             raise
         if login:
-            self.settings.set_secret(_secret_name(url), password)
+            self.settings.set_secret(secret_name(url), password)
         try:
             return self.store.create(
                 (name.strip() or catalog.title or urlsplit(url).hostname or url)[:80], url, username
@@ -136,7 +136,7 @@ class ReadingService:
     def remove_repository(self, repository_id: int) -> None:
         repository = self._repository(repository_id)
         self.store.delete(repository_id)
-        self.settings.delete_secret(_secret_name(repository.url))
+        self.settings.delete_secret(secret_name(repository.url))
 
     # Catalog
 
@@ -272,7 +272,7 @@ class ReadingService:
     def _login(self, repository: ReadingRepository) -> client.Login | None:
         if not repository.username:
             return None
-        password = self.settings.get_secret(_secret_name(repository.url)) or ""
+        password = self.settings.get_secret(secret_name(repository.url)) or ""
         return client.Login(repository.url, repository.username, password)
 
     def _check_online(self) -> None:
@@ -301,7 +301,7 @@ def _unpack_pdf(path: Path) -> None:
         unpacked.unlink(missing_ok=True)
 
 
-def _secret_name(url: str) -> str:
+def secret_name(url: str) -> str:
     # By address, not by id: a restored backup may give the same id to another server.
     return "repository:" + hashlib.sha256(url.encode("utf-8")).hexdigest()
 

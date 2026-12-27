@@ -185,6 +185,7 @@ class LocalProfile:
     privacy_mode: bool
     created_at: str
     updated_at: str
+    photo: str | None = None
 
     @classmethod
     def from_row(cls, row: Row) -> LocalProfile:

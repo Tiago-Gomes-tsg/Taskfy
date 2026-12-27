@@ -1,4 +1,4 @@
-// Leitura de sites e servidores que a pessoa adicionou. As senhas ficam só neste celular.
+// Leitura de sites e servidores que a pessoa adicionou. As senhas ficam neste celular.
 import * as dados from './dados.js'
 import { ponte } from './ponte.js'
 
@@ -46,11 +46,46 @@ export function completeUrl(text) {
   return url
 }
 
-export const secret = (name) => dados.get('secrets', {})[name]
+// As senhas e os acessos. No aplicativo eles vão para o disco cifrados com uma chave do cofre do Android, que não sai
+// deste celular. Veja Cofre.java. No navegador de desenvolvimento não há cofre, e eles ficam como estão.
+let opened = null
+let writing = Promise.resolve()
+
+/** Abre o cofre. Chame depois de dados.open() e antes de qualquer tela. */
+export async function openSecrets() {
+  opened = null
+  if (!ponte.native) return
+  const [sealed, plain] = [dados.get('sealed'), dados.get('secrets')]
+  let found = {}
+  if (sealed) {
+    // Uma chave perdida não volta. As contas pedem para entrar de novo.
+    try { found = JSON.parse(await ponte.unseal(sealed)) } catch (error) { console.warn('O cofre do celular não abriu.', error.message) }
+  }
+  if (plain) {
+    // Versões antigas guardavam sem cifrar.
+    try {
+      await dados.set('sealed', await ponte.seal(JSON.stringify({ ...found, ...plain })))
+      await dados.set('secrets', null)
+    } catch (error) {
+      console.warn('O cofre do celular não guardou.', error.message)
+      return
+    }
+  }
+  opened = { ...found, ...plain }
+}
+
+/** Se o que for guardado agora fica no cofre. */
+export const safe = () => !ponte.native || opened !== null
+const all = () => opened ?? dados.get('secrets') ?? {}
+export const secret = (name) => all()[name]
 
 export function setSecret(name, value) {
-  const all = { ...dados.get('secrets', {}) }
-  if (value === null) delete all[name]
-  else all[name] = value
-  return dados.set('secrets', all)
+  const next = { ...all() }
+  if (value === null) delete next[name]
+  else next[name] = value
+  if (!opened) return dados.set('secrets', next)
+  opened = next
+  // Uma escrita por vez, para a última valer.
+  writing = writing.catch(() => {}).then(async () => dados.set('sealed', await ponte.seal(JSON.stringify(opened))))
+  return writing
 }

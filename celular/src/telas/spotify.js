@@ -29,7 +29,7 @@ function account() {
 
 /** Entrar com a conta neste celular, para não depender do computador. */
 function signIn() {
-  const client = input({ value: direto.ownClient, maxlength: 32, autocapitalize: 'off', autocomplete: 'off', spellcheck: false })
+  const client = input({ value: direto.client(), maxlength: 32, autocapitalize: 'off', autocomplete: 'off', spellcheck: false })
   const status = h('p', { class: 'dica', role: 'status' })
   let left = false
   const cancel = button('Cancelar', () => ponte.cancelSignIn(), { hidden: true, class: 'btn btn-secondary w-100 mt-2' })
@@ -47,7 +47,7 @@ function signIn() {
   }
   const root = card(h('h2', {}, 'Conectar neste celular'),
     h('p', {}, 'Entre com a sua conta uma vez, e o Spotify funciona aqui sem o computador. Precisa de conta Premium, e o som sai pelo aplicativo do Spotify, que tem que estar instalado.'),
-    !direto.ownClient && field('Client ID', client, 'Está na página do seu app em developer.spotify.com.'),
+    !direto.client() && field('Client ID', client, 'Está na página do seu app em developer.spotify.com.'),
     button('Entrar com o Spotify', enter, { kind: 'primary', class: 'btn btn-primary w-100' }), cancel, status)
   return [root, () => { left = true }]
 }

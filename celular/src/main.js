@@ -4,10 +4,13 @@ import * as aparencia from './aparencia.js'
 import * as chamada from './chamada.js'
 import * as companhia from './companhia.js'
 import * as conexao from './conexao.js'
+import * as contas from './contas.js'
 import * as cronograma from './cronograma.js'
 import * as dados from './dados.js'
 import * as guardar from './guardar.js'
+import { openSecrets } from './internet.js'
 import * as ligacao from './ligacao.js'
+import * as perfil from './perfil.js'
 import { sendSometimes } from './saude.js'
 import { answerTouches, h, icon, iconButton, keepRows, loading, move } from './tela.js'
 import * as agenda from './telas/agenda.js'
@@ -28,6 +31,7 @@ import * as premios from './telas/premios.js'
 import * as camera from './telas/camera.js'
 import * as calendario from './telas/calendario.js'
 import * as categorias from './telas/categorias.js'
+import * as conta from './telas/conta.js'
 import * as controle from './telas/controle.js'
 import * as cronogramaTela from './telas/cronograma.js'
 import * as conversa from './telas/conversa.js'
@@ -61,7 +65,7 @@ import * as github from './telas/github.js'
 // parent (para onde o voltar vai), actions, full (sem a barra de baixo) e still (não se redesenha sozinha).
 const views = {
   academia, agenda, financas, github, hoje, tarefas, estudar, arquivos, mais, mundo, musica, notas, anime, assistir, aparelhos, aula, cadernos, deveres, materiais, premios, calendario, categorias, ferramentas, foco, leitor, ler, lixeira,
-  cronograma: cronogramaTela, ligacao: ligacaoTela, relatorio, revisar, agente, agentes, conversa, plugins, servidores, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify, aovivo,
+  conta, cronograma: cronogramaTela, ligacao: ligacaoTela, relatorio, revisar, agente, agentes, conversa, plugins, servidores, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify, aovivo,
 }
 const tabs = [['hoje', 'Hoje', 'home'], ['tarefas', 'Tarefas', 'tasks'], ['estudar', 'Estudar', 'copy'], ['arquivos', 'Arquivos', 'folder'], ['mais', 'Mais', 'more']]
 
@@ -147,6 +151,9 @@ function refresh() {
 
 async function start() {
   await dados.open()
+  await openSecrets()
+  contas.start()
+  perfil.start()
   aparencia.apply()
   navigator.storage?.persist?.()
   document.getElementById('nav').append(...tabs.map(([key, text, name]) => {

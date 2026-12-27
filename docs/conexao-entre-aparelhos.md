@@ -49,7 +49,7 @@ A identidade e as senhas ficam em `secrets`, fora do backup. No Windows, a chave
 `SyncEngine` compara as tabelas com a última sincronização e transforma cada diferença em uma versão nova do registro. Entre duas versões, vale a mais recente. O programa não precisa avisar que gravou algo.
 
 - Para sincronizar uma tabela nova, acrescente um `Kind` em `KINDS`, em `taskfy/link/sync.py`. Colunas com caminhos ou estado de um só computador vão em `skip`.
-- Sincronizam: nome do perfil, categorias, prioridades, modelos, tarefas com subtarefas, foco concluído, baralhos, cartões, revisões, repositórios de leitura, séries e episódios de anime, progresso de leitura e cadernos com fontes e anotações, a lista de materiais de estudo com o que foi visto e a marca "só para mim", deveres de casa, etapas da trilha de Segurança e títulos lidos direto do site, com a página.
+- Sincronizam: nome e foto do perfil, categorias, prioridades, modelos, tarefas com subtarefas, foco concluído, baralhos, cartões, revisões, repositórios de leitura, séries e episódios de anime, progresso de leitura e cadernos com fontes e anotações, a lista de materiais de estudo com o que foi visto e a marca "só para mim", deveres de casa, etapas da trilha de Segurança e títulos lidos direto do site, com a página.
 - Também sincroniza a academia: exercícios, treinos com seus itens e cada série feita. Exercícios e treinos de mesmo nome viram um só. As contas ficam em `gym_service.py` e se repetem em `celular/src/academia.js`: mude nos dois. O que um treino planeja pode ser uma faixa: a coluna que termina em `_max` guarda o fim dela, ou 0.
 - Da academia também vão a carga anotada à mão (`gym_load`, uma por dia), a foto do exercício (`gym_photo`, um JPEG pequeno em base64) e as medidas do corpo (`body_measure`, uma por medida e dia). As medidas ficam em `body_service.py` e `celular/src/corpo.js`, e nenhuma ferramenta do agente lê essa tabela.
 - O desenho de um exercício viaja só como texto, na coluna `drawing`: vazio segue o nome, `-` é nenhum, e o resto é uma chave de `taskfy/resources/exercicios.json`. As imagens já vão nos dois programas. A comparação de nomes fica em `gym_service.py` e em `celular/src/academia.js`: mude nos dois.
@@ -58,7 +58,8 @@ A identidade e as senhas ficam em `secrets`, fora do backup. No Windows, a chave
 - Também sincronizam as finanças: lançamentos, contas, metas e o que foi guardado nelas. Cada linha do extrato tem uma marca calculada do próprio conteúdo, então o mesmo extrato importado nos dois aparelhos conta uma vez, e uma conta paga nos dois também. As regras ficam em `money_service.py` e `statement.py` e se repetem em `celular/src/financas.js` e `celular/src/extrato.js`: mude nos dois. `celular/testes/financas.test.js` compara os dois lados.
 - O patrimônio também vai: os lugares e bens (`money_place`), o que entrou, saiu ou passou a valer (`money_move`) e a descrição e o lugar de cada valor das metas. As regras ficam em `worth_service.py` e se repetem em `celular/src/patrimonio.js`. Um aparelho com a versão anterior guarda o que não conhece e mostra depois de atualizar. As taxas do Banco Central não são sincronizadas: cada aparelho busca as suas.
 - Também sincronizam as notas (`note`). No computador, `taskfy/core/shared_notes.py` compara a pasta de notas com a tabela `notes` antes de cada troca e grava na pasta o que chegou depois dela. O `uid` vem do caminho em minúsculas. `hash` são 12 dígitos do SHA-256 do texto, e `before` guarda os das últimas 200 versões. Se uma nota chega e o `hash` da que está aqui não aparece no `before` dela, as duas foram mudadas sem se conhecer: a daqui vira outra nota, com um nome que todo aparelho calcula igual. Apagar só marca `deleted_at` e esvazia o texto, então escrever em um aparelho vale mais que apagar em outro. As contas se repetem em `celular/src/versoes.js`: mude nos dois. `celular/testes/notas.test.js` compara os dois lados. Imagens e outros anexos não sincronizam.
-- Um título lido no site espera o repositório dele chegar. As senhas dos repositórios não sincronizam.
+- Um título lido no site espera o repositório dele chegar. As senhas dos repositórios só passam pelas [contas](#contas-de-um-aparelho-para-outro).
+- A foto do perfil (`photo`) é um JPEG de até 384 pixels em base64, sem os dados da câmera. Vazio é sem foto, e nulo é de uma versão que ainda não a enviava. O nível não sincroniza: cada aparelho calcula o seu com os mesmos dados, em `gamification_service.py` e `celular/src/perfil.js`. Mude nos dois.
 - Não sincronizam: configurações, senhas, imagens de tarefas, notas de livros, ligações entre tarefa e livro, fila de música e séries lidas de uma pasta.
 - O progresso de leitura pertence ao conteúdo do arquivo e espera o arquivo chegar.
 - Restaurar um backup conta como uma edição: o que foi restaurado vale para o grupo todo.
@@ -68,6 +69,33 @@ A identidade e as senhas ficam em `secrets`, fora do backup. No Windows, a chave
 ```json
 {"uid": "32 dígitos hexadecimais", "kind": "task", "version": "ms-contador-aparelho", "deleted": false, "data": {}}
 ```
+
+## Contas de um aparelho para outro
+
+Uma conta conectada em um computador pode passar para os outros aparelhos da mesma pessoa. O computador está em `taskfy/link/accounts.py`, e o celular em `celular/src/contas.js`. Só vai com dois cliques: **Passar contas** no computador que tem as contas (ou a caixa no aviso de entrada de um aparelho novo, que vem desmarcada) e **Receber** no outro. Depois disso, o que for conectado ou trocado lá também passa, na sincronização, no máximo uma vez por minuto.
+
+- `GET /contas`: a lista, com `id`, `name`, `sign_in` (falta entrar) e `mark`, que muda quando a conta muda. Nenhuma senha vai na lista. Responde 403 enquanto a pessoa não permitiu aquele aparelho.
+- `POST /contas/receber` (`{"ids": ["github"]}`): os valores do que foi pedido. Responde 409 enquanto a senha do par ainda é conhecida pelo aparelho que apresentou os dois.
+
+| Conta | O que passa | Por quê |
+| --- | --- | --- |
+| GitHub, Steam, Gemini, Hermes, Home Assistant, navios da Noruega, repositórios de leitura, Jellyfin | Tudo | É uma chave ou senha da própria pessoa, e funciona em mais de um aparelho |
+| Spotify | Só o Client ID | O Spotify [pode trocar o acesso ao renovar](https://developer.spotify.com/documentation/web-api/tutorials/refreshing-tokens), e o antigo deixa de valer: dois aparelhos com o mesmo acesso se derrubariam |
+| Google | Só o cadastro do aplicativo, entre computadores | O Google [pede um cadastro para cada plataforma](https://developers.google.com/identity/protocols/oauth2/policies). Cada aparelho entra uma vez |
+| Discord | Só o Application ID | O Discord autoriza em cada computador, com um clique |
+| Claude e os outros agentes com plano | Nada | A Anthropic [não deixa outro programa guardar nem repassar o login do plano](https://code.claude.com/docs/en/legal-and-compliance). O celular usa o plano pelo computador |
+| OBS | Nada | A senha é do OBS de cada computador |
+
+Regras que valem nos dois lados:
+
+- O que a pessoa conectou no aparelho nunca é trocado, e o que ela desconectou nele não volta sozinho.
+- Uma conta recebida não é oferecida adiante. Quem passa é só o aparelho em que ela foi conectada.
+- A senha de um repositório ou servidor só entra se o endereço dele já está na lista do aparelho.
+- O Hermes só passa com um endereço `https`.
+- Remover um aparelho ou conectar de novo apaga a permissão e a escolha. O que ele já recebeu continua nele: para cortar de vez, troque a chave no site do serviço. O Taskfy avisa disso ao remover.
+- O celular recebe GitHub, o Client ID do Spotify, repositórios e Jellyfin, e usa o resto pelo computador. As contas conectadas no celular não vão para o computador.
+
+No Windows as senhas ficam em `secrets`, presas ao usuário do Windows. No Android elas são cifradas por uma chave do Android Keystore (`Cofre.java`), que não sai do celular. `tests/test_accounts.py` e `celular/testes/contas.test.js` conferem tudo isso com contas inventadas.
 
 ## Arquivos
 
@@ -107,7 +135,7 @@ Endereços de `taskfy/ui/control_remote.py`. Todos respondem 403 até a pessoa l
 
 - Steam, papel de parede e Spotify (`taskfy/ui/leisure_remote.py`): `GET` e `POST /controle/jogos` (`play`, `install`, `store`), `GET` e `POST /controle/papeis` (`use`, `random`, `start` e os comandos do programa), `POST /controle/figuras` com até 24 capas por pedido, `GET` e `POST /controle/spotify` e `POST /controle/spotify/lista`. Só telas com botões podem usar os endereços do Spotify, nunca o agente nem a voz.
 - Rotinas (`taskfy/ui/routine_remote.py`): `GET /controle/rotinas` responde `{"routines": [{id, name, icon, programs, volume, wallpaper, summary}]}`. `GET /controle/rotinas/opcoes` traz os programas, os papéis de parede, os desenhos e os modelos. `POST /controle/rotinas` com `run` responde `{"problems": [...]}`, com o que não funcionou, e pode levar uns 12 segundos se o Wallpaper Engine estiver fechado. `save` e `remove` respondem a lista nova. `save` só aceita `id` do que este computador ofereceu, nunca um caminho ou um comando. As rotinas ficam em cada computador e não são sincronizadas, porque os programas são dele. Os passos do Discord, do OBS e da casa são `mic` (`mute`, `unmute` ou vazio), `scene`, `record` (`start`, `stop` ou vazio) e `home` (`[{id, on}]`). Um aparelho antigo não envia esses campos, e o que estava salvo continua. As opções trazem `obs`, `scenes`, `discord` e `home`.
-- Discord, OBS e casa (`taskfy/ui/live_remote.py`): `GET` e `POST /controle/transmissao` (`action`: `mic_mute`, `scene`, `record` ou `obs_mute` com `name`; e `value`), `GET` e `POST /controle/casa` (`id`, `on`). Pedem a permissão de controlar o computador. Senhas e tokens nunca saem do computador, e conectar só é possível nele.
+- Discord, OBS e casa (`taskfy/ui/live_remote.py`): `GET` e `POST /controle/transmissao` (`action`: `mic_mute`, `scene`, `record` ou `obs_mute` com `name`; e `value`), `GET` e `POST /controle/casa` (`id`, `on`). Pedem a permissão de controlar o computador. Por aqui nenhuma senha sai do computador, e conectar só é possível nele.
 
 As funções das janelas ficam em `taskfy/integrations/system/desktop.py` e servem a qualquer parte do programa, fora da thread da interface: `list_windows()`, `focus_window(id)`, `minimize_window(id)` e `close_window(id)`, que devolve falso se a janela continuou aberta.
 - `restart` e `shutdown` esperam 30 segundos. Dá para cancelar pelo aparelho ou no próprio computador. Programas com algo por salvar podem impedir o desligamento, porque o Taskfy não força o fechamento.

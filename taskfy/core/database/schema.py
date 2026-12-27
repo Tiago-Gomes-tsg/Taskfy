@@ -800,6 +800,8 @@ DEFAULT_TEMPLATES = [
 
 # Added after the table first existed: (table, column, type).
 NEW_COLUMNS = (
+    # A small JPEG in base64, for the other devices. NULL before this existed, and empty when the person has no photo.
+    ("local_profile", "photo", "TEXT"),
     ("gym_exercises", "notes", "TEXT NOT NULL DEFAULT ''"),
     ("gym_exercises", "rest_max", "INTEGER NOT NULL DEFAULT 0"),
     ("gym_exercises", "drawing", "TEXT NOT NULL DEFAULT ''"),

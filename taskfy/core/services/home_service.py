@@ -48,6 +48,10 @@ class HomeService:
         found = home_assistant.ask(address, token, "GET", "")
         if not isinstance(found, dict) or "message" not in found:
             raise ValidationError("Quem respondeu neste endereço não é o Home Assistant.")
+        self.keep(address, token)
+
+    def keep(self, address: str, token: str) -> None:
+        address = home_assistant.clean_address(address)
         self.settings.set_secret_of(TOKEN, address, token)
         self.settings.set(ADDRESS, address)
 

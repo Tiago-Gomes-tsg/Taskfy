@@ -116,6 +116,7 @@ Fora do próprio PC, toda varredura pede que você confirme que pode testar o al
 - O celular funciona sozinho: agente, globo, Spotify, estudos, treinos, finanças, GitHub e arquivos não precisam do computador ligado. O que mudar é igualado quando os dois se encontram.
 - Escolha no celular o que copiar do computador, como livros e músicas, para abrir com ele desligado.
 - Fora de casa, funciona com o Tailscale. Veja o [passo a passo](usar-fora-de-casa.md).
+- Conta em todos os aparelhos: nome e foto iguais no computador e no celular, e o nível em cada um. As contas conectadas em um computador passam para os outros aparelhos com dois cliques, Passar contas nele e Receber no outro. Spotify, Google e Discord ainda pedem para entrar uma vez em cada aparelho, e o plano do Claude não passa. Veja [o que passa e por quê](conexao-entre-aparelhos.md#contas-de-um-aparelho-para-outro).
 
 **Agente**
 - Converse com o Claude Code usando a sua assinatura, com as suas skills e plugins, ou com o Hermes e o modelo que você escolher. Codex (GPT) e Grok também se conectam.

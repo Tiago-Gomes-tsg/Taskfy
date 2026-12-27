@@ -11,14 +11,18 @@ const listeners = new Set()
 let running = null
 let again = false
 
+/** Chamadas com cada computador que acabou de sincronizar. */
+export const afterSync = new Set()
 export const onStatus = (listener) => listeners.add(listener)
 /** `files`: os arquivos deste celular mudaram. */
 const tell = (files = false) => listeners.forEach((listener) => listener(files))
 
+export const changed = () => tell()
+
 export const peers = () => dados.get('peers', [])
 export const isOnline = (id) => Date.now() - (online.get(id) ?? 0) < 90_000
 /** O que as telas mostram sobre os aparelhos. */
-export const summary = () => JSON.stringify([peers().map((peer) => [peer.id, peer.name, peer.problem, peer.library, isOnline(peer.id)]), takenOut().map((item) => item.at)])
+export const summary = () => JSON.stringify([peers().map((peer) => [peer.id, peer.name, peer.problem, peer.library, isOnline(peer.id)]), takenOut().map((item) => item.at), dados.get('accounts'), dados.get('perfil')])
 export const syncing = () => Boolean(running)
 export const deviceName = () => dados.get('name', 'Meu celular')
 
@@ -386,6 +390,7 @@ async function syncWith(id) {
     if (!changes.more && !answer.more) break
   }
   await makePrivate(id)
+  for (const work of afterSync) await work(id)
   if (!answer.library_known) await ask(id, 'POST', '/library', { files, version })
   if (peers().find((item) => item.id === id)?.library !== answer.library) {
     const { files: theirs } = await ask(id, 'GET', '/library')

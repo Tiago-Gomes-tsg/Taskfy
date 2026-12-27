@@ -109,9 +109,7 @@ class AnimeService:
         found = jellyfin.titles(session, self._device())
         if not found:
             raise ValidationError("Este servidor não tem séries nem filmes para este usuário.")
-        self.settings.set_secret(
-            _secret_name(server), json.dumps({"user_id": session.user_id, "token": session.token, "server": server})
-        )
+        self.keep_session(server, session.user_id, session.token)
         added = []
         for title in found:
             key = f"{server}#{title.id}"
@@ -167,9 +165,9 @@ class AnimeService:
         self.anime.delete(series_id)
         if series.kind == "jellyfin":
             server = series.url.split("#")[0]
-            if server not in self._servers():
+            if server not in self.servers():
                 self.settings.delete_secret(_secret_name(server))
-                if not any(_old_secret_name(other) == _old_secret_name(server) for other in self._servers()):
+                if not any(_old_secret_name(other) == _old_secret_name(server) for other in self.servers()):
                     self.settings.delete_secret(_old_secret_name(server))
 
     def cover(self, series: AnimeSeries) -> bytes:
@@ -195,7 +193,7 @@ class AnimeService:
         elif series.kind == "jellyfin":
             self._check_online()
             server, item_id = series.url.split("#", 1)
-            found = jellyfin.episodes(self._session(server), item_id, self._device())
+            found = jellyfin.episodes(self.session(server), item_id, self._device())
             if found:  # a movie has none
                 self.anime.save_episodes(
                     series_id,
@@ -223,7 +221,7 @@ class AnimeService:
             return Target(True, episode.address)
         self._check_online()
         if series.kind == "jellyfin":
-            return Target(True, jellyfin.stream_url(self._session(series.url.split("#")[0]), episode.address))
+            return Target(True, jellyfin.stream_url(self.session(series.url.split("#")[0]), episode.address))
         if series.kind == "service":
             return Target(False, series.url)
         kind, value = series.url.removeprefix("youtube:").split(":", 1)
@@ -273,17 +271,20 @@ class AnimeService:
             raise NotFoundError("Este episódio não está mais na lista.")
         return episode
 
-    def _session(self, server: str) -> jellyfin.Session:
+    def session(self, server: str) -> jellyfin.Session:
         saved = json.loads(self.settings.get_secret(_secret_name(server)) or "{}")
         if not saved and not any(
-            other != server and _old_secret_name(other) == _old_secret_name(server) for other in self._servers()
+            other != server and _old_secret_name(other) == _old_secret_name(server) for other in self.servers()
         ):
             saved = json.loads(self.settings.get_secret(_old_secret_name(server)) or "{}")
         if not saved or saved.get("server", server) != server:
             raise ValidationError("Entre de novo no servidor: cole o endereço dele com o usuário e a senha.")
         return jellyfin.Session(server, user_id=saved["user_id"], token=saved["token"])
 
-    def _servers(self) -> set[str]:
+    def keep_session(self, server: str, user_id: str, token: str) -> None:
+        self.settings.set_secret(_secret_name(server), json.dumps({"user_id": user_id, "token": token, "server": server}))
+
+    def servers(self) -> set[str]:
         return {item.url.split("#")[0] for item in self.anime.list_all() if item.kind == "jellyfin"}
 
     def _device(self) -> str:

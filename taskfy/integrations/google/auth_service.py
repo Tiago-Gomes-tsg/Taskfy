@@ -18,6 +18,7 @@ from taskfy.core.errors import (
     ValidationError,
 )
 from taskfy.core.security import windows_lock
+from taskfy.core.security.secrets import write_private
 from taskfy.core.services.settings_service import SettingsService
 from taskfy.integrations.sign_in import ask_browser
 
@@ -104,6 +105,16 @@ class GoogleAuthService:
         if not isinstance(client, dict) or not client.get("client_id"):
             raise ValidationError("Este JSON não é de um cliente do tipo App para computador. Crie um desse tipo e baixe o JSON.")
         return {"client_id": str(client["client_id"]), "client_secret": str(client.get("client_secret") or "")}
+
+    def client(self) -> dict[str, str] | None:
+        """The registration of the app of the person. It opens no account without a sign in."""
+        path = self.client_secret_file()
+        return self._read_client(path) if path else None
+
+    def keep_client(self, client_id: str, client_secret: str) -> None:
+        target = self.secrets_dir / "google-oauth-client.json"
+        write_private(target, json.dumps({"installed": {"client_id": client_id, "client_secret": client_secret}}).encode())
+        self.settings.set("google.client_secret_path", str(target))
 
     def changed(self) -> None:
         """Something here changed, in this program or in the one that serves the agents. The summary looks again."""

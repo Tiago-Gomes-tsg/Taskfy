@@ -119,6 +119,7 @@ class LinkService:
         self.routes.add("POST", "/files/<sha256>", self._serve_upload)
 
         self._listeners: list[Callable[[str], None]] = []
+        self.after_sync: list[Callable[[str], None]] = []  # Called with the computer that has just synced.
         self._server: LinkServer | None = None
         self._beacon: discovery.Beacon | None = None
         self._wake = threading.Event()
@@ -177,6 +178,9 @@ class LinkService:
     def listen(self, listener: Callable[[str], None]) -> None:
         """Be told when "devices", "data" or "library" change, or a device asks to enter ("knock"). It is called from other threads."""
         self._listeners.append(listener)
+
+    def tell(self, subject: str) -> None:
+        self._tell(subject)
 
     def _tell(self, subject: str) -> None:
         for listener in list(self._listeners):
@@ -270,6 +274,11 @@ class LinkService:
         with self._secrets_lock:
             own = self._secret(TOKENS).get(device_id, [])
             return [*own, *self._secret(MET).get(device_id, {}).values()]
+
+    def only_us(self, device_id: str) -> bool:
+        """Whether nobody else knows a password of this device."""
+        tokens = self._tokens(device_id)
+        return bool(tokens) and all(token.startswith(PRIVATE) for token in tokens)
 
     def _add_token(self, device_id: str, token: str, *, replace: bool = False) -> None:
         with self._secrets_lock:
@@ -786,6 +795,8 @@ class LinkService:
             )
             self._library_versions[device_id] = answer["library"]
             self._tell("library")
+        for work in self.after_sync:
+            work(device_id)
 
     def _serve_sync(self, request: Request) -> dict:
         data = request.json()

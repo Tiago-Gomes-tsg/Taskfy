@@ -3,6 +3,7 @@ import ready from '../../../taskfy/resources/academia.json'
 import * as academia from '../academia.js'
 import * as conquistas from '../conquistas.js'
 import * as dados from '../dados.js'
+import { small } from '../foto.js'
 import { button, card, chips, confirm, count, empty, field, h, icon, iconButton, input, row, select, sheet, textarea, toast, warn } from '../tela.js'
 import { dayKey, formatDay } from '../tempo.js'
 import { achievementList, newsCard } from './conquistas.js'
@@ -402,19 +403,6 @@ function photoPicker(picture) {
   }
   show(picture)
   return { element, value: () => current }
-}
-
-/** Um JPEG pequeno, que reconhece o aparelho e viaja rápido para o computador. */
-async function small(file) {
-  const picture = await createImageBitmap(file)
-  const scale = Math.min(1, 720 / Math.max(picture.width, picture.height))
-  const canvas = h('canvas', { width: Math.max(1, Math.round(picture.width * scale)), height: Math.max(1, Math.round(picture.height * scale)) })
-  const context = canvas.getContext('2d')
-  context.fillStyle = '#fff' // Onde a imagem era transparente.
-  context.fillRect(0, 0, canvas.width, canvas.height)
-  context.drawImage(picture, 0, 0, canvas.width, canvas.height)
-  picture.close()
-  return [0.8, 0.6, 0.4].map((quality) => canvas.toDataURL('image/jpeg', quality)).find((text) => text.length < 400_000) ?? null
 }
 
 /** Os campos de uma série, com botões grandes para ajustar sem abrir o teclado. */

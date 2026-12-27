@@ -4,14 +4,17 @@ import * as aparencia from '../aparencia.js'
 import * as chamada from '../chamada.js'
 import * as companhia from '../companhia.js'
 import * as conexao from '../conexao.js'
+import * as contas from '../contas.js'
 import * as dados from '../dados.js'
 import * as google from '../google.js'
+import * as perfil from '../perfil.js'
 import * as persona from '../persona.js'
 import * as ligacao from '../ligacao.js'
 import { ponte } from '../ponte.js'
 import { button, count, field, h, icon, input, row, select, sheet, warn } from '../tela.js'
 import { isPublic, PHONE_APP, RELEASES, version } from '../versao.js'
 import * as voz from '../voz/voz.js'
+import * as conta from './conta.js'
 
 export const title = 'Mais'
 export const actions = () => version && button(`Versão ${version}`, about)
@@ -27,11 +30,13 @@ function about() {
 
 export function render(place) {
   const go = (page) => () => { location.hash = `#/${page}` }
+  const newOffer = contas.offers().find((offer) => offer.wanted === null)
   const linked = conexao.peers().length
   const computers = conexao.peers().filter((peer) => peer.port)
   // Com mais de um computador, a página de controle deixa escolher.
   const remote = go(computers.length === 1 ? `aovivo/${computers[0].id}` : 'controle')
   place.append(...[
+    h('div', { class: 'lista' }, row({ picture: conta.avatar(), title: perfil.name() || 'Sua conta', detail: newOffer ? `${newOffer.peer.name} pode passar as suas contas` : conta.describe(), onclick: go('conta') })),
     h('div', { class: 'lista' },
       row({ name: 'agent', title: 'Agente', detail: `Converse com a ${persona.name()}, daqui ou do computador`, onclick: go('agente') }),
       row({ name: 'tv', title: 'Tela do computador', detail: 'Veja e use com o dedo, o mouse e o teclado', onclick: remote }),

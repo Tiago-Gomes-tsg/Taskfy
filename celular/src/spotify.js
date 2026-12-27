@@ -1,5 +1,6 @@
 // O Spotify direto deste celular, sem o computador. Responde como taskfy/ui/leisure_remote.py, para a tela ser a mesma.
 // As regras do Spotify: só botões controlam, nunca IA nem voz; nada é calculado a partir do que foi ouvido; desconectar apaga tudo.
+import * as dados from './dados.js'
 import { secret, setSecret } from './internet.js'
 import { ponte } from './ponte.js'
 
@@ -13,7 +14,9 @@ const SCOPES = 'user-read-playback-state user-modify-playback-state user-read-cu
 const AGAIN = 'O acesso ao Spotify venceu ou foi retirado. Conecte de novo.'
 
 /** Vem de .env.local, que não vai para o repositório. Sem ele, a pessoa cola o dela. */
-export const ownClient = import.meta.env?.VITE_SPOTIFY_ID ?? ''
+const ownClient = import.meta.env?.VITE_SPOTIFY_ID ?? ''
+/** O que veio de um computador da pessoa vale antes. Ele só diz qual é o app, e não abre a conta. */
+export const client = () => dados.get('spotify-client') ?? ownClient
 export const connected = () => Boolean(secret(NAME))
 let liked = { uri: '', value: false }
 let waitUntil = 0
@@ -46,16 +49,16 @@ async function askToken(fields, before = {}) {
 }
 
 /** Abre o site do Spotify e espera a pessoa aceitar. A senha só é digitada lá. */
-export async function connect(client = ownClient) {
-  client = client.trim()
-  if (!/^[0-9a-f]{32}$/i.test(client)) throw new Error('O Client ID tem 32 letras e números. Ele aparece na página do seu app no Spotify.')
+export async function connect(id = client()) {
+  id = id.trim()
+  if (!/^[0-9a-f]{32}$/i.test(id)) throw new Error('O Client ID tem 32 letras e números. Ele aparece na página do seu app no Spotify.')
   const [verifier, state] = [random(64), random(24)]
   const challenge = base64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))))
-  const query = new URLSearchParams({ client_id: client, response_type: 'code', state, scope: SCOPES, code_challenge_method: 'S256', code_challenge: challenge })
+  const query = new URLSearchParams({ client_id: id, response_type: 'code', state, scope: SCOPES, code_challenge_method: 'S256', code_challenge: challenge })
   const url = `https://accounts.spotify.com/authorize?${query}&redirect_uri=${encodeURIComponent('http://127.0.0.1:')}{port}${encodeURIComponent('/callback')}`
   const { code, port } = await ponte.signIn({ url, state, port: PORT })
   if (!code) throw new Error('O acesso não foi aceito no site do Spotify.')
-  await setSecret(NAME, await askToken({ grant_type: 'authorization_code', code, redirect_uri: `http://127.0.0.1:${port}/callback`, client_id: client, code_verifier: verifier }))
+  await setSecret(NAME, await askToken({ grant_type: 'authorization_code', code, redirect_uri: `http://127.0.0.1:${port}/callback`, client_id: id, code_verifier: verifier }))
 }
 
 /** Uma renovação por vez: cada uma troca a chave que a próxima usaria. */

@@ -147,6 +147,7 @@ class DevicesPage(QWidget):
         super().__init__(parent)
         self.link = services.link
         self.settings = services.settings_service
+        self.accounts = services.accounts
         root = page_layout(self, "Aparelhos")
         scroll, content = scroll_column()
         content.setSpacing(12)
@@ -169,6 +170,18 @@ class DevicesPage(QWidget):
         content.addWidget(
             card("Meus aparelhos", self.list, row(self.connect_button, self.join_button, 1))[0]
         )
+
+        self.offers = QVBoxLayout()
+        self.offers.setSpacing(10)
+        self.offers_card = card(
+            "Suas contas em outro computador",
+            label(
+                "Os acessos vêm direto do outro computador, cifrados, e ficam no cofre do seu usuário do Windows. Receba só "
+                "se este usuário do Windows é seu: quem usar o mesmo usuário também usa as contas."
+            ),
+            self.offers,
+        )[0]
+        content.addWidget(self.offers_card)
 
         content.addWidget(self._phone_app())
 
@@ -289,9 +302,11 @@ class DevicesPage(QWidget):
             texts = QVBoxLayout()
             texts.setSpacing(1)
             texts.addWidget(ElidedLabel(device.name, "TaskTitle"))
-            texts.addWidget(label(f"{kind}. {state}", wrap=False))
+            gives = self.accounts.gives_to(device.device_id)
+            texts.addWidget(label(f"{kind}. {state}{'. Recebe as suas contas' if gives else ''}", wrap=False))
             line = row(
                 texts,
+                self._accounts_button(device, gives),
                 *self._computer_buttons(device),
                 button("Remover", lambda d=device: self.confirm_remove(d), "delete", danger=True),
             )
@@ -301,6 +316,8 @@ class DevicesPage(QWidget):
             self.list.addWidget(
                 label("Nenhum aparelho conectado ainda. Só entra quem você permitir aqui ou quem usar um código gerado aqui.")
             )
+
+        self._show_offers({device.device_id: device.name for device in devices})
 
         for gone in self.link.taken_out():
             texts = QVBoxLayout()
@@ -321,6 +338,86 @@ class DevicesPage(QWidget):
             line = row(ElidedLabel(str(folder), ""), remove)
             line.setStretch(0, 1)
             self.folders.addLayout(line)
+
+    def _accounts_button(self, device, gives: bool) -> QWidget:
+        if gives:
+            return button("Parar de passar contas", lambda: self.stop_giving(device))
+        return button("Passar contas", lambda: self.offer_accounts(device))
+
+    def offer_accounts(self, device) -> None:
+        """Only this click lets the device take them. It also has to say yes there."""
+        names = self.accounts.names()
+        what = f"Hoje são: {', '.join(names)}. " if names else "Ainda não há nenhuma conectada aqui. "
+
+        def give() -> None:
+            try:
+                self.accounts.give_to(device.device_id, True)
+            except TaskfyError as exc:
+                toast(self, str(exc))
+            else:
+                toast(self, f"Agora aceite em {device.name}, em Aparelhos.")
+            self.refresh()
+
+        confirm(
+            self,
+            f"Passar suas contas para {device.name}?",
+            f"{what}As que você conectar depois também vão. Quem estiver com esse aparelho poderá usar as contas, então só passe "
+            "para um aparelho seu. No Google, no Spotify e no Discord ainda falta entrar uma vez nele. O login do Claude não vai.",
+            "Passar",
+            give,
+        )
+
+    def stop_giving(self, device) -> None:
+        self.accounts.give_to(device.device_id, False)
+        given = self.accounts.given_to(device.device_id)
+        toast(self, "As próximas contas não vão mais." + (" As que ele já recebeu continuam nele." if given else ""))
+        self.refresh()
+
+    def _show_offers(self, names: dict[str, str]) -> None:
+        clear_layout(self.offers)
+        for device_id, accounts in self.accounts.offers():
+            line = row(
+                label(f"{names.get(device_id, 'Outro computador')} pode passar: {', '.join(accounts)}."),
+                button("Agora não", lambda key=device_id: self.refuse_accounts(key)),
+                button("Receber", lambda key=device_id: self.take_accounts(key), "check", primary=True),
+            )
+            line.setStretch(0, 1)
+            self.offers.addLayout(line)
+        for device_id, name in names.items():
+            if self.accounts.takes_from(device_id):
+                line = row(
+                    label(f"Este computador recebe as contas de {name}."),
+                    button("Parar de receber", lambda key=device_id: self.refuse_accounts(key)),
+                )
+                line.setStretch(0, 1)
+                self.offers.addLayout(line)
+            elif self.accounts.refused(device_id):
+                line = row(
+                    label(f"As contas de {name} não vêm para cá."),
+                    button("Receber", lambda key=device_id: self.take_accounts(key)),
+                )
+                line.setStretch(0, 1)
+                self.offers.addLayout(line)
+        if missing := self.accounts.missing_sign_in():
+            pages = {"google": "google", "spotify": "spotify", "discord": "live"}
+            line = row(
+                label("Falta só entrar uma vez neste computador:"),
+                *(button(name, lambda key=key: self.navigate_requested.emit(pages[key])) for key, name in missing),
+            )
+            line.setStretch(0, 1)
+            self.offers.addLayout(line)
+        self.offers_card.setVisible(self.offers.count() > 0)
+
+    def refuse_accounts(self, device_id: str) -> None:
+        self.accounts.stop_taking(device_id)
+        self.refresh()
+
+    def take_accounts(self, device_id: str) -> None:
+        def done(names: list[str]) -> None:
+            toast(self, f"Recebido: {', '.join(names)}." if names else "Nada novo para receber agora.")
+            self.refresh()
+
+        run_busy(self, "Recebendo as contas...", lambda: self.accounts.answer_offer(device_id, True), done, "Não foi possível receber.")
 
     def _computer_buttons(self, device) -> list[QWidget]:
         if not device.port:
@@ -411,6 +508,8 @@ class DevicesPage(QWidget):
                 overlay.close()
                 toast(self, f"{new[0].name} foi conectado.")
                 self.refresh()
+                if self.accounts.names():
+                    self.offer_accounts(new[0])
             elif not self.link.desk.is_open():
                 watch.stop()
                 overlay.close()
@@ -502,6 +601,8 @@ class DevicesPage(QWidget):
             "Ele deixa de entrar neste computador agora, e nos outros assim que eles sincronizarem. "
             "O que já foi copiado para ele continua lá."
         )
+        if given := self.accounts.given_to(device.device_id):
+            text += f" Ele recebeu acesso a: {', '.join(given)}. Se ele foi perdido, troque também esses acessos no site de cada um."
         if brought:
             text += " Os aparelhos abaixo entraram no grupo por meio dele. Marque os que você não reconhece, para saírem juntos."
         elif self.link.has_unknown_origin():

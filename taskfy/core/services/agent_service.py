@@ -653,6 +653,9 @@ class AgentService:
             "has_key": "sim" if self._hermes_key(self.settings.get("agent.hermes.address") or OPENROUTER) else "",
         }
 
+    def hermes_key(self) -> str:
+        return self._hermes_key(self.hermes_settings()["address"])
+
     def _hermes_key(self, address: str) -> str:
         return self.settings.get_secret_of(HERMES_KEY, address)
 

@@ -75,7 +75,7 @@ function add() {
     location.hash = `#/ler/${await uidOf(url)}`
   }
   const panel = sheet('Adicionar repositório', field('Endereço', address, 'O link OPDS do site ou do seu servidor, como Komga, Kavita ou Calibre.'),
-    field('Nome (opcional)', name), field('Usuário (se o servidor pedir)', username), field('Senha', password, 'A senha fica só neste celular.'),
+    field('Nome (opcional)', name), field('Usuário (se o servidor pedir)', username), field('Senha', password, 'A senha fica no cofre deste celular.'),
     button('Adicionar', save, { kind: 'primary', class: 'btn btn-primary w-100' }))
 }
 
@@ -94,7 +94,7 @@ function options(repository) {
 
 function askPassword(repository) {
   const password = input({ type: 'password', autocomplete: 'off' })
-  const panel = sheet('Senha do repositório', field(`Senha de ${repository.username}`, password, `Ela fica só neste celular e vai para ${repository.url}`),
+  const panel = sheet('Senha do repositório', field(`Senha de ${repository.username}`, password, `Ela fica no cofre deste celular e só vai para ${repository.url}`),
     button('Guardar', async () => {
       await setSecret(`repository:${repository.url}`, password.value)
       panel.close()
@@ -109,7 +109,7 @@ export function loginOf(repository) {
 
 async function renderFeed(place, repository, index) {
   if (repository.username && secret(`repository:${repository.url}`) === undefined) {
-    return void place.append(empty('shield', 'Falta a senha', 'As senhas não passam de um aparelho para outro. Digite a deste repositório uma vez aqui.', button('Digitar a senha', () => askPassword(repository), { kind: 'primary' })))
+    return void place.append(empty('shield', 'Falta a senha', 'Receba as contas do computador em Mais, na sua conta, ou digite a senha deste repositório aqui.', button('Digitar a senha', () => askPassword(repository), { kind: 'primary' })))
   }
   const login = loginOf(repository)
   const page = opened[index] ?? { url: repository.url }

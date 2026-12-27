@@ -92,6 +92,10 @@ LEFT_OUT = {
         "apaga conversas inteiras": "delete_project delete_thread",
     },
     "backup_service": {"troca todos os dados de uma vez": "restore_backup", "roda sozinho": "create_daily_copy"},
+    "accounts": {
+        "passa senhas de um aparelho para outro":
+            "answer_offer give_to given_to gives_to look missing_sign_in names offers promise refused stop_taking takes_from",
+    },
     "body_service": {"dados do corpo não vão para a IA": "history remove save"},
     "discord_service": {"conecta uma conta": "client_id close configured connect disconnect"},
     "evolution": {
@@ -104,13 +108,13 @@ LEFT_OUT = {
         "conecta uma conta": "call can changed configure_client_secret connect connected_email disconnect has_client_secret is_connected parts",
     },
     "google_drive": {"manda todos os dados para fora": "available upload_backup"},
-    "home_service": {"conecta uma conta": "address connect disconnect"},
+    "home_service": {"conecta uma conta": "address connect disconnect keep"},
     "link": {
         "decide quais aparelhos entram e o que a IA vê":
             "answer_knock ask_to_join chosen_folders enabled invitation join keep_out nearby open_code remove_device set_enabled share_folder "
             "taken_out unshare_folder",
         "funciona por baixo das telas":
-            "ask bring_back brought_by fetch_file has_unknown_origin listen received refresh_soon request running saw scan_library start stop stream_url",
+            "ask bring_back brought_by fetch_file has_unknown_origin listen received refresh_soon request running saw scan_library start stop stream_url tell",
     },
     "material_service": {
         "é a marca Só para mim": "set_for_ai",
@@ -152,7 +156,7 @@ LEFT_OUT = {
 # Reached in another way, or only what the screen shows.
 NOT_ASKED = {
     "achievement_service": "fresh",
-    "anime_service": "add_folder cover save_position source_page target",  # `add` takes a folder too.
+    "anime_service": "add_folder cover save_position servers session source_page target",  # `add` takes a folder too.
     "book_service": "add_file extract_preview last_read sync_library",
     "briefing_service": "greeting text",
     "care_service": "change history volumes warn_limit watch",
