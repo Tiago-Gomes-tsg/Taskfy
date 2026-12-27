@@ -112,6 +112,8 @@ pip install -e ".[build]"
 pyinstaller packaging\pyinstaller_taskfy.spec --clean --noconfirm
 ```
 
+Para lançar uma versão, escreva as novidades em `docs/versoes/X.Y.Z.md` e envie a etiqueta `vX.Y.Z`. O GitHub monta o executável, abre uma vez com um perfil vazio e publica.
+
 ## Licença
 
 O código do Taskfy tem a [licença MIT](LICENSE). O executável leva bibliotecas de outros projetos, como o Qt (LGPL 3.0): veja [as licenças](docs/licencas.md).
