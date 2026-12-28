@@ -20,6 +20,7 @@ import * as agente from './telas/agente.js'
 import * as agentes from './telas/agentes.js'
 import * as mundo from './telas/mundo.js'
 import * as musica from './telas/musica.js'
+import * as bases from './telas/bases.js'
 import * as notas from './telas/notas.js'
 import * as anime from './telas/anime.js'
 import * as assistir from './telas/assistir.js'
@@ -68,7 +69,7 @@ import * as github from './telas/github.js'
 // Cada tela tem title, tab (aba acesa), render(lugar, ...partes do endereço) e, se quiser,
 // parent (para onde o voltar vai), actions, full (sem a barra de baixo) e still (não se redesenha sozinha).
 const views = {
-  academia, agenda, financas, github, hoje, tarefas, estudar, arquivos, mais, mundo, musica, notas, anime, assistir, aparelhos, aula, cadernos, deveres, materiais, premios, calendario, categorias, ferramentas, foco, leitor, ler, lixeira,
+  academia, agenda, financas, github, hoje, tarefas, estudar, arquivos, mais, mundo, musica, notas, anime, assistir, aparelhos, aula, cadernos, deveres, materiais, bases, premios, calendario, categorias, ferramentas, foco, leitor, ler, lixeira,
   avisos: avisosTela, conta, cronograma: cronogramaTela, ligacao: ligacaoTela, relatorio, revisar, agente, agentes, conversa, plugins, servidores, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify, aovivo, widgets: widgetsTela,
 }
 const tabs = [['hoje', 'Hoje', 'home'], ['tarefas', 'Tarefas', 'tasks'], ['estudar', 'Estudar', 'copy'], ['arquivos', 'Arquivos', 'folder'], ['mais', 'Mais', 'more']]

@@ -1,5 +1,6 @@
 import { fold } from '../adicionar.js'
 import * as dados from '../dados.js'
+import * as mapa from '../mapa.js'
 import { inline, marcacao } from '../marcacao.js'
 import * as notas from '../notas.js'
 import { byName } from '../ordem.js'
@@ -14,16 +15,19 @@ const DEPTH = '\uE000'
 
 export const tab = 'estudar'
 const inFolder = (first) => first === 'pasta'
+const MAP = 'mapa'
 export const parent = (first, ...rest) => {
   const note = notas.one(first)
   if (rest[0] === 'editar') return `notas/${first}`
+  if (first === MAP) return 'notas'
   const folder = note ? notas.folderOf(note.path) : inFolder(first) ? rest.slice(0, -1).join('/') : null
   if (folder === null) return 'estudar'
   return folder ? address(folder) : 'notas'
 }
-export const title = (first, ...rest) => (inFolder(first) ? rest.at(-1) : notas.one(first) ? notas.nameOf(notas.one(first).path) : 'Notas')
+export const title = (first, ...rest) => (first === MAP ? 'Mapa' : inFolder(first) ? rest.at(-1) : notas.one(first) ? notas.nameOf(notas.one(first).path) : 'Notas')
 export const actions = (first, ...rest) => {
   const note = notas.one(first)
+  if (first === MAP) return null
   return note ? iconButton('Opções da nota', 'more', () => menu(note)) : iconButton('Nova nota', 'plus', () => add(inFolder(first) ? rest.join('/') : ''))
 }
 
@@ -35,6 +39,7 @@ let draft = null
 let saving = Promise.resolve()
 
 export function render(place, first, ...rest) {
+  if (first === MAP) return renderMap(place)
   if (inFolder(first)) return renderFolder(place, rest.join('/'))
   const note = notas.one(first)
   if (note) return rest[0] === 'editar' ? renderEditor(place, note) : renderNote(place, note)
@@ -66,9 +71,48 @@ function renderAll(place) {
   let waiting
   box.addEventListener('input', () => { clearTimeout(waiting); waiting = setTimeout(draw, 150) })
   draw()
-  place.append(h('div', { class: 'acoes mt-0 mb-3' }, button('Nota do dia', async () => go(await notas.daily(), true), { icon: 'calendar' }), button('Nova nota', () => add(), { kind: 'primary', icon: 'plus' })),
+  place.append(h('div', { class: 'acoes mt-0 mb-3' }, button('Nota do dia', async () => go(await notas.daily(), true), { icon: 'calendar' }), button('Mapa', () => { location.hash = '#/notas/mapa' }, { icon: 'globe' }), button('Bases', () => { location.hash = '#/bases' }, { icon: 'table' })),
     h('div', { class: 'mb-3' }, box), list)
   return () => clearTimeout(waiting)
+}
+
+// Mapa
+
+let drawn = { key: '' }
+
+/** As notas e as ligações delas. As contas só são refeitas quando algo muda. */
+function drawing() {
+  const [all, pairs] = notas.edges()
+  const key = JSON.stringify([all.map((note) => note.path), pairs])
+  if (key !== drawn.key) drawn = { key, ...mapa.prepare(all, pairs) }
+  return { ...drawn, notes: drawn.notes.map((note) => notas.one(note.uid) ?? note) }
+}
+
+/** O que a pessoa arrastou, só das notas que existem. */
+function mapState() {
+  const kept = dados.get('mapa')
+  const good = (places, size) => Object.fromEntries(Object.entries(places ?? {}).filter(([path, place]) => place?.length === size && place.every(Number.isFinite) && notas.byPath(path)))
+  return { deep: kept?.deep === true, moved: { flat: good(kept?.moved?.flat, 2), globe: good(kept?.moved?.globe, 3) } }
+}
+
+function renderMap(place) {
+  const found = drawing()
+  if (!found.notes.length) return void place.append(empty('globe', 'Ainda não há notas', 'Ligue uma nota à outra escrevendo [[nome da nota]], e elas aparecem aqui.'))
+  const state = mapState()
+  const canvas = h('canvas', { class: 'mapa-notas', role: 'img', 'aria-label': `Mapa de ${count(found.notes.length, 'nota', 'notas')} e ${count(found.pairs.length, 'ligação', 'ligações')}` })
+  const map = mapa.show(canvas, found, state, {
+    special: (note) => note.path.startsWith(`${notas.FOLDER}/`), name: (note) => notas.nameOf(note.path), choose: (note) => go(note.uid),
+    save: () => dados.set('mapa', structuredClone(state)).catch((error) => warn(error.message)),
+  })
+  const kinds = h('div', {})
+  const pick = (kind) => {
+    if (kind) map.use(kind === 'globe')
+    kinds.replaceChildren(chips('Desenho do mapa', [['flat', '2D'], ['globe', '3D']], state.deep ? 'globe' : 'flat', pick))
+  }
+  pick()
+  place.append(h('div', { class: 'mapa-topo' }, kinds, iconButton('Centralizar o mapa', 'center', map.center), button('Organizar', map.organize, { icon: 'restore' })), canvas,
+    h('p', { class: 'dica' }, `Arraste o fundo para mover ou girar, e um ponto para levá-lo. Dois dedos aproximam. Toque abre a nota. A outra cor é a memória da IA.${found.leftOut ? ` Aparecem as ${found.notes.length} mais ligadas; ${found.leftOut} ficaram de fora.` : ''}`))
+  return map.leave
 }
 
 function foldersIn(folder, all) {

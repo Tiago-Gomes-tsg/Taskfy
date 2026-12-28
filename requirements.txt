@@ -10,6 +10,7 @@ google-auth-httplib2>=0.2
 cryptography>=42.0
 python-dotenv>=1.0
 pypdf>=5.0
+PyYAML>=6.0.3
 
 # Análise do computador
 psutil>=6.0

@@ -355,6 +355,7 @@ def qss(t: dict[str, str]) -> str:
     QTableWidget::item, QListWidget::item {{ padding: 6px 8px; }}
     QListWidget::item {{ border-radius: 7px; }}
     QTreeWidget::item {{ padding: 5px 6px; }}
+    QListWidget#BaseCards[cards="true"]::item:!hover:!selected:enabled {{ background: {t['surface_2']}; }}
     QListWidget::item:hover, QTableWidget::item:hover {{ background: {t['surface_3']}; }}
     QTableWidget::item:selected, QListWidget::item:selected {{
         background: {t['primary']};

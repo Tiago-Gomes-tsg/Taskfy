@@ -12,6 +12,7 @@ import * as financas from '../financas.js'
 import * as foco from '../foco.js'
 import * as github from '../github.js'
 import * as google from '../google.js'
+import * as bases from '../bases.js'
 import * as notas from '../notas.js'
 import * as patrimonio from '../patrimonio.js'
 import * as regras from '../regras.js'
@@ -348,9 +349,23 @@ tool('ler_nota', 'read', 'Lê uma nota. Se só uma parte interessa, peça a seç
     return found ? part(found, inicio) : 'A nota está vazia.'
   })
 
-tool('escrever_nota', 'change', 'Cria, completa ou substitui uma nota em Markdown, com links [[assim]].',
+tool('consultar_base', 'read', 'Mostra uma Base: tabela pronta das notas com as propriedades delas, já filtrada. Gasta bem menos que ler as notas uma a uma. Sem base, lista as que existem.',
+  { base: text('Nome da base'), visao: text('Nome da visão. O normal é a primeira'), limite: number('Quantas linhas, até 100. O normal é 20') }, [],
+  ({ base = '', visao = '', limite = 20 }) => {
+    if (!base.trim()) return lines(bases.bases().map((item) => item.path.slice(0, -5)), 'Nenhuma base ainda.')
+    const item = bases.find(base)
+    if (!item) throw new Error(`Base não encontrada: ${base}`)
+    const opened = new bases.Base(item.text)
+    const names = opened.names()
+    const index = visao.trim() ? names.findIndex((name) => name.toLowerCase() === visao.trim().toLowerCase()) : 0
+    if (index < 0) throw new Error(`Esta base não tem a visão “${visao}”. Ela tem: ${names.join(', ')}`)
+    return bases.asText(opened.table(index), Math.max(1, Math.min(100, limite))) + (names.length > 1 && !visao.trim() ? `\nVisões: ${names.join(', ')}` : '')
+  })
+
+tool('escrever_nota', 'change', 'Cria, completa ou substitui uma nota em Markdown, com links [[assim]]. Um caminho terminado em .base cria uma Base do Obsidian, em YAML.',
   { nota: text('Caminho da nota, como Ideias/App'), texto: text('Conteúdo'), modo: text('O que fazer se a nota existir. O normal é criar, que não mexe nela', 'criar', 'acrescentar', 'substituir') }, ['nota', 'texto'],
   async ({ nota, texto, modo = 'criar' }) => {
+    if (/\.base$/i.test(nota.trim())) return `Base salva: ${await bases.write(nota.trim(), texto, modo)}`
     const path = notas.pathFrom(nota)
     const old = notas.byPath(path)
     if (old && modo === 'criar') throw new Error(`A nota ${path} já existe. Use acrescentar ou substituir.`)
@@ -359,12 +374,18 @@ tool('escrever_nota', 'change', 'Cria, completa ou substitui uma nota em Markdow
     return `Nota salva: ${path}`
   })
 
+const noteOrBase = (name) => {
+  if (!/\.base$/i.test(name.trim())) return notas.find(name)
+  const found = bases.find(name)
+  if (!found) throw new Error(`Base não encontrada: ${name}`)
+  return found
+}
 tool('apagar_nota', 'delete', 'Apaga uma nota em todos os aparelhos. No computador ela fica na lixeira da pasta de notas.', { nota: text('Caminho da nota') }, ['nota'],
   async ({ nota }) => {
-    const note = notas.find(nota)
+    const note = noteOrBase(nota)
     await notas.remove(note)
     return `Nota apagada: ${note.path}`
-  }, ({ nota }) => notas.find(nota).path)
+  }, ({ nota }) => noteOrBase(nota).path)
 
 tool('lembrar', 'add', 'Guarda na sua memória, para as próximas conversas, um assunto que a pessoa contou ou decidiu. Um assunto por nota. Se ele já existe, é trocado.',
   { assunto: text('Nome curto, como Projeto Taskfy'), resumo: text('Uma linha de até 160 letras, que você verá no começo de toda conversa'), texto: text('O que lembrar, em Markdown, com links [[assim]]'), completar: { type: 'boolean', description: 'Mantém o texto que já existe e acrescenta este no fim' } }, ['assunto', 'resumo', 'texto'],

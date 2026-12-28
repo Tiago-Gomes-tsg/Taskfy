@@ -203,10 +203,11 @@ export function about(note) {
 }
 
 const usable = (note) => note && !note.deleted_at && goodPath(note.path) && typeof note.text === 'string'
-export const all = () => dados.list('note').filter(usable).sort((a, b) => newest(a.updated_at, b.updated_at) || before(a.path, b.path))
+const isNote = (item) => usable(item) && item.path.endsWith('.md') // As bases ficam junto, em bases.js.
+export const all = () => dados.list('note').filter(isNote).sort((a, b) => newest(a.updated_at, b.updated_at) || before(a.path, b.path))
 export function one(uid) {
   const note = dados.find(uid)
-  return usable(note) ? note : null
+  return isNote(note) ? note : null
 }
 export const byPath = (path) => all().find((note) => keyOf(note.path) === keyOf(path)) ?? null
 const links = () => new Links(all().map((note) => note.path))
@@ -275,6 +276,20 @@ export function backlinks(note) {
   })
 }
 
+/** Todas as notas e os pares que se citam, para o mapa. */
+export function edges() {
+  const notes = all()
+  const [finder, order] = [links(), new Map(notes.map((note, index) => [note.path, index]))]
+  const pairs = new Map()
+  for (const note of notes) {
+    for (const link of about(note).links) {
+      const [one, other] = [order.get(note.path), order.get(finder.resolve(link, note.path))]
+      if (other !== undefined && one !== other) pairs.set(`${Math.min(one, other)} ${Math.max(one, other)}`, [Math.min(one, other), Math.max(one, other)])
+    }
+  }
+  return [notes, [...pairs.values()]]
+}
+
 // Escrever
 
 export function cleanTitle(text) {
@@ -304,7 +319,7 @@ export async function create(path, text = '') {
   tooBig(text)
   const [uid, hash] = await Promise.all([dados.uidOf('note', '', keyOf(path)), hashOf(text)])
   const old = dados.find(uid)
-  if (usable(old)) throw new Error(`Já existe uma nota em ${path.slice(0, -3)}.`)
+  if (usable(old)) throw new Error(`Já existe ${isNote(old) ? 'uma nota' : 'uma base'} em ${path.replace(/\.[^.]*$/, '')}.`)
   return dados.save(...changed(uid, path, text, hash, old))
 }
 

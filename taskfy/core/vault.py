@@ -27,6 +27,7 @@ TRASH = ".trash"
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 EXCERPT = 200
 _BAD_NAME = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f]+')
+BASE = ".base"  # A table of the notes, of `bases.py`. It is a file of its own, and never a note.
 RESERVED = re.compile(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?")
 
 
@@ -128,6 +129,17 @@ class Vault:
                 except OSError:
                     if strict:
                         raise
+        return found
+
+    def created(self, paths: Iterable[str]) -> dict[str, float]:
+        """When each file was made, in seconds. Only Windows and macOS know it."""
+        found = {}
+        for path in paths:
+            try:
+                info = (self.folder / path).stat()
+            except OSError:
+                continue
+            found[path] = getattr(info, "st_birthtime", info.st_mtime)
         return found
 
     def index(self, inside: str = "") -> dict[str, Note]:
@@ -364,9 +376,11 @@ class Vault:
         path, target = self._path(name), self._path(new_name)
         if not path.is_file():
             raise NotFoundError(f"Nota não encontrada: {name}")
+        if path.suffix.lower() != target.suffix.lower():
+            raise ValidationError("Uma nota não vira base, nem uma base vira nota, só mudando o nome.")
         if target.exists() and target.samefile(path):  # Only the capitals change, and the disk answers the old ones.
             last = posixpath.basename(new_name.strip().replace("\\", "/"))
-            target = target.with_name(last if last.lower().endswith(".md") else f"{last}.md")
+            target = target.with_name(last if last.lower().endswith((".md", BASE)) else f"{last}.md")
         old, new = (item.relative_to(self.folder).as_posix() for item in (path, target))
         if old == new:
             return new
@@ -437,7 +451,7 @@ class Vault:
     def _keep(self, path: Path, *, move: bool = False) -> str:
         trash = self.folder / TRASH
         trash.mkdir(exist_ok=True)
-        kept = trash / f"{path.stem} {datetime.now():%Y-%m-%d %H%M%S%f}.md"
+        kept = trash / f"{path.stem} {datetime.now():%Y-%m-%d %H%M%S%f}{path.suffix}"
         if move:
             os.replace(path, kept)
         else:
@@ -467,7 +481,7 @@ class Vault:
         # Before the disk is touched: only following a name that begins with // would make Windows call another computer.
         if name.startswith("/") or ":" in name or any(part.startswith(".") for part in name.split("/")):
             raise ValidationError("Nome de nota inválido.")
-        path = (self.folder / (name if name.lower().endswith(".md") else f"{name}.md")).resolve()
+        path = (self.folder / (name if name.lower().endswith((".md", BASE)) else f"{name}.md")).resolve()
         if not path.is_relative_to(self.folder):
             raise ValidationError("A nota precisa ficar dentro da pasta de notas.")
         relative = path.relative_to(self.folder)

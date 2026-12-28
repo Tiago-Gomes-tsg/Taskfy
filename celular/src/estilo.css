@@ -402,3 +402,23 @@ body.deitada #olho, body:has(.aovivo) #olho { display: none; }
 .retrato { flex: none; display: grid; place-items: center; width: 44px; height: 44px; overflow: hidden; background: var(--surface-3); border-radius: 50%; font-weight: 600; }
 .retrato img { width: 100%; height: 100%; object-fit: cover; }
 .retrato-grande { width: 84px; height: 84px; font-size: 2rem; }
+
+/* O mapa das notas. */
+.mapa-topo { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.mapa-topo > :first-child { flex: 1; }
+.mapa-topo .opcoes { margin: 0; }
+.mapa-notas { display: block; width: 100%; height: max(280px, calc(100dvh - var(--nav) - var(--topo) - 235px)); border: 1px solid var(--line); border-radius: 14px; touch-action: none; }
+
+/* Bases: tabelas das notas */
+.base-tabela table { min-width: 100%; border-collapse: collapse; }
+.base-tabela :is(th, td) { padding: 0; white-space: nowrap; }
+.base-tabela th[scope="rowgroup"] { padding: 8px 10px; }
+.base-celula { display: block; width: 100%; max-width: 240px; min-height: 44px; padding: 10px; overflow: hidden; text-align: start; text-overflow: ellipsis; color: inherit; background: none; border: 0; }
+th .base-celula { font-weight: 600; }
+.base-nota { font-weight: 600; }
+.base-cartoes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-bottom: 1rem; }
+.base-cartao { display: grid; gap: 4px; align-content: start; margin: 0; text-align: start; color: inherit; overflow-wrap: anywhere; }
+.base-cartao span { font-size: .875rem; color: var(--muted); }
+.base-filtro { display: grid; gap: 8px; }
+.base-coluna { display: flex; align-items: center; min-height: 48px; padding-inline: 12px 4px; }
+.base-coluna label { display: flex; flex: 1; gap: 12px; align-items: center; min-height: 48px; }

@@ -23,7 +23,7 @@ from taskfy.core.database.connection import connection_scope
 from taskfy.core.errors import TaskfyError
 from taskfy.core.services.settings_service import SettingsService
 from taskfy.core.time_utils import utc_now_iso
-from taskfy.core.vault import IMAGES, RESERVED, Stamp, Vault
+from taskfy.core.vault import BASE, IMAGES, RESERVED, Stamp, Vault
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,7 @@ NOTE_BYTES = 1_000_000  # A larger note stays on its computer.
 MOST_BEFORE = 200  # How many older texts of a note are remembered, by their hash.
 LONGEST_PATH = 240
 MANY = 5  # When this many notes disappear at once, and they are most of them, the person is asked.
+WRITTEN = (".md", BASE)  # What the devices exchange.
 ATTACHMENTS = IMAGES | {".svg", ".pdf", ".canvas"}
 ATTACHMENT_BYTES = 20_000_000
 LINKED = "notes.linked"  # The folder that is kept equal to the table.
@@ -50,12 +51,13 @@ def key_of(path: str) -> str:
 
 def copy_path(path: str, mark: str) -> str:
     """Where the other version of a note goes. Every device gives it the same name, so that it is kept only once."""
-    return f"{path[:-3]} (outra versão {mark[:6]}).md"
+    name, dot, kind = path.rpartition(".")
+    return f"{name} (outra versão {mark[:6]}){dot}{kind}"
 
 
 def is_good_path(path: object) -> bool:
     """Whether a path told by another device is only the place of a note, and one that Windows accepts."""
-    if not isinstance(path, str) or not path.endswith(".md") or len(path) > LONGEST_PATH or _BAD.search(path):
+    if not isinstance(path, str) or not path.endswith(WRITTEN) or len(path) > LONGEST_PATH or _BAD.search(path):
         return False
     parts = path.split("/")
     return all(part and not part.startswith((".", " ")) and not part.endswith((".", " ")) and not RESERVED.fullmatch(part) for part in parts)
@@ -89,7 +91,7 @@ class SharedNotes:
             return ""
         if self.settings.get(HELD) == str(vault.folder):
             return MISSING
-        return APART if self._live() and any(vault.files()) else ""
+        return APART if self._live() and any(vault.files(WRITTEN)) else ""
 
     def waiting(self) -> int:
         """How many notes other devices sent to a computer that has no folder for them."""
@@ -136,7 +138,7 @@ class SharedNotes:
 
     def _read(self, vault: Vault, *, ask: bool) -> None:
         # A folder that cannot be read raises an error here. Its notes would look deleted.
-        files = {key_of(path): (path, stamp) for path, stamp in vault.files(strict=True).items()}
+        files = {key_of(path): (path, stamp) for path, stamp in vault.files(WRITTEN, strict=True).items()}
         with connection_scope(self.db_path) as db:
             rows = {row["key"]: dict(row) for row in db.execute("SELECT id, key, path, hash, before, disk, stamp, deleted_at FROM notes")}
         had = [row for row in rows.values() if row["disk"] is not None and not row["deleted_at"]]
@@ -256,7 +258,7 @@ class SharedNotes:
         """Every note and picture, by its path: a file, or the text of a note that is only in the table."""
         vault, taken = self._vault(), set()
         if vault:
-            for path in vault.files(strict=True):
+            for path in vault.files(WRITTEN, strict=True):
                 taken.add(key_of(path))
                 yield path, vault.folder / path
             for path, stamp in vault.files(ATTACHMENTS).items():
@@ -287,7 +289,7 @@ class SharedNotes:
             for file in found:
                 path = file.relative_to(source).as_posix()
                 try:
-                    if file.suffix.lower() == ".md":
+                    if file.suffix.lower() in WRITTEN:
                         text = file.read_text(encoding="utf-8-sig")
                         if vault.stamp(path) is None or _text(vault, path) != text:
                             vault.write(path, text, "substituir")

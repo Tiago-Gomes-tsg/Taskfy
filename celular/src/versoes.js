@@ -12,9 +12,9 @@ export async function hashOf(text) {
 export const keyOf = (path) => path.toLowerCase()
 
 /** Onde fica a outra versão de uma nota. Todo aparelho dá o mesmo nome, para ela ser guardada uma vez só. */
-export const copyPath = (path, mark) => `${path.slice(0, -3)} (outra versão ${mark.slice(0, 6)}).md`
+export const copyPath = (path, mark) => path.replace(/\.[^.]*$/, (kind) => ` (outra versão ${mark.slice(0, 6)})${kind}`)
 
-export const goodPath = (path) => typeof path === 'string' && path.endsWith('.md') && path.length <= 240 && !BAD.test(path)
+export const goodPath = (path) => typeof path === 'string' && /\.(?:md|base)$/.test(path) && path.length <= 240 && !BAD.test(path)
   && path.split('/').every((part) => part && !/^[. ]|[. ]$/.test(part) && !RESERVED.test(part))
 
 export const older = (before, ...marks) => [...before.filter((item) => !marks.includes(item)), ...marks.filter(Boolean)].slice(-MOST)

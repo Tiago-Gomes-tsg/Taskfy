@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
+from taskfy.core.bases import Base, Shelf, as_text
 from taskfy.core.errors import ValidationError
 from taskfy.core.memory import FOLDER
-from taskfy.core.vault import Vault
+from taskfy.core.vault import BASE, Vault
 from taskfy.core.vault_text import outline
 from taskfy.integrations.agents.tools_format import PART, flag, number, part, text, tool
 
@@ -18,7 +21,12 @@ TOOLS = [
          inicio=number("Posição em que a leitura começa, dita no fim da parte anterior")),
     tool("ligacoes_da_nota", "Mostra as notas ligadas a uma nota, nos dois sentidos.", True, ("nota",),
          nota=text("Caminho ou nome da nota")),
-    tool("escrever_nota", "Cria, completa ou substitui uma nota em Markdown, com links [[assim]].", False, ("nota", "texto"),
+    tool("consultar_base", "Mostra uma Base: tabela pronta das notas com as propriedades delas, já filtrada. Gasta bem menos "
+         "que ler as notas uma a uma. Sem base, lista as que existem.", True,
+         base=text("Nome da base"), visao=text("Nome da visão. O normal é a primeira"),
+         limite=number("Quantas linhas, até 100. O normal é 20")),
+    tool("escrever_nota", "Cria, completa ou substitui uma nota em Markdown, com links [[assim]]. Um caminho terminado em "
+         ".base cria uma Base do Obsidian, em YAML.", False, ("nota", "texto"),
          nota=text("Caminho da nota, como Ideias/App"), texto=text("Conteúdo"),
          modo=text("O que fazer se a nota existir", "criar", "acrescentar", "substituir")),
     tool("mudar_nome_da_nota", "Muda o nome ou a pasta de uma nota. Os links para ela são corrigidos.", False,
@@ -36,7 +44,7 @@ TOOLS = [
 ]  # fmt: skip
 TITLES = {
     "buscar_notas": "Procurar nas notas", "ler_nota": "Ler nota", "ligacoes_da_nota": "Ver ligações da nota",
-    "escrever_nota": "Escrever nota", "mudar_nome_da_nota": "Mudar o nome da nota", "apagar_nota": "Apagar nota",
+    "consultar_base": "Consultar base", "escrever_nota": "Escrever nota", "mudar_nome_da_nota": "Mudar o nome da nota", "apagar_nota": "Apagar nota",
     "lembrar": "Guardar na memória", "esquecer": "Esquecer",
 }  # fmt: skip
 USUAL, MOST = 8, 20
@@ -68,7 +76,34 @@ class NoteTools:
         lines += [f"Citada em: {hit.path}: {hit.line}" for hit in vault.backlinks(path)[:50]]
         return "\n".join(lines) or "Nenhuma ligação."
 
+    def consultar_base(self, base: str = "", visao: str = "", limite: int = 20) -> str:
+        vault = self._vault()
+        paths = sorted(vault.files((BASE,)), key=str.lower)
+        if not base.strip():
+            return "\n".join(path[: -len(BASE)] for path in paths) or "Nenhuma base ainda."
+        wanted = base.strip().lower().removesuffix(BASE)
+        names = [path[: -len(BASE)].lower() for path in paths]
+        found = next((index for index, name in enumerate(names) if name == wanted), None)
+        if found is None:
+            found = next((index for index, name in enumerate(names) if name.endswith(f"/{wanted}")), None)
+        if found is None:
+            raise ValidationError(f"Base não encontrada: {base}")
+        text = vault.exact(paths[found])
+        opened = Base(text)
+        views = [name.lower() for name in opened.names()]
+        if visao.strip() and visao.strip().lower() not in views:
+            raise ValidationError(f"Esta base não tem a visão “{visao}”. Ela tem: {', '.join(opened.names())}")
+        notes = vault.index()
+        shelf = Shelf(notes.values(), vault.created(notes) if "ctime" in text else None)
+        table = opened.table(views.index(visao.strip().lower()) if visao.strip() else 0, shelf, datetime.now())
+        others = f"\nVisões: {', '.join(opened.names())}" if len(views) > 1 and not visao.strip() else ""
+        return as_text(table, max(1, min(100, int(limite)))) + others
+
     def escrever_nota(self, nota: str, texto: str, modo: str = "criar") -> str:
+        if nota.strip().lower().endswith(BASE):
+            if modo == "acrescentar":
+                raise ValidationError("Uma base não é completada. Mande o texto inteiro, com substituir.")
+            Base(texto)
         return f"Nota salva: {self._vault().write(nota, texto, modo)}"
 
     def mudar_nome_da_nota(self, nota: str, novo_nome: str) -> str:

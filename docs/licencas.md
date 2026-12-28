@@ -9,7 +9,7 @@ O código do Taskfy tem a [licença MIT](../LICENSE). O executável leva junto p
 | Partes de outros projetos dentro do Qt, como o PDFium | BSD, MIT e outras, listadas pelo Qt | [lista do Qt](https://doc.qt.io/qt-6/licenses-used-in-qt.html) |
 | Python | PSF | [python.org](https://www.python.org/) |
 | OpenCV | Apache 2.0 | [opencv.org](https://opencv.org/) |
-| NumPy, psutil, pypdf, segno, httplib2 e outras bibliotecas de Python | BSD, MIT e Apache 2.0 | [pypi.org](https://pypi.org/) |
+| NumPy, psutil, pypdf, PyYAML, segno, httplib2 e outras bibliotecas de Python | BSD, MIT e Apache 2.0 | [pypi.org](https://pypi.org/) |
 | cryptography e OpenSSL | Apache 2.0 | [cryptography.io](https://cryptography.io/) e [openssl.org](https://www.openssl.org/) |
 | certifi | MPL 2.0 | [certifi](https://github.com/certifi/python-certifi) |
 | SQLite | Domínio público | [sqlite.org](https://www.sqlite.org/) |

@@ -21,13 +21,15 @@ function used(files) {
 }
 const exported = (name) => new Set([...read(`${name}.js`).matchAll(/^export (?:async )?(?:function\*?|const|let) (\[[^\]]+\]|\w+)/gm)].flatMap(([, names]) => names.match(/\w+/g)))
 
-const MODULES = ['academia', 'anime', 'cadernos', 'catalogo', 'conexao', 'conquistas', 'cronograma', 'estudos', 'financas', 'foco', 'github', 'google', 'notas', 'patrimonio', 'persona', 'regras', 'resumo', 'taxas']
+const MODULES = ['academia', 'anime', 'bases', 'cadernos', 'catalogo', 'conexao', 'conquistas', 'cronograma', 'estudos', 'financas', 'foco', 'github', 'google', 'notas', 'patrimonio', 'persona', 'regras', 'resumo', 'taxas']
 // O que fica com a pessoa, ou só mostra algo na tela.
 const FORA = {
   // A Academia tem um trabalho próprio em andamento.
   academia: 'MUSCLES PLANS MAX_TEXT KINDS missing misplaced setMuscle photoOf setPhoto removeItem moveItem workoutFor changeSet removeSet today history lastTime week setLoad guess suggestion bests toNumber numberText weightText bestText setsText',
   // O vídeo na tela, e a senha do Jellyfin.
   anime: 'outside savePosition signIn streamOf',
+  // escrever_nota faz o resto, com o texto da base inteira.
+  bases: 'KINDS bare nameOf one discard starting add store rename change editable',
   // Ela responde na própria conversa, e lê com entriesForAi. noteOf só diz na tela se a nota ainda existe.
   cadernos: 'askAi ask around entries noteOf',
   // Ler um catálogo é na tela. Pela conversa do computador, ela procura e põe na Estante.
@@ -47,7 +49,7 @@ const FORA = {
   // Conectar a conta.
   google: 'DAYS parts can connected email connect disconnect isOn kept keptMail',
   // escrever_nota faz o resto. A memória é ligada pela pessoa.
-  notas: 'WIKI LINK TAG splitFront outsideCode isAddress toggleTask nameOf folderOf about all one follow backlinks daily FOLDER memoryOn memories',
+  notas: 'WIKI LINK TAG splitFront outsideCode isAddress toggleTask nameOf folderOf about all one follow backlinks edges daily FOLDER memoryOn memories',
   patrimonio: 'heldText',
   persona: 'DEFAULT LONGEST heard',
   regras: 'reopen dueOnly nextInterval reviewsToday sameAnswer choicesFor',

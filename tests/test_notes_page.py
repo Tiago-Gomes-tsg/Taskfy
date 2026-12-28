@@ -3,12 +3,13 @@ from __future__ import annotations
 import os
 import time
 
+import numpy as np
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QImage, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import QApplication
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
 from taskfy.core.vault import Vault
+from taskfy.ui.components import note_map
 from taskfy.ui.components.note_reader import NO_MARKER
 from taskfy.ui.windows.main_window import MainWindow
 
@@ -199,6 +201,103 @@ def test_map_memory_and_talking_about_a_note(window, vault):
     page.open_note("Ideias.md")
     page.talk()
     assert "“Ideias”" in window.pages["agent"].composer.toPlainText()
+
+
+def open_map(page):
+    page.show_tab("map")
+    wait(lambda: len(page.map.notes) == 3)
+    QTest.qWait(50)  # The text above it takes its final height.
+    return page.map
+
+
+def seen(chart, index: int) -> QPoint:
+    return QPointF(*chart._screen()[index, :2]).toPoint()
+
+
+def drag(chart, start: QPoint, end: QPoint) -> None:
+    QTest.mousePress(chart, Qt.MouseButton.LeftButton, pos=start)
+    for part in (0.3, 0.6, 1.0):
+        QTest.mouseMove(chart, start + (end - start) * part)
+        QApplication.processEvents()
+    QTest.mouseRelease(chart, Qt.MouseButton.LeftButton, pos=end)
+
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_points_are_dragged_kept_and_organized_again(window, vault, deep):
+    page = window.pages["notes"]
+    chart = open_map(page)
+    page.show_map_as("globe" if deep else "flat")
+    kind = "globe" if deep else "flat"
+    index = int(chart._screen()[:, 2].argmax())
+    tidy, start = chart._places[kind].copy(), seen(chart, index)
+    end = start + QPoint(-60 if start.x() > chart.width() / 2 else 60, 40 if start.y() < chart.height() / 2 else -40)
+    drag(chart, start, end)
+    assert (seen(chart, index) - end).manhattanLength() < 8 and page.path == ""  # It went with the mouse, and no note was opened.
+    assert list(chart.moved[kind]) == [chart.notes[index].path]
+    page._draw_map()  # As when a note changes.
+    wait(lambda: page._maps and not page._pool.activeThreadCount())
+    QApplication.processEvents()
+    other = note_map.NoteMap()
+    other.restore(page.settings.get("notes.map"))
+    assert other.deep is deep and other.moved == chart.moved
+    chart.organize()
+    wait(lambda: not chart._animation)
+    assert abs(chart._places[kind] - tidy).max() < 1e-9 and not chart.moved[kind]
+    QTest.mouseClick(chart, Qt.MouseButton.LeftButton, pos=seen(chart, index))
+    assert page.path == chart.notes[index].path
+
+
+def test_the_plane_never_gets_lost_and_comes_back_to_the_middle(window):
+    page = window.pages["notes"]
+    chart = open_map(page)
+    first = chart._screen().copy()
+    for _ in range(30):
+        chart._push(500, -300)
+    places = chart._screen()
+    assert ((places[:, 0] > 0) & (places[:, 0] < chart.width()) & (places[:, 1] > 0) & (places[:, 1] < chart.height())).any()
+    chart.center()
+    wait(lambda: not chart._animation)
+    assert abs(chart._screen() - first).max() < 1
+
+
+def test_the_globe_turns_alone_rests_when_touched_and_stops_when_hidden(window, monkeypatch):
+    monkeypatch.setattr(note_map, "REST_S", 0.3)
+    page = window.pages["notes"]
+    chart = open_map(page)
+    assert not chart._timer.isActive()  # The plane does not move alone.
+    page.show_map_as("globe")
+    before = chart._yaw
+    wait(lambda: chart._yaw > before)
+    corner = QPoint(5, 5)
+    QTest.mousePress(chart, Qt.MouseButton.LeftButton, pos=corner)
+    held = chart._yaw
+    QTest.qWait(150)
+    assert chart._yaw == held
+    QTest.mouseRelease(chart, Qt.MouseButton.LeftButton, pos=corner)
+    QTest.qWait(100)
+    assert chart._yaw == held
+    wait(lambda: chart._yaw > held)
+    page.show_tab("notes")
+    assert not chart._timer.isActive()
+
+
+def test_names_never_cover_one_another():
+    wanted = [(index, 100 + index * 7, 100 + index % 5 * 9, 6, 90) for index in range(25)]
+    points = np.array([[x, y, size] for _index, x, y, size, _width in wanted])
+    places = note_map.place_names(wanted, points, {}, 18, (400, 300))
+    boxes = [(left, top, left + 90, top + 18) for left, top in places.values()]
+    assert 3 < len(boxes) < 25
+    for one, first in enumerate(boxes):
+        assert first[0] >= 0 and first[2] <= 400
+        for second in boxes[one + 1 :]:
+            assert first[2] <= second[0] or second[2] <= first[0] or first[3] <= second[1] or second[3] <= first[1]
+
+
+@pytest.mark.parametrize("text", ["", "x", "[]", "{}", '{"deep": true, "moved": {"flat": {"a.md": ["x", 1]}, "globe": {}}}', '{"moved": null}'])
+def test_strange_settings_of_the_map_are_ignored(window, text):
+    chart = note_map.NoteMap()
+    chart.restore(text)
+    assert chart.moved == {"flat": {}, "globe": {}}
 
 
 def test_notes_that_disappeared_come_back_only_when_asked(window, vault):

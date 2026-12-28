@@ -48,12 +48,14 @@ from taskfy.ui.components.widgets import (
     toast,
 )
 from taskfy.ui.icons.icon_loader import icon
+from taskfy.ui.pages.bases_panel import BasesPanel
 from taskfy.ui.pages.deck_panel import show_menu
 from taskfy.ui.utils.file_picker import pick_folder
 from taskfy.ui.utils.outside import plain_tip
 from taskfy.ui.utils.worker import run_in_background
 
 PATH = Qt.ItemDataRole.UserRole
+MAP_SETTING = "notes.map"
 SAVE_MS, SEARCH_MS, LOOK_MS = 900, 200, 4000
 SIDE_FROM = 960  # Width of the page that leaves room for the panel at the right.
 
@@ -82,12 +84,12 @@ class NotesPage(QWidget):
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(1)
 
-        self.tabs = tab_bar((("notes", "Notas", "note"), ("map", "Mapa", "globe"), ("memory", "Memória da IA", "agent")), self.show_tab)
+        self.tabs = tab_bar((("notes", "Notas", "note"), ("map", "Mapa", "globe"), ("bases", "Bases", "table"), ("memory", "Memória da IA", "agent")), self.show_tab)
         self.today_button = button("Nota do dia", self.open_today, "calendar")
         self.new_button = button("Nova nota", self.create_note, "plus", primary=True)
         self.folder_button = button("", self._show_folder_menu, "more", tooltip="Pasta das notas")
         root = page_layout(self, "Notas", *self.tabs.values(), self.today_button, self.new_button, self.folder_button)
-        self.panels = {"notes": self._build_notes(), "map": self._build_map(), "memory": self._build_memory()}
+        self.panels = {"notes": self._build_notes(), "map": self._build_map(), "bases": self._build_bases(), "memory": self._build_memory()}
         self.welcome = self._build_welcome()
         self.stack = QStackedWidget()
         for panel in (self.welcome, *self.panels.values()):
@@ -245,10 +247,28 @@ class NotesPage(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         self.map_text = label()
         self.map = NoteMap()
+        self.map.restore(self.settings.get(MAP_SETTING) or "")
         self.map.note_chosen.connect(self.open_note)
+        self.map.arranged.connect(lambda: self.settings.set(MAP_SETTING, self.map.state()))
+        self.map_tabs = tab_bar((("flat", "2D", "table"), ("globe", "3D", "globe")), self.show_map_as)
+        check_tab(self.map_tabs, "globe" if self.map.deep else "flat")
+        column.addLayout(
+            row(
+                *self.map_tabs.values(),
+                button("Centralizar", self.map.center, "center", tooltip="Mostrar o mapa inteiro de novo"),
+                button("Organizar", self.map.organize, "restore", tooltip="Desfazer o que você arrastou"),
+                1,
+            )
+        )
         column.addWidget(self.map_text)
         column.addWidget(self.map, 1)
         return page
+
+    def _build_bases(self) -> QWidget:
+        self.bases = BasesPanel(self.settings, self._pool, self._path_from)
+        self.bases.note_chosen.connect(self.open_note)
+        self.bases.notes_changed.connect(self._look)
+        return self.bases
 
     def _build_memory(self) -> QWidget:
         page = QWidget()
@@ -271,6 +291,7 @@ class NotesPage(QWidget):
             self.flush()
             self._forget_folder()
         self.vault = vault
+        self.bases.use(vault)
         for widget in (*self.tabs.values(), self.today_button, self.new_button, self.folder_button):
             widget.setVisible(vault is not None)
         if not vault:
@@ -302,6 +323,9 @@ class NotesPage(QWidget):
         if key == "map":
             self.flush()
             self._draw_map()
+        elif key == "bases":
+            self.flush()
+            self.bases.refresh()
         elif key == "memory":
             self._fill_memory()
 
@@ -370,6 +394,8 @@ class NotesPage(QWidget):
                 self._loaded = True
                 self._show_notice(state)
                 self._found(notes)
+                if self.tab == "bases":
+                    self.bases.refresh()
 
         def failed(error: str) -> None:
             self._looking = False
@@ -769,6 +795,10 @@ class NotesPage(QWidget):
 
     # Map
 
+    def show_map_as(self, kind: str) -> None:
+        check_tab(self.map_tabs, kind)
+        self.map.use_globe(kind == "globe")
+
     def _draw_map(self) -> None:
         self._maps += 1
         number, vault = self._maps, self.vault
@@ -777,13 +807,12 @@ class NotesPage(QWidget):
         def done(found) -> None:
             if number != self._maps:
                 return
-            notes, pairs, places, left_out = found
-            self.map.show_notes(notes, pairs, places)
-            text = "Arraste para mover, gire a roda para aproximar e clique para abrir. A outra cor é a memória da IA."
-            if not notes:
+            self.map.show_notes(found)
+            text = "Arraste o fundo para mover ou girar, e um ponto para levá-lo. A roda aproxima e mostra mais nomes. Clique abre a nota. A outra cor é a memória da IA."
+            if not found.notes:
                 text = "Ainda não há notas. Ligue uma à outra escrevendo [[nome da nota]]."
-            elif left_out:
-                text += f" Aparecem as {len(notes)} mais ligadas; {left_out} ficaram de fora."
+            elif found.left_out:
+                text += f" Aparecem as {len(found.notes)} mais ligadas; {found.left_out} ficaram de fora."
             self.map_text.setText(text)
 
         run_in_background(self, lambda: prepare(*vault.edges()), done, lambda error: toast(self, last_line(error, "O mapa não abriu.")), self._pool)

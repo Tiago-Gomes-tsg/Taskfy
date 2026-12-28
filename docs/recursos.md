@@ -95,7 +95,10 @@ Esta é a lista completa. O resumo e a instalação estão no [README](../README
 
 **Notas**
 - Notas em Markdown ligadas por `[[links]]`, com busca, etiquetas, índice, quem cita cada nota, tarefas, imagens, nota do dia e mapa das ligações. Usa a mesma pasta do Obsidian, sem precisar dele aberto ou instalado.
-- Feita do zero para o Taskfy: o Obsidian não tem código aberto, e nada dele está aqui. Plugins do Obsidian, Canvas, Bases e fórmulas não funcionam; os arquivos ficam como estão.
+- Feita do zero para o Taskfy: o Obsidian não tem código aberto, e nada dele está aqui. Plugins do Obsidian, Canvas e fórmulas matemáticas não funcionam; os arquivos ficam como estão.
+- Mapa das ligações em 2D ou em um globo 3D, no computador e no celular. O globo gira sozinho, para quando você mexe e volta depois de alguns segundos. Os pontos vão para onde você arrastar e ficam lá; Organizar desfaz, e Centralizar mostra o mapa inteiro de novo. Os nomes que não cabem sem cobrir outro aparecem ao aproximar.
+- Bases, no computador e no celular: tabelas, cartões ou listas feitas com as notas e as propriedades delas, nos mesmos arquivos `.base` do Obsidian. Dá para filtrar, ordenar, agrupar, escolher colunas, usar fórmulas e mudar um valor direto na tabela, que é gravado na nota. A IA consulta uma base pronta em vez de ler nota por nota.
+- Das Bases, ainda não funcionam os resumos no pé da coluna, as expressões regulares, algumas funções menos usadas, as visões kanban e mapa (aparecem como tabela) e a base escrita dentro de uma nota. O que não funciona aqui continua no arquivo, e uma função desconhecida é avisada na tela.
 - Salva sozinha. Mudar o nome corrige os links. O que é apagado, ou mudado em dois lugares ao mesmo tempo, fica na pasta `.trash` das notas.
 - Aparelhos conectados têm as mesmas notas. Se a mesma nota mudar em dois lugares sem conexão, as duas versões ficam: a mais nova com o nome dela, e a outra ao lado, com `(outra versão …)` no nome.
 - Antes de juntar uma pasta que já tem notas com as dos outros aparelhos, o Taskfy pergunta. Se mais da metade das notas sumir da pasta de uma vez, ele também pergunta antes de apagar nos outros.

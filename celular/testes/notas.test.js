@@ -4,6 +4,7 @@ import { after, before, test } from 'node:test'
 import * as cadernos from '../src/cadernos.js'
 import * as conexao from '../src/conexao.js'
 import * as dados from '../src/dados.js'
+import { arrange, placeNames, prepare, turned } from '../src/mapa.js'
 import * as notas from '../src/notas.js'
 import { goodPath } from '../src/versoes.js'
 import { startBridge, startPc } from './pc.js'
@@ -168,4 +169,29 @@ test('a fonte feita de uma nota no computador chega ao celular com o texto de ag
   const notebook = dados.list('notebook').find((item) => item.name === 'Caderno do PC')
   assert.equal(cadernos.sources(notebook.uid)[0].kind, 'note')
   assert.deepEqual((await cadernos.passagesOf(notebook.uid, true)).map((item) => item.text), ['Texto novo da nota.'])
+})
+
+test('o mapa das notas faz as mesmas contas do computador', async () => {
+  const pairs = [[0, 1], [0, 2], [1, 3], [4, 5], [0, 6]]
+  const wanted = [[0, 100, 100, 9, 80], [1, 110, 108, 6, 90], [2, 118, 96, 5, 70], [3, 350, 480, 5, 100], [4, 104, 118, 5, 60], [5, 100, 104, 5, 60]]
+  const points = wanted.map(([, x, y, size]) => [x, y, size])
+  const [flat, globe, matrix, names] = await pc.run('notes', ['map', 9, pairs, wanted, points])
+  const close = (mine, theirs) => assert.ok(mine.flat(2).every((value, index) => Math.abs(value - theirs.flat(2)[index]) < 1e-6), JSON.stringify([mine, theirs]))
+  close(arrange(9, pairs, 40), flat)
+  close(arrange(9, pairs, 40, true), globe)
+  close(turned(0.7, -0.3), matrix)
+  const mine = placeNames(wanted, points, new Map([[1, 3]]), 16, [360, 500], new Set([0]))
+  close([...mine].map(([index, place]) => [index, ...place]).sort((a, b) => a[0] - b[0]), names)
+  assert.ok(mine.size > 2 && mine.size < 6)
+  assert.deepEqual(arrange(0, []), [])
+  const found = prepare(['a', 'b', 'c'], [[1, 2]])
+  assert.deepEqual([found.notes, found.pairs, found.leftOut], [['b', 'c', 'a'], [[0, 1]], 0])
+})
+
+test('as ligações do mapa são as dos links', async () => {
+  await notas.create('Ponto A.md', 'Vai para [[Ponto B]] e de novo [[Ponto B]], e [[Ponto A]].')
+  await notas.create('Ponto B.md', 'Volta para [[Ponto A]] e [[não existe]].')
+  const [all, pairs] = notas.edges()
+  const names = pairs.map((pair) => pair.map((index) => all[index].path).sort()).filter((pair) => pair.some((path) => path.startsWith('Ponto')))
+  assert.deepEqual(names, [['Ponto A.md', 'Ponto B.md']])
 })

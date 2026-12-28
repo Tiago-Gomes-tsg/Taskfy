@@ -54,6 +54,7 @@ Sai em `dist-publico/Taskfy-celular.apk`, sem o que está em `.env.local`. `ferr
 - `src/widgets.js`: os widgets da tela inicial. Ele entrega o dia já montado, `Painel.java` escolhe o que mostrar em cada hora e `Widgets.java` desenha. O despertador deles não acorda o celular, e só é marcado com um widget na tela.
 - `src/regras.js`, `src/tempo.js`, `src/adicionar.js`: as regras de tarefas, revisões e datas do PC. Uma mudança em `taskfy/core` precisa ser repetida aqui.
 - `src/blocos.js` e `src/marcacao.js`: o Markdown das respostas do agente.
+- `src/bases.js` e `src/expressoes.js`: as Bases, que são tabelas das notas. Repetem `taskfy/core/bases.py` e `base_language.py`, e um teste compara os dois lados.
 - `src/notas.js` e `src/versoes.js`: as notas em Markdown e a memória da IA. Repetem as regras de `vault_text.py`, `vault.py`, `memory.py` e `shared_notes.py`, de `taskfy/core`, e um teste compara os dois lados.
 - `src/agente/`: o agente que roda no próprio celular. `aqui.js` responde aos mesmos endereços do agente do PC, e `ferramentas.js` é o que ele pode fazer. `src/ia.js` fala com a API do Claude, com a chave que a pessoa cadastra. O histórico só cresce: mudar uma mensagem, as instruções ou as ferramentas de uma conversa faz a API recusar.
 - `src/contas.js`: as contas que o computador passa para o celular, e `src/perfil.js`, o nome, a foto e o nível. Veja [Contas de um aparelho para outro](../docs/conexao-entre-aparelhos.md#contas-de-um-aparelho-para-outro). As senhas ficam cifradas por `Cofre.java`.

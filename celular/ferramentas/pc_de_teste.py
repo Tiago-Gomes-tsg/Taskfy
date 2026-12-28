@@ -22,6 +22,8 @@ import cronograma_de_teste  # noqa: E402
 
 from taskfy.app.bootstrap import build_services  # noqa: E402
 from taskfy.app.config import AppConfig  # noqa: E402
+from taskfy.core.base_language import Problem, Scope, cached, shown, simple  # noqa: E402
+from taskfy.core.bases import Base, Shelf, as_text, set_property  # noqa: E402
 from taskfy.core.errors import NotFoundError, TaskfyError  # noqa: E402
 from taskfy.core.notebook_text import split, split_note  # noqa: E402
 from taskfy.core.quick_add import parse_quick_task  # noqa: E402
@@ -32,7 +34,9 @@ from taskfy.core.services.money_service import next_due  # noqa: E402
 from taskfy.core.services.rates_service import read as read_rate  # noqa: E402
 from taskfy.core.services.worth_service import held_text  # noqa: E402
 from taskfy.core.statement import parse_cents, read_statement, typed_amount  # noqa: E402
+from taskfy.core.text import fold  # noqa: E402
 from taskfy.core.time_utils import local_now  # noqa: E402
+from taskfy.core.vault import Note, Stamp  # noqa: E402
 from taskfy.core.vault_text import parse, toggle_task  # noqa: E402
 from taskfy.integrations.agents import events  # noqa: E402
 from taskfy.integrations.forecast import read  # noqa: E402
@@ -644,6 +648,42 @@ def start_agent(services, app):
     app.door = AgentDoor(services, app.runner)
 
 
+def note_map_numbers(count: int, pairs: list, wanted: list, points: list) -> list:
+    import numpy as np
+
+    from taskfy.ui.components.note_map import arrange, place_names, turned
+
+    names = place_names([tuple(item) for item in wanted], np.array(points), {1: 3}, 16, (360, 500), {0})
+    return [arrange(count, pairs, 40, globe=globe).tolist() for globe in (False, True)] + [turned(0.7, -0.3).tolist(), sorted([index, *place] for index, place in names.items())]
+
+
+def expression_numbers(texts: list[str], note: str, formulas: dict[str, str], now: str) -> list:
+    """O que cada expressão responde, ou o erro dela, e como o formulário a mostra."""
+    made = Note("Projetos/App.md", Stamp(0, 0), note, fold(note), parse(note))
+    entry, found = Shelf([made]).entries[made.path], []
+    for text in texts:
+        try:
+            value = shown(Scope(entry, formulas, datetime.fromisoformat(now)).calculate(cached(text)))
+        except Problem as exc:
+            value = f"! {exc}"
+        found.append([value, simple(text)])
+    return found
+
+
+def base_numbers(text: str, notes: dict[str, str], now: str, changes: list) -> list:
+    """As tabelas de uma base, cada propriedade mudada, e como a base fica escrita."""
+    shelf = Shelf([Note(path, Stamp(0, 0), body, fold(body), parse(body)) for path, body in notes.items()])
+    base = Base(text)
+    tables = [as_text(base.table(index, shelf, datetime.fromisoformat(now)), 50) for index in range(len(base.views))]
+    changed = []
+    for path, name, value in changes:
+        try:
+            changed.append(set_property(notes[path], name, value))
+        except Problem as exc:
+            changed.append(f"! {exc}")
+    return [tables, [base.filter_form(index) for index in range(len(base.views))], shelf.names(), changed, base.text()]
+
+
 def notes_command(services, root: Path, action: str, *values) -> object:
     agent = services.agent_service
     if not agent.vault():
@@ -651,6 +691,8 @@ def notes_command(services, root: Path, action: str, *values) -> object:
     vault = agent.vault()
     if action == "write":
         return vault.write(*values, "substituir")
+    if action == "read":
+        return vault.exact(*values)
     if action == "remove":
         return vault.remove(*values)
     if action == "rename":
@@ -664,6 +706,12 @@ def notes_command(services, root: Path, action: str, *values) -> object:
         return [found.properties, [[item.level, item.text, item.line] for item in found.headings], found.links, found.tags]
     if action == "toggle":
         return toggle_task(*values)
+    if action == "map":
+        return note_map_numbers(*values)
+    if action == "base":
+        return base_numbers(*values)
+    if action == "expressions":
+        return expression_numbers(*values)
     if action == "note_source":
         name, path = values
         return services.notebook_service.add_note(services.notebook_service.create(name).id, path).title
