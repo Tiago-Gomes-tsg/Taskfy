@@ -16,6 +16,7 @@ from taskfy.integrations.agents.tools_format import flag, number, text, texts, t
 
 DAYS = ("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
 KINDS = {fold(kind["name"]): kind["key"] for kind in DATA["kinds"]}
+USUAL = {kind["key"]: kind for kind in DATA["kinds"]}
 LEVELS = {"foco": 4, "normal": 2, "manter": 1, "pausada": 0}
 ADJUSTMENTS = {
     "minutos_por_estudo": "block_minutes", "pausa": "break_minutes", "maximo_em_dia_cheio": "busy_max",
@@ -52,15 +53,16 @@ TOOLS = [
          f"sequências de dias seguidos. {INTERVIEW}", True,
          dia=text(DAY), dias=number("Quantos dias de estudos mostrar, de 1 a 14. O normal é 3")),
     tool("guardar_rotina", "Guarda o que a pessoa faz toda semana e monta o cronograma em volta. Um compromisso com o id de "
-         "ver_cronograma muda, e sem id é criado. O que não for dito em um novo usa o valor comum do tipo.", False, (), True,
+         "ver_cronograma muda, e sem id é criado. Em um novo, diga dias e horas, senão valem os comuns do tipo. Tempo de se arrumar, de "
+         "ida e de volta só entra se for dito.", False, (), True,
          compromissos=_list(
              "O que existe na semana", ("tipo",), id=number("Id, para mudar um que existe"), tipo=text("Tipo", *KINDS),
-             nome=text("Nome, quando o tipo não basta"), dias=_days("Dias da semana"), comeca=text(f"{HOUR}. No sono, a de deitar"),
+             nome=text("Nome, quando o tipo não basta"), dias=_days("Dias da semana. No sono de sempre, os dias em que acorda. Na noite sem hora, as noites em que se deita"), comeca=text(f"{HOUR}. No sono, a de deitar"),
              termina=text(f"{HOUR}. No sono, a de acordar"),
              se_arrumar=number("Minutos para se arrumar antes. No sono, para desacelerar"), ida=number("Minutos de ida"),
              volta=number("Minutos de volta. No sono, da hora de acordar até estar pronto"),
              horario_varia=flag("Acontece em algum momento entre comeca e termina, como um almoço das 11:30 às 13:00. No tipo dormir, é "
-                                "a noite sem hora: nenhum estudo depois de comeca nem antes de termina, só nos dias em que acorda assim, "
+                                "a noite sem hora: nenhum estudo depois de comeca nem antes de termina, que vale na manhã seguinte a cada noite de dias, "
                                 "e o sono normal continua em outro compromisso"),
              folga_depois=number("Minutos sem estudo depois, para quem costuma sair mais tarde"),
              um_so_dia=text("Acontece em um só dos dias marcados, e este é o mais comum. Confirme a semana com mudar_dia", *DAYS),
@@ -151,6 +153,12 @@ def _one(items: list, name: str, what: str, of=lambda item: item.name):
     return found[0]
 
 
+def _makeup(streak) -> str:
+    if streak.key != "gym":
+        return ""
+    return f", treino em outro dia da semana cobre a falta: {'ligado' if streak.rule.makeup else 'desligado'}"
+
+
 def _told(changes: list[str], text_: str) -> str:
     return "\n".join([text_, *changes])
 
@@ -178,7 +186,7 @@ class ScheduleTools:
             way += ["noite sem hora" if item.kind == "sleep" else "em algum momento desse horário"] if item.loose else []
             way += schedule.rhythm(item)
             lines.append(f"- [{item.id}] {item.title} ({by_key.get(item.kind, item.kind)}): {clock(item.starts)} a {clock(item.ends)}, "
-                         f"{_names(item.weekdays)}" + "".join(f", {part}" for part in way))  # fmt: skip
+                         f"{'noites de ' if item.kind == 'sleep' and item.loose else 'acorda em ' if item.kind == 'sleep' else ''}{_names(item.weekdays)}" + "".join(f", {part}" for part in way))  # fmt: skip
         values = [f"{name} {getattr(routine, key)}" for name, key in ADJUSTMENTS.items()]
         best = next(name for name, key in BEST.items() if key == routine.best_time) if routine.best_time in TIMES else "tanto faz"
         lines.append(f"Ajustes: {', '.join(values)}, melhor_hora {best}, descanso {_names(routine.rest_days)}")
@@ -204,7 +212,7 @@ class ScheduleTools:
                 state = " [feito]" if item.done_at else " [pulado]" if item.skipped_at else ""
                 lines.append(f"- [{item.mark}] {clock(item.start)}, {item.minutes} min: {schedule.title_of(item)}{state}")
         lines.append("Sequências:")
-        lines += [f"- {item.title}: {item.count} dias, recorde {item.best}, {STATES[item.today]}, pede {_names(item.rule.weekdays)}, perdoa {item.rule.grace} por semana" + (f", falta compensar {item.owed} até domingo" if item.owed else "") for item in schedule.streaks()]
+        lines += [f"- {item.title}: {item.count} dias, recorde {item.best}, {STATES[item.today]}, pede {_names(item.rule.weekdays)}, perdoa {item.rule.grace} por semana{_makeup(item)}" + (f", falta compensar {item.owed} até domingo" if item.owed else "") for item in schedule.streaks()]
         return "\n".join(lines)
 
     def guardar_rotina(
@@ -240,7 +248,10 @@ class ScheduleTools:
             schedule.answer_no(kind)
         for item_id in gone:
             schedule.remove_item(item_id)
-        return self._after()
+        # Not everything has a way to go, so nobody guesses.
+        away = [values.get("title") or USUAL[values["kind"]]["name"] for values in fresh if USUAL[values["kind"]]["going"]
+                and not values.keys() & {"going", "coming"} and not values.get("cancels")]  # fmt: skip
+        return self._after() + (f"\nSem tempo de ida e volta: {', '.join(away)}. Se tiver, pergunte e guarde." if away else "")
 
     def _after(self) -> str:
         schedule = self.services.schedule_service
@@ -396,7 +407,7 @@ class ScheduleTools:
             item.key, weekdays=_weekdays(dias) if dias else None, follows=seguir_cronograma, grace=perdoa, minutes=minimo, active=mostrar, makeup=compensa
         )
         now = next(one for one in schedule.streaks(hidden=True) if one.key == item.key)
-        return f"{now.title}: {now.count} dias, pede {_names(now.rule.weekdays)}, perdoa {now.rule.grace} por semana."
+        return f"{now.title}: {now.count} dias, pede {_names(now.rule.weekdays)}, perdoa {now.rule.grace} por semana{_makeup(now)}."
 
     def pausar_cronograma(self, de: str, ate: str, motivo: str = "", cancelar: bool = False) -> str:
         if cancelar:

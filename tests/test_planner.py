@@ -139,18 +139,51 @@ def test_studies_spread_before_a_day_gets_a_second_one():
     assert none == []
 
 
+def test_leisure_with_its_own_time_and_a_dinner_that_varies_do_not_send_the_week_to_the_weekend():
+    items = [
+        item("sleep", 22, 6),
+        item("work", 6, 15, "0,1,2,3,4", coming=45),
+        item("dinner", 17, 19, loose=1) | {"starts": 17 * 60 + 30},
+        item("leisure", 19, 20),
+        item("other", 20, 22),
+    ]
+    routine = ROUTINE | {"leisure_minutes": 60, "block_minutes": 50, "break_minutes": 10}
+    week = plan(routine, items, [subject("a", 4, weekly_minutes=450)], [])
+    # Whole on every day, and the second one goes to the first days before any day has a third.
+    assert minutes_by(week, "weekday") == {0: 95, 1: 95, 2: 50, 3: 50, 4: 50, 5: 50, 6: 50}
+    assert [(block["start"], block["minutes"]) for block in week if block["weekday"] == 0] == [(945, 50), (1005, 45)]
+    # Without a time for leisure in the routine, that hour is still kept.
+    alone = plan(routine, [one for one in items if one["kind"] != "leisure"], [subject("a", 4, weekly_minutes=450)], [])
+    assert minutes_by(alone, "weekday")[0] > 0
+    # A scrap of the evening does not become a second study.
+    short = [*items, item("family", 16, 17) | {"starts": 16 * 60 + 35, "ends": 17 * 60}]
+    assert minutes_by(plan(routine, short, [subject("a", 4)], []), "weekday")[0] == 50
+
+
 def test_a_time_that_varies_keeps_studies_away_from_it():
     items = [item("sleep", 23, 7), item("lunch", 11, 13, loose=1), item("work", 15, 18, coming=30, spare=40)]
     assert week_windows(items)[0] == [[7 * 60, 10 * 60 + 45], [13 * 60, 15 * 60], [19 * 60 + 10, 23 * 60]]
 
 
 def test_a_night_without_a_time_replaces_the_usual_sleep_only_on_its_days():
-    items = [item("sleep", 23, 6, ready=30, coming=45), item("sleep", 22, 10, "1,2", mark="free", loose=1, ready=30, coming=45)]
-    windows = week_windows(items)
+    items = [item("sleep", 23, 6, ready=30, coming=45), item("sleep", 22, 10, "0,1", mark="free", loose=1, ready=30, coming=45)]
+    windows = week_windows(items)  # The nights of Monday and of Tuesday, and it wakes up on Tuesday and on Wednesday.
     assert windows[6] == [[6 * 60 + 45, 22 * 60 + 30]]
     assert windows[0] == [[6 * 60 + 45, 22 * 60]]
     assert windows[1] == [[10 * 60, 22 * 60]]
     assert windows[2] == [[10 * 60, 22 * 60 + 30]]
+    # The same on the dates, and the night of Sunday ends on Monday.
+    assert date_windows(items, 2, ["2026-01-06", "2026-01-07", "2026-01-08"]) == windows[2]
+    sunday = [items[0], items[1] | {"weekdays": "6"}]
+    assert week_windows(sunday)[0][0][0] == 10 * 60 and week_windows(sunday)[6] == [[6 * 60 + 45, 22 * 60]]
+    assert planner.in_week(sunday)[1]["weekdays"] == "6"
+    # After midnight it is still the night of the day before.
+    late = [items[0], items[1] | {"starts": 60}]
+    assert week_windows(late)[1] == [[0, 60], [10 * 60, planner.DAY]]
+    # Once in two weeks, by the week of the night and not by the one of the morning.
+    turn = [items[0], items[1] | {"weekdays": "6", "every": 2, "since": "2026-01-05"}]
+    assert date_windows(turn, 0, ["2026-01-11", "2026-01-12", "2026-01-13"])[0][0] == 10 * 60
+    assert date_windows(turn, 0, ["2026-01-04", "2026-01-05", "2026-01-06"])[0][0] == 6 * 60 + 45
 
 
 def test_the_same_week_keeps_its_marks():

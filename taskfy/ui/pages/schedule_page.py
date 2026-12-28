@@ -630,6 +630,7 @@ class SchedulePage(QWidget):
         for item in self.schedule.items():
             length = (item.ends - item.starts) % DAY
             for day in days_of(usual.get(item.mark, "")):
+                day += planner.is_free_night(asdict(item))  # It is of the night before.
                 first = day * DAY + (item.ends - length if item.kind == "sleep" else item.starts)
                 start, end = first - item.going, first + length + (0 if item.kind == "sleep" else item.coming)
                 while start < end:  # What passes midnight goes on in the next day.
@@ -767,7 +768,9 @@ class SchedulePage(QWidget):
         if item.loose:
             about[0] = f"entre {clock(item.starts)} e {clock(item.ends)}"
             if item.kind == "sleep":
-                about[0] = f"sem estudo das {clock(item.starts)} às {clock(item.ends)}"
+                about = [f"sem estudo das {clock(item.starts)} às {clock(item.ends)}", f"noites: {days_text(item.weekdays)}"]
+        elif item.kind == "sleep":
+            about[1] = f"acorda: {days_text(item.weekdays)}"
         off = item.starts == item.ends
         if off:
             about = [days_text(item.weekdays)]
@@ -976,6 +979,8 @@ class SchedulePage(QWidget):
         about = [state, f"recorde de {_days(item.best)}", days_text(rule.weekdays)]
         if rule.grace:
             about.append(f"perdoa mais {item.grace} nesta semana" if item.grace else "já usou o perdão desta semana")
+        if item.key == "gym":
+            about.append("treino em outro dia cobre a falta" if rule.makeup else "treino em outro dia não cobre a falta")
         if item.owed:
             about.append(f"falta compensar {item.owed} {'treino' if item.owed == 1 else 'treinos'} até domingo")
         if rule.minutes:

@@ -28,7 +28,7 @@ Esta é a lista completa. O resumo e a instalação estão no [README](../README
 - Responda como é a sua rotina (sono, trabalho, faculdade, trajetos, refeições, academia, lazer e o que mais houver) e o que você estuda. O Taskfy encaixa o estudo no tempo que sobra, dá mais tempo ao que está em foco e cria as tarefas. Não precisa de IA nem de internet.
 - Tudo pode ser mudado à mão: atrasar, trocar de dia, pular, mudar só uma data ou pausar nas férias. O resto se ajeita em volta.
 - Os estudos se espalham pela semana: nenhum dia ganha o segundo antes de os outros dias livres ganharem o primeiro.
-- A rotina aceita refeição sem hora certa (entre 11h30 e 13h, por exemplo), noite sem hora para dormir e folga depois de um compromisso. O botão “Saí tarde” empurra os estudos do dia, e o que não couber acha outro dia.
+- A rotina aceita refeição sem hora certa (entre 11h30 e 13h, por exemplo), noite sem hora para dormir e folga depois de um compromisso. A noite sem hora é marcada no dia em que você se deita, e a hora de acordar vale na manhã seguinte. O botão “Saí tarde” empurra os estudos do dia, e o que não couber acha outro dia.
 - Um compromisso pode cair em um dia ou outro: você diz qual foi na semana e o estudo troca de lugar. Ele também pode fechar o dia, sem estudo depois.
 - Escalas: algo a cada tantas semanas, com folga no lugar de outro compromisso. Essa semana é montada à parte, e as setas da tela Semana mostram as próximas.
 - Um foguinho para o estudo, um para cada matéria e um para a academia. Dia de descanso e dia que não é da matéria nunca apagam a sequência, e um treino em outro dia da mesma semana cobre a falta na academia.

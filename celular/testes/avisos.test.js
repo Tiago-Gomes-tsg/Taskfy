@@ -123,7 +123,7 @@ test('um treino que faltou só avisa na última chance de compensar, e um treino
 test('sair tarde muda a hora do aviso do estudo', async (context) => {
   context.mock.timers.enable({ apis: ['Date'], now: new Date(`${cronograma.today()}T16:00`) })
   const today = cronograma.today()
-  await cronograma.saveItems([{ kind: 'work', weekdays: String(cronograma.weekdayOf(today)), starts: '09:00', ends: '15:00' }])
+  await cronograma.saveItems([{ kind: 'work', weekdays: String(cronograma.weekdayOf(today)), starts: '09:00', ends: '15:00', coming: 30 }])
   await cronograma.saveSubject({ name: 'Matemática' })
   const [{ uid }] = cronograma.subjects()
   await cronograma.saveBlock({ kind: 'study', subject_id: uid, weekday: cronograma.weekdayOf(today), start: 1050, minutes: 40 })

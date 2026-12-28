@@ -32,6 +32,13 @@ test('a IA entrevista, guarda a rotina e monta a semana', async () => {
   const shown = await run('ver_cronograma', {})
   for (const part of ['20 min de ida', 'História', 'pode cair em terca', 'cartões de']) assert.ok(shown.includes(part), part)
 
+  assert.ok(shown.includes('acorda em segunda'))
+  assert.doesNotMatch(answer, /Sem tempo de ida/)
+  assert.match(await run('guardar_rotina', { compromissos: [{ tipo: 'curso ou aula particular', nome: 'Aula de canto', dias: ['sabado'] }] }), /Sem tempo de ida e volta: Aula de canto/)
+  const singing = cronograma.items().find((item) => item.title === 'Aula de canto')
+  assert.deepEqual([singing.ready, singing.going, singing.coming], [0, 0, 0])
+  await cronograma.removeItem(singing.uid)
+
   await assert.rejects(run('guardar_rotina', { compromissos: [{ tipo: 'jantar' }, { tipo: 'outra coisa', nome: 'Violão', comeca: '99:00' }] }))
   assert.equal(cronograma.items().length, 3, 'um valor errado deixa tudo como estava')
   await assert.rejects(run('guardar_materias', { materias: [{ nome: 'Física', caderno: 'Não existe' }] }))
@@ -86,6 +93,9 @@ test('a IA muda um estudo, um dia e uma sequência', async () => {
   for (const part of ['em algum momento desse horário', 'noite sem hora', '20 min de folga depois']) assert.ok(listed.includes(part), part)
   await run('configurar_sequencia', { sequencia: 'Academia', compensa: false })
   assert.equal(cronograma.streaks({ hidden: true }).find((item) => item.key === 'gym').rule.makeup, 0)
+  assert.match(await run('ver_cronograma', {}), /cobre a falta: desligado/)
+  assert.ok(listed.includes('noites de domingo'))
+  assert.match(await run('configurar_sequencia', { sequencia: 'Academia', compensa: true }), /cobre a falta: ligado/)
   await run('guardar_rotina', { compromissos: [
     { tipo: 'esporte ou caminhada', dias: ['quarta', 'sabado'], um_so_dia: 'sabado', sem_estudo_depois: true },
     { tipo: 'outra coisa', folga: true, no_lugar_de: 'Trabalho', dias: ['quinta'], a_cada_semanas: 5, desde: ahead(7) },

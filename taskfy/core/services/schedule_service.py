@@ -195,7 +195,9 @@ class ScheduleService:
             raise ValidationError("Esse tipo de compromisso não existe.")
         now = asdict(before) if before else {
             "mark": uuid4().hex, "title": usual["name"] if kind != "other" else "", "weekdays": usual["days"],
-            **{name: usual[name] for name in ("starts", "ends", "ready", "going", "coming")},
+            "starts": usual["starts"], "ends": usual["ends"],
+            # The forms show the usual minutes, and here nobody would see them. Only a sleep has them without being told.
+            **{name: usual[name] if kind == "sleep" else 0 for name in ("ready", "going", "coming")},
             "light": 0, "travel_light": 0, "spare": 0, "loose": 0, "day": "", "replaces": "",
             "closes": 0, "usual": -1, "every": 1, "since": "", "cancels": "",
         }  # fmt: skip
@@ -229,7 +231,7 @@ class ScheduleService:
         if not clean["weekdays"] and not clean["day"]:
             raise ValidationError("Escolha pelo menos um dia da semana.")
         days = days_of(clean["weekdays"])
-        if len(days) < 2:
+        if len(days) < 2 or kind == "sleep":
             clean["usual"] = -1
         elif clean["usual"] >= 0 and clean["usual"] not in days and "usual" not in values:
             clean["usual"] = days[0]  # Only the days changed.
@@ -945,15 +947,15 @@ class ScheduleService:
     def _place(self, day: date, minutes: int, *, but: str = "") -> list[int] | None:
         now, routine = local_now(), self.routine()
         after = now.hour * 60 + now.minute if day == now.date() else 0
-        windows = self._windows(day)
+        windows, close = self._windows(day), self._windows(day, margin=False)
         for item in self.agenda(day):
             if item.mark != but and _open(item):
-                pause = routine.break_minutes
-                windows = planner.subtract(windows, item.start - pause, item.start + item.minutes + pause)
-        return planner.place(windows, minutes, min(planner.SHORTEST, minutes), routine.best_time, after)
+                taken = (item.start - routine.break_minutes, item.start + item.minutes + routine.break_minutes)
+                windows, close = planner.subtract(windows, *taken), planner.subtract(close, *taken)
+        return planner.find_place(windows, close, minutes, min(planner.SHORTEST, minutes), routine.best_time, after)
 
-    def _windows(self, day: date) -> list[list[int]]:
-        return planner.date_windows([asdict(item) for item in self._items()], day.weekday(), _dates(day))
+    def _windows(self, day: date, *, margin: bool = True) -> list[list[int]]:
+        return planner.date_windows([asdict(item) for item in self._items()], day.weekday(), _dates(day), margin)
 
     def refit(self, day: date, *, keep: str = "", late: int | None = None, first: date | None = None) -> list[str]:
         """After something changed on a date, each study that lost its place finds another. Tells what moved.
@@ -964,8 +966,8 @@ class ScheduleService:
         """
         now = local_now()
         minute = now.hour * 60 + now.minute if day == now.date() else -1  # What already began stays.
-        windows = self._windows(day)
-        roomy, pause = windows, self.routine().break_minutes
+        windows = self._windows(day, margin=False)
+        roomy, close, pause = self._windows(day), windows, self.routine().break_minutes
         waiting, told = [], []
         items = [item for item in self.agenda(day) if _open(item) and item.kind == "study"]
         # In the order of the day, so that each one gives way to the one before it.
@@ -974,7 +976,7 @@ class ScheduleService:
             inside = any(first <= start and start + minutes <= last for first, last in windows)
             began = start <= minute and (late is None or start < late)
             if not (item.mark == keep or inside or began):
-                spot = planner.place(roomy, minutes, min(planner.SHORTEST, minutes), "any", max(start, minute))
+                spot = planner.find_place(roomy, close, minutes, min(planner.SHORTEST, minutes), "any", max(start, minute))
                 if not spot:
                     waiting.append(item)
                     continue
@@ -983,6 +985,7 @@ class ScheduleService:
                 told.append(f"{self.title_of(item)} foi para {clock(start)}")
             windows = planner.subtract(windows, start, start + minutes)
             roomy = planner.subtract(roomy, start - pause, start + minutes + pause)
+            close = planner.subtract(close, start - pause, start + minutes + pause)
         for item in waiting:
             nearby = [day + timedelta(days=step) for step in range(AHEAD + 1)]
             for other in [first, *nearby] if first and first >= now.date() else nearby:

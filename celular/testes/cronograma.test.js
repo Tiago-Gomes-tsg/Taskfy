@@ -74,6 +74,7 @@ test('a semana e as sequências saem iguais no celular e no PC', async () => {
     const [item] = values[1]
     const changed = item ? [...values[1], { ...item, day: days[1], replaces: item.mark, mark: 'x', starts: 600, ends: pick(random, [600, 700]) }] : values[1]
     asked.push(['date_windows', [changed, cronograma.weekdayOf(days[1]), days.slice(0, 3)]])
+    asked.push(['date_windows', [changed, cronograma.weekdayOf(days[1]), days.slice(0, 3), false]])
   }
   const names = { date_windows: 'dateWindows', week_of: 'weekOf' }
   const theirs = await pc.run('schedule', ['plan', asked])

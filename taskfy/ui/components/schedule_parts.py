@@ -186,7 +186,7 @@ def item_fields(kind: str, item=None) -> list[Field]:
         title = item.title if item else "" if kind == "other" else usual["name"]
         fields.append(Field("title", "Nome", title, limit=60, hint="Ex.: aula de violão"))
     fields += [
-        Field("weekdays", "Dias", days_of(now("weekdays")), "days"),
+        Field("weekdays", "Acorda em" if kind == "sleep" else "Dias", days_of(now("weekdays")), "days"),
         Field("starts", usual.get("starts_name", "Começa às"), time_of(now("starts")), "time"),
         Field("ends", usual.get("ends_name", "Termina às"), time_of(now("ends")), "time"),
     ]
@@ -213,10 +213,10 @@ def night_fields(item=None) -> list[Field]:
     """A night without a time to sleep or to wake up."""
     starts, ends = (item.starts, item.ends) if item else FREE_NIGHT
     return [
-        Field("weekdays", "Dias", days_of(item.weekdays) if item else [], "days"),
-        Field("starts", "Na véspera, estudo só até", time_of(starts), "time"),
-        Field("ends", "No dia, estudo só depois das", time_of(ends), "time"),
-        Field("", "", "Marque os dias em que você acorda sem hora. Neles, isto vale no lugar do sono de sempre.", "note"),
+        Field("weekdays", "Noites", days_of(item.weekdays) if item else [], "days"),
+        Field("starts", "Nessa noite, estudo só até", time_of(starts), "time"),
+        Field("ends", "Na manhã seguinte, só depois das", time_of(ends), "time"),
+        Field("", "", "Marque a noite em que você se deita. A hora de acordar vale na manhã seguinte, no lugar do sono de sempre.", "note"),
     ]
 
 
@@ -235,7 +235,7 @@ def option_fields(item, others: list) -> list[Field]:
     """What few commitments need, apart from the usual form."""
     days = days_of(item.weekdays)
     fields = []
-    if len(days) > 1:
+    if len(days) > 1 and item.kind != "sleep":
         options = [("Em todos os dias marcados", -1)]
         options += [(f"Em um só, quase sempre {WEEKDAYS[day][1].lower()}", day) for day in days]
         fields.append(Field("usual", "Acontece", item.usual, "choice", options=tuple(options)))

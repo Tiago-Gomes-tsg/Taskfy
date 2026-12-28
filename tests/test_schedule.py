@@ -413,7 +413,7 @@ def test_overtime_leaves_room_and_a_late_exit_moves_the_study(plan, clock):
 def test_a_lunch_that_varies_and_a_night_without_a_time(plan):
     lunch = next(item for item in plan.items() if item.kind == "lunch")
     plan.save_item({"loose": 1, "starts": "11:30", "ends": "13:30"}, lunch.id)
-    plan.save_items([{"kind": "sleep", "loose": 1, "weekdays": "2"}])
+    plan.save_items([{"kind": "sleep", "loose": 1, "weekdays": "1"}])
     night = next(item for item in plan.items() if item.loose and item.kind == "sleep")
     assert (night.title, night.starts, night.ends) == ("Noite sem hora", 22 * 60, 10 * 60)
     free = [(f"{slot.start:%H:%M}", f"{slot.end:%H:%M}") for slot in plan.free_slots(date(2026, 3, 7)) if not slot.light]
@@ -423,6 +423,20 @@ def test_a_lunch_that_varies_and_a_night_without_a_time(plan):
     # An exact time on a date is exact.
     plan.change_date(lunch.id, MONDAY, "12:00", "12:30")
     assert next(item for item in plan.day_items(MONDAY) if item.kind == "lunch").item.loose == 0
+
+
+def test_only_what_was_told_is_kept_and_the_margin_of_a_meal_can_be_used(plan):
+    plan.save_items([
+        {"kind": "work", "title": "Aula por vídeo", "weekdays": "6", "starts": "09:00", "ends": "11:00"},
+        {"kind": "dinner", "loose": 1, "starts": "18:00", "ends": "20:00"},
+    ])  # fmt: skip
+    lesson = next(item for item in plan.items() if item.title == "Aula por vídeo")
+    assert (lesson.ready, lesson.going, lesson.coming) == (0, 0, 0)
+    # A study that ends when the dinner may begin is not in its way, so another change of the day leaves it there.
+    subject_id = plan.subjects()[0].id
+    plan.save_block({"weekday": 0, "start": "17:05", "minutes": 50, "subject_id": subject_id})
+    plan.add_date("Dentista", MONDAY, "20:30", "21:00")
+    assert 17 * 60 + 5 in [item.start for item in study(plan, MONDAY)]
 
 
 def test_a_training_on_another_day_covers_the_miss(plan, clock):
@@ -529,7 +543,12 @@ def test_the_agent_interviews_and_builds_the_schedule(services, clock):
     shown = use("ver_cronograma")
     assert "20 min de ida" in shown and "História" in shown and "pode cair em terca" in shown
     assert "cartões de" in shown, "the lunch accepts some cards"
-    assert "18:20 a 22:30" in use("horarios_livres")
+    assert "17:50 a 22:30" in use("horarios_livres")
+    assert "Sem tempo de ida e volta" not in answer
+    more = use("guardar_rotina", compromissos=[{"tipo": "curso ou aula particular", "nome": "Aula de canto", "dias": ["sabado"]}])
+    assert "Sem tempo de ida e volta: Aula de canto" in more
+    schedule.remove_item(next(item for item in schedule.items() if item.title == "Aula de canto").id)
+    assert "acorda em segunda" in use("ver_cronograma")
 
     with pytest.raises(ValidationError):  # One wrong value leaves everything as it was.
         use("guardar_rotina", compromissos=[{"tipo": "jantar"}, {"tipo": "outra coisa", "nome": "Violão", "comeca": "99:00"}])
@@ -589,6 +608,9 @@ def test_the_agent_changes_a_study_a_day_and_a_streak(services, plan, clock):
         assert part in shown
     use("configurar_sequencia", sequencia="Academia", compensa=False)
     assert next(item for item in plan.streaks(hidden=True) if item.key == "gym").rule.makeup == 0
+    assert "cobre a falta: desligado" in use("ver_cronograma") and "noites de domingo" in shown
+    assert "cobre a falta: ligado" in use("configurar_sequencia", sequencia="Academia", compensa=True)
+    assert "cobre a falta" not in use("configurar_sequencia", sequencia="Estudo", perdoa=1)
     use("guardar_rotina", compromissos=[
         {"tipo": "esporte ou caminhada", "dias": ["quarta", "sabado"], "um_so_dia": "sabado", "sem_estudo_depois": True},
         {"tipo": "outra coisa", "folga": True, "no_lugar_de": "Trabalho", "dias": ["quarta"], "a_cada_semanas": 5, "desde": "2026-03-04"},

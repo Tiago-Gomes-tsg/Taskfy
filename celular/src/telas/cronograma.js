@@ -4,7 +4,7 @@ import * as cronograma from '../cronograma.js'
 import * as dados from '../dados.js'
 import * as ia from '../ia.js'
 import { button, card, chips, confirm, count, empty, field, h, icon, iconButton, input, row, safeColor, select, sheet, toast } from '../tela.js'
-import { FREE_NIGHT, inWeek } from '../planejador.js'
+import { FREE_NIGHT, inWeek, isFreeNight } from '../planejador.js'
 import { prepare } from './conversa.js'
 
 const { DAY, DAY_NAMES, FOCUS, KINDS, LIMITS, TIMES, clock, daysOf, duration } = cronograma
@@ -73,10 +73,10 @@ function form(fields) {
 
 /** Uma noite sem hora para dormir nem para acordar. */
 const nightFields = (item = null) => [
-  { key: 'weekdays', label: 'Dias em que acorda sem hora', kind: 'days', value: item?.weekdays ?? '' },
-  { key: 'starts', label: 'Na véspera, estudo só até', kind: 'time', value: item?.starts ?? FREE_NIGHT[0] },
-  { key: 'ends', label: 'No dia, estudo só depois das', kind: 'time', value: item?.ends ?? FREE_NIGHT[1] },
-  { kind: 'note', label: 'Nesses dias, isto vale no lugar do sono de sempre.' },
+  { key: 'weekdays', label: 'Noites', hint: 'A noite em que você se deita. A hora de acordar vale na manhã seguinte.', kind: 'days', value: item?.weekdays ?? '' },
+  { key: 'starts', label: 'Nessa noite, estudo só até', kind: 'time', value: item?.starts ?? FREE_NIGHT[0] },
+  { key: 'ends', label: 'Na manhã seguinte, estudo só depois das', kind: 'time', value: item?.ends ?? FREE_NIGHT[1] },
+  { kind: 'note', label: 'Nessas noites, isto vale no lugar do sono de sempre.' },
 ]
 
 function itemFields(kind, item = null) {
@@ -86,7 +86,7 @@ function itemFields(kind, item = null) {
   const way = usual.travel || item?.going || item?.coming
   return [
     kind !== 'sleep' && { key: 'title', label: 'Nome', value: item?.title ?? (kind === 'other' ? '' : usual.name), placeholder: 'Ex.: aula de violão' },
-    { key: 'weekdays', label: 'Dias', kind: 'days', value: now('weekdays') },
+    { key: 'weekdays', label: kind === 'sleep' ? 'Acorda em' : 'Dias', kind: 'days', value: now('weekdays') },
     { key: 'starts', label: usual.starts_name ?? 'Começa às', kind: 'time', value: now('starts') },
     { key: 'ends', label: usual.ends_name ?? 'Termina às', kind: 'time', value: now('ends') },
     kind !== 'sleep' && { key: 'loose', label: 'Horário', kind: 'choice', value: item?.loose ?? 0, options: WHEN },
@@ -214,7 +214,7 @@ export function render(place, view = 'dia') {
   const addDayOff = () => ask('Folga ou escala', offFields(), (values) => cronograma.saveItem({ kind: 'other', starts: 0, ends: 0, ...values }), 'Adicionar')
   /** O que poucos compromissos precisam, fora do formulário comum. */
   const editOptions = (item) => ask(`Opções de ${item.title}`, [
-    ...(daysOf(item.weekdays).length > 1 ? [{ key: 'usual', label: 'Acontece', kind: 'choice', value: item.usual,
+    ...(daysOf(item.weekdays).length > 1 && item.kind !== 'sleep' ? [{ key: 'usual', label: 'Acontece', kind: 'choice', value: item.usual,
       options: [[-1, 'Em todos os dias marcados'], ...daysOf(item.weekdays).map((day) => [day, `Em um só, quase sempre ${DAY_NAMES[day].toLowerCase()}`])] }] : []),
     ...rhythmFields(item),
     { key: 'cancels', label: 'No lugar de', kind: 'choice', value: item.cancels, options: [['', 'De nada'], ...others(item).map((one) => [one.mark, one.title])] },
@@ -405,11 +405,12 @@ export function render(place, view = 'dia') {
     const busy = inWeek(cronograma.items()).flatMap((item) => daysOf(item.weekdays).flatMap((day) => {
       const length = (item.ends - item.starts + DAY) % DAY
       const begin = item.kind === 'sleep' ? item.ends - length : item.starts
-      const [from, to] = [day * DAY + begin - item.going, day * DAY + begin + length + (item.kind === 'sleep' ? 0 : item.coming)]
+      const base = (day + isFreeNight(item)) * DAY // A noite sem hora é da véspera.
+      const [from, to] = [base + begin - item.going, base + begin + length + (item.kind === 'sleep' ? 0 : item.coming)]
       const found = []
       for (let at = from; at < to; at = (Math.floor(at / DAY) + 1) * DAY) { // O que passa da meia-noite segue no dia seguinte.
-        const base = Math.floor(at / DAY) * DAY
-        found.push(piece(((base / DAY) + 7) % 7, at - base, Math.min(to - base, DAY)))
+        const start = Math.floor(at / DAY) * DAY
+        found.push(piece(((start / DAY) + 7) % 7, at - start, Math.min(to - start, DAY)))
       }
       return found
     }))
@@ -487,8 +488,8 @@ export function render(place, view = 'dia') {
     const sleep = item.kind === 'sleep'
     if (item.starts === item.ends) return [daysText(item.weekdays), ...cronograma.rhythm(item)].join(', ')
     const [from, to] = [clock(item.starts), clock(item.ends)]
-    if (sleep && item.loose) return [`sem estudo das ${from} às ${to}`, daysText(item.weekdays), ...cronograma.rhythm(item)].join(', ')
-    return [item.loose ? `entre ${from} e ${to}` : `${from} às ${to}`, daysText(item.weekdays), item.ready && `${duration(item.ready)} ${sleep ? 'para desacelerar' : 'para se arrumar'}`,
+    if (sleep && item.loose) return [`sem estudo das ${from} às ${to}`, `noites: ${daysText(item.weekdays)}`, ...cronograma.rhythm(item)].join(', ')
+    return [item.loose ? `entre ${from} e ${to}` : `${from} às ${to}`, `${sleep ? 'acorda: ' : ''}${daysText(item.weekdays)}`, item.ready && `${duration(item.ready)} ${sleep ? 'para desacelerar' : 'para se arrumar'}`,
       item.going && `${duration(item.going)} de ida`, item.coming && `${duration(item.coming)} ${sleep ? 'para começar o dia' : 'de volta'}`, item.spare && `${duration(item.spare)} de folga depois`, (item.light || item.travel_light) && 'com revisão de cartões', ...cronograma.rhythm(item)].filter(Boolean).join(', ')
   }
 
@@ -558,6 +559,7 @@ export function render(place, view = 'dia') {
     const { rule } = item
     const about = [{ done: 'Hoje já conta', due: 'Falta o de hoje', free: 'Hoje não é dia' }[item.today], `recorde de ${count(item.best, 'dia', 'dias')}`, daysText(rule.weekdays),
       rule.grace > 0 && (item.grace ? `perdoa mais ${item.grace} nesta semana` : 'já usou o perdão desta semana'), 
+      item.key === 'gym' && (rule.makeup ?? 1 ? 'treino em outro dia cobre a falta' : 'treino em outro dia não cobre a falta'),
       item.owed > 0 && `falta compensar ${count(item.owed, 'treino', 'treinos')} até domingo`, rule.minutes > 0 && `mínimo de ${duration(rule.minutes)}`]
     return card(h('div', { class: 'd-flex align-items-center' }, h('h2', { class: 'flex-fill m-0' }, item.title), iconButton(`Ajustar a sequência de ${item.title}`, 'settings', () => editStreak(item))),
       flame(item, item.count === 1 ? 'dia seguido' : 'dias seguidos'),

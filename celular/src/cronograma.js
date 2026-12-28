@@ -155,7 +155,9 @@ function cleanItem(values, before = null) {
   if (!usual) throw new Error('Esse tipo de compromisso não existe.')
   const now = before ? { ...before } : {
     mark: dados.hex(16), title: kind === 'other' ? '' : usual.name, weekdays: usual.days,
-    starts: usual.starts, ends: usual.ends, ready: usual.ready, going: usual.going, coming: usual.coming,
+    starts: usual.starts, ends: usual.ends, ready: 0, going: 0, coming: 0,
+    // Os formulários mostram os minutos comuns, e aqui ninguém os veria. Só o sono os tem sem ninguém dizer.
+    ...(kind === 'sleep' && { ready: usual.ready, going: usual.going, coming: usual.coming }),
     light: 0, travel_light: 0, spare: 0, loose: 0, day: '', replaces: '',
     closes: 0, usual: -1, every: 1, since: '', cancels: '',
   }
@@ -172,7 +174,7 @@ function cleanItem(values, before = null) {
   for (const [name, title] of [['ready', 'Se arrumar'], ['going', 'Ir'], ['coming', 'Voltar'], ['spare', 'Folga depois']]) clean[name] = number(now[name], title, 0, MOST_WAY)
   if (!clean.weekdays && !clean.day) throw new Error('Escolha pelo menos um dia da semana.')
   const days = daysOf(clean.weekdays)
-  if (days.length < 2) clean.usual = -1
+  if (days.length < 2 || kind === 'sleep') clean.usual = -1
   else if (clean.usual >= 0 && !days.includes(clean.usual) && values.usual === undefined) clean.usual = days[0] // Só os dias mudaram.
   if (clean.usual >= 0 && !days.includes(clean.usual)) throw new Error('O dia mais comum precisa ser um dos dias marcados.')
   if (clean.every > 1) {
@@ -744,14 +746,14 @@ async function shiftTo(session, day, start, minutes) {
   if (task && !task.deleted_at) await dados.save(task.uid, 'task', { ...times(moved), ...(task.status === 'archived' && { status: 'todo', completed_at: null, archived_at: null }) })
 }
 
-const windowsOf = (day) => planejador.dateWindows(allItems(), weekdayOf(day), dates(day))
+const windowsOf = (day, margin = true) => planejador.dateWindows(allItems(), weekdayOf(day), dates(day), margin)
 
 function placeOn(day, minutes, but = '') {
   const [now, how] = [new Date(), routine()]
   const pause = how.break_minutes
-  let windows = windowsOf(day)
-  for (const one of agenda(day)) if (one.mark !== but && isOpen(one)) windows = planejador.subtract(windows, one.start - pause, one.start + one.minutes + pause)
-  return planejador.place(windows, minutes, Math.min(SHORTEST, minutes), how.best_time, day === today(now) ? minuteOf(now) : 0)
+  let [windows, close] = [windowsOf(day), windowsOf(day, false)]
+  for (const one of agenda(day)) if (one.mark !== but && isOpen(one)) [windows, close] = [windows, close].map((free) => planejador.subtract(free, one.start - pause, one.start + one.minutes + pause))
+  return planejador.findPlace(windows, close, minutes, Math.min(SHORTEST, minutes), how.best_time, day === today(now) ? minuteOf(now) : 0)
 }
 
 /** Depois que algo mudou em uma data, cada estudo que perdeu o lugar acha outro. Conta o que mudou. */
@@ -759,8 +761,8 @@ async function _refit(day, keep = '', late = null, first = null) {
   const now = new Date()
   const minute = day === today(now) ? minuteOf(now) : -1 // O que já começou fica.
   const pause = routine().break_minutes
-  let windows = windowsOf(day)
-  let roomy = windows
+  let windows = windowsOf(day, false)
+  let [roomy, close] = [windowsOf(day), windows]
   const [waiting, told] = [[], []]
   // Na ordem do dia, para cada um abrir espaço para o anterior.
   const order = (one) => (one.mark === keep ? -1 : one.start)
@@ -769,7 +771,7 @@ async function _refit(day, keep = '', late = null, first = null) {
     const inside = windows.some(([first, last]) => first <= start && start + minutes <= last)
     const began = start <= minute && (late === null || start < late) // Se algo foi até mais tarde, o que vinha depois não começou.
     if (!(one.mark === keep || inside || began)) {
-      const spot = planejador.place(roomy, minutes, Math.min(SHORTEST, minutes), 'any', Math.max(start, minute))
+      const spot = planejador.findPlace(roomy, close, minutes, Math.min(SHORTEST, minutes), 'any', Math.max(start, minute))
       if (!spot) {
         waiting.push(one)
         continue
@@ -779,7 +781,7 @@ async function _refit(day, keep = '', late = null, first = null) {
       told.push(`${titleOf(one)} foi para ${clock(start)}`)
     }
     windows = planejador.subtract(windows, start, start + minutes)
-    roomy = planejador.subtract(roomy, start - pause, start + minutes + pause)
+    ;[roomy, close] = [roomy, close].map((free) => planejador.subtract(free, start - pause, start + minutes + pause))
   }
   for (const one of waiting) {
     let place = null

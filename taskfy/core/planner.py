@@ -7,7 +7,7 @@ and a whole number, so that both give exactly the same week. Times are minutes o
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, timedelta
 
 from taskfy.app.config import project_root
 
@@ -59,26 +59,34 @@ def _monday(text: str) -> int:
     return day.toordinal() - day.weekday()
 
 
+def is_free_night(item: dict) -> bool:
+    """A sleep without a time. Its days are the ones of the night, and the person wakes up on the next one."""
+    return item["kind"] == "sleep" and bool(item["loose"])
+
+
 def on_day(items: list[dict], weekday: int, when: str) -> list[dict]:
     """What is of every week and happens on a weekday, or on a date when `when` has one.
 
     What falls on one day or another is on the most common one. What another thing cancels is not there, and the
-    usual sleep gives way to a night without a time.
+    usual sleep gives way to a night without a time. That night is of the day before, and here it is where it ends.
     """
     own = {item["replaces"]: item for item in items if when and item["day"] == when and item["replaces"]}
     mine = []
+    eve = (date.fromisoformat(when) - timedelta(days=1)).isoformat() if when else ""
     for item in items:
-        days = days_of(item["weekdays"])
+        days, turn = days_of(item["weekdays"]), when
         if item["usual"] in days:
             days = [item["usual"]]
-        if not item["day"] and weekday in days and is_turn(item, when):
+        if is_free_night(item):
+            days, turn = [(day + 1) % 7 for day in days], eve
+        if not item["day"] and weekday in days and is_turn(item, turn):
             mine.append(item)
     gone = set()
     for item in mine:
         changed = own.get(item["mark"])
         if item["cancels"] and (not changed or changed["starts"] != changed["ends"]):
             gone.add(item["cancels"])
-    free = any(item["kind"] == "sleep" and item["loose"] for item in mine)
+    free = any(is_free_night(item) for item in mine)
     return [
         item
         for item in mine
@@ -97,9 +105,9 @@ def in_week(items: list[dict], dates: list[str] | None = None) -> list[dict]:
     days: dict[str, list[int]] = {}
     for day in range(7):
         for item in on_day(weekly, day, dates[day] if dates else ""):
-            days.setdefault(item["mark"], []).append(day)
+            days.setdefault(item["mark"], []).append((day - 1) % 7 if is_free_night(item) else day)
     return [
-        item | {"weekdays": ",".join(map(str, days[item["mark"]])), "usual": -1, "every": 1, "since": "", "cancels": ""}
+        item | {"weekdays": ",".join(map(str, sorted(days[item["mark"]]))), "usual": -1, "every": 1, "since": "", "cancels": ""}
         for item in weekly
         if item["mark"] in days and item["starts"] != item["ends"]
     ]
@@ -165,15 +173,18 @@ def subtract(windows: list[list[int]], start: int, end: int) -> list[list[int]]:
     return left
 
 
-def week_windows(items: list[dict]) -> list[list[list[int]]]:
-    """The free time of each weekday. What passes the end of Sunday comes back on Monday."""
+def week_windows(items: list[dict], margin: bool = True) -> list[list[list[int]]]:
+    """The free time of each weekday. What passes the end of Sunday comes back on Monday.
+
+    Without `margin`, it goes until the first minute when something without an exact time may happen.
+    """
     busy = spans(items, [(day, day, "") for day in range(7)])
     found = []
     for day in range(7):
         windows = [[day * DAY, (day + 1) * DAY]]
         for item in busy:
             for turn in (-WEEK, 0, WEEK):
-                windows = subtract(windows, item["before"] + turn, item["after"] + turn)
+                windows = subtract(windows, item["before" if margin else "start"] + turn, item["after"] + turn)
         found.append([[first - day * DAY, last - day * DAY] for first, last in windows])
     return found
 
@@ -183,11 +194,11 @@ def around(weekday: int, dates: list[str]) -> list[tuple[int, int, str]]:
     return [(step, (weekday + step) % 7, dates[step + 1]) for step in (-1, 0, 1)]
 
 
-def date_windows(items: list[dict], weekday: int, dates: list[str]) -> list[list[int]]:
+def date_windows(items: list[dict], weekday: int, dates: list[str], margin: bool = True) -> list[list[int]]:
     """The free time of one date, with what changed only in it. `dates` are the day before, the day and the next."""
     windows = [[0, DAY]]
     for item in spans(items, around(weekday, dates)):
-        windows = subtract(windows, item["before"], item["after"])
+        windows = subtract(windows, item["before" if margin else "start"], item["after"])
     return windows
 
 
@@ -205,6 +216,13 @@ def place(windows: list[list[int]], minutes: int, shortest: int, best: str = "an
     return None
 
 
+def find_place(
+    windows: list[list[int]], close: list[list[int]], minutes: int, shortest: int, best: str = "any", after: int = 0
+) -> list[int] | None:
+    """Like `place`, but a study that does not fit whole in `windows` may use the margin that `close` still has."""
+    return place(windows, minutes, minutes, best, after) or place(close, minutes, shortest, best, after)
+
+
 # The week
 
 
@@ -217,7 +235,7 @@ def plan(
     """
     items = in_week(items, dates)
     active = [item for item in subjects if item["focus"] > 0 and days_of(item["weekdays"])]
-    windows = week_windows(items)
+    windows, close = week_windows(items), week_windows(items, margin=False)
     rest_days = days_of(routine["rest_days"])
     pause = routine["break_minutes"]
     budgets, given = [], {item["mark"]: 0 for item in active}
@@ -226,15 +244,21 @@ def plan(
         for block in kept:
             if block["weekday"] != day:
                 continue
-            windows[day] = subtract(windows[day], block["start"] - pause, block["start"] + block["minutes"] + pause)
+            for free_time in (windows, close):
+                free_time[day] = subtract(free_time[day], block["start"] - pause, block["start"] + block["minutes"] + pause)
             if block["kind"] != "cards":  # A time that the person left free also takes from the day.
                 studied += block["minutes"]
                 if block["kind"] == "study" and block["subject"] in given:
                     given[block["subject"]] += block["minutes"]
         heavy = any(is_heavy(item["kind"]) and not item["day"] and day in days_of(item["weekdays"]) for item in items)
         limit = routine["busy_max"] if heavy else routine["free_max"]
-        free = sum(last - first for first, last in windows[day])
-        room = free - routine["leisure_minutes"]
+        free = sum(last - first for first, last in close[day])
+        leisure = sum(  # The leisure that already has its time in the routine is not kept a second time.
+            (item["ends"] - item["starts"]) % DAY
+            for item in items
+            if item["kind"] == "leisure" and day in days_of(item["weekdays"])
+        )
+        room = free - max(0, routine["leisure_minutes"] - leisure)
         if not studied:  # A day with little time still has one study.
             room = max(room, min(free, routine["block_minutes"]))
         budget = min(limit - studied, room)
@@ -269,17 +293,22 @@ def plan(
         day = min(open_days[mark], key=lambda day: (len(studies[day]), -_gap(day, mine), day))
         size = _size(chosen, routine)
         shortest = min(SHORTEST, size)
+        # From the second one on, a scrap of time is not worth another study: another day may have a whole one.
+        least = max(shortest, size * 3 // 4) if studies[day] else shortest
         wanted = min(size, budgets[day])
+        enough = wanted >= least
         if chosen["weekly_minutes"]:
             wanted = min(wanted, max(shortest, chosen["weekly_minutes"] - given[mark]))
-        spot = place(windows[day], wanted, shortest, routine["best_time"]) if wanted >= shortest else None
+        least = min(least, wanted)
+        spot = find_place(windows[day], close[day], wanted, least, routine["best_time"]) if enough else None
         if spot is None:
             closed.add((day, mark))
             continue
         start, minutes = spot
         made[day] += 1
         after = max(pause, LONG_BREAK) if made[day] % IN_A_ROW == 0 else pause
-        windows[day] = subtract(windows[day], start - pause, start + minutes + after)
+        for free_time in (windows, close):
+            free_time[day] = subtract(free_time[day], start - pause, start + minutes + after)
         found.append({"weekday": day, "start": start, "minutes": minutes, "subject": mark, "kind": "study"})
         studies[day].append(mark)
         given[mark] += minutes
@@ -396,7 +425,7 @@ def week_of(
     usual, here = in_week(items), in_week(items, dates)
     if usual == here:
         return None
-    before, now = week_windows(usual), week_windows(here)
+    before, now = week_windows(usual, margin=False), week_windows(here, margin=False)
 
     def fits(block: dict, windows: list) -> bool:
         end = block["start"] + block["minutes"]

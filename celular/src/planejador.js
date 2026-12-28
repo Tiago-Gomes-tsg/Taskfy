@@ -39,18 +39,23 @@ export function isTurn(item, when) {
   return weeks >= 0 && weeks % item.every === 0
 }
 
+/** Um sono sem hora. Os dias dele são os da noite, e a pessoa acorda no seguinte. */
+export const isFreeNight = (item) => item.kind === 'sleep' && Boolean(item.loose)
+const eveOf = (text) => new Date(Date.parse(`${text}T00:00Z`) - 86_400_000).toISOString().slice(0, 10)
+
 /** O que é de toda semana e acontece em um dia da semana, ou em uma data quando `when` traz uma.
  *  O que cai em um dia ou outro fica no mais comum. O que outra coisa cancela não aparece, e o sono de sempre abre
- *  espaço para uma noite sem hora. */
+ *  espaço para uma noite sem hora. Essa noite é da véspera, e aqui ela fica onde acaba. */
 export function onDay(items, weekday, when) {
   const own = new Map(when ? items.filter((item) => item.day === when && item.replaces).map((item) => [item.replaces, item]) : [])
   const mine = items.filter((item) => {
-    const days = daysOf(item.weekdays)
-    return !item.day && (days.includes(item.usual) ? item.usual === weekday : days.includes(weekday)) && isTurn(item, when)
+    const [days, night] = [daysOf(item.weekdays), isFreeNight(item)]
+    const usual = days.includes(item.usual) ? [item.usual] : days
+    return !item.day && usual.includes(night ? mod(weekday - 1, 7) : weekday) && isTurn(item, night && when ? eveOf(when) : when)
   })
   const held = (item) => !own.has(item.mark) || own.get(item.mark).starts !== own.get(item.mark).ends
   const gone = new Set(mine.filter((item) => item.cancels && held(item)).map((item) => item.cancels))
-  const free = mine.some((item) => item.kind === 'sleep' && item.loose)
+  const free = mine.some(isFreeNight)
   return mine.filter((item) => !own.has(item.mark) && !gone.has(item.mark) && !(free && item.kind === 'sleep' && !item.loose))
 }
 
@@ -59,9 +64,9 @@ export function onDay(items, weekday, when) {
 export function inWeek(items, dates = null) {
   const weekly = items.filter((item) => !item.day)
   const days = new Map()
-  for (const day of DAYS) for (const item of onDay(weekly, day, dates ? dates[day] : '')) days.set(item.mark, [...(days.get(item.mark) ?? []), day])
+  for (const day of DAYS) for (const item of onDay(weekly, day, dates ? dates[day] : '')) days.set(item.mark, [...(days.get(item.mark) ?? []), isFreeNight(item) ? mod(day - 1, 7) : day])
   return weekly.filter((item) => days.has(item.mark) && item.starts !== item.ends)
-    .map((item) => ({ ...item, weekdays: days.get(item.mark).join(','), usual: -1, every: 1, since: '', cancels: '' }))
+    .map((item) => ({ ...item, weekdays: days.get(item.mark).sort((a, b) => a - b).join(','), usual: -1, every: 1, since: '', cancels: '' }))
 }
 
 /** O que ocupa o tempo em alguns dias, cada um [posição, dia da semana, data]. Nenhum estudo entra de `before` até `after`.
@@ -104,11 +109,12 @@ export function subtract(windows, start, end) {
   return left
 }
 
-export function weekWindows(items) {
+/** O tempo livre de cada dia. Sem `margin`, ele vai até o primeiro minuto em que algo sem hora exata pode acontecer. */
+export function weekWindows(items, margin = true) {
   const busy = spans(items, DAYS.map((day) => [day, day, '']))
   return DAYS.map((day) => {
     let windows = [[day * DAY, (day + 1) * DAY]]
-    for (const item of busy) for (const turn of [-WEEK, 0, WEEK]) windows = subtract(windows, item.before + turn, item.after + turn)
+    for (const item of busy) for (const turn of [-WEEK, 0, WEEK]) windows = subtract(windows, (margin ? item.before : item.start) + turn, item.after + turn)
     return windows.map(([first, last]) => [first - day * DAY, last - day * DAY])
   })
 }
@@ -116,9 +122,9 @@ export function weekWindows(items) {
 export const around = (weekday, dates) => [-1, 0, 1].map((step) => [step, mod(weekday + step, 7), dates[step + 1]])
 
 /** O tempo livre de uma data, com o que mudou só nela. `dates` são a véspera, o dia e o seguinte. */
-export function dateWindows(items, weekday, dates) {
+export function dateWindows(items, weekday, dates, margin = true) {
   let windows = [[0, DAY]]
-  for (const item of spans(items, around(weekday, dates))) windows = subtract(windows, item.before, item.after)
+  for (const item of spans(items, around(weekday, dates))) windows = subtract(windows, margin ? item.before : item.start, item.after)
   return windows
 }
 
@@ -137,6 +143,10 @@ export function place(windows, minutes, shortest, best = 'any', after = 0) {
   return null
 }
 
+/** Como `place`, mas um estudo que não cabe inteiro em `windows` pode usar a margem que `close` ainda tem. */
+export const findPlace = (windows, close, minutes, shortest, best = 'any', after = 0) =>
+  place(windows, minutes, minutes, best, after) ?? place(close, minutes, shortest, best, after)
+
 const sum = (values) => values.reduce((total, value) => total + value, 0)
 const size = (subject, routine) => subject.minutes || routine.block_minutes
 const wants = (subject, given, minutes) =>
@@ -147,7 +157,7 @@ const wants = (subject, given, minutes) =>
 export function plan(routine, everything, subjects, kept, dates = null) {
   const items = inWeek(everything, dates)
   const active = subjects.filter((item) => item.focus > 0 && daysOf(item.weekdays).length)
-  const windows = weekWindows(items)
+  const [windows, close] = [weekWindows(items), weekWindows(items, false)]
   const restDays = daysOf(routine.rest_days)
   const pause = routine.break_minutes
   const budgets = []
@@ -156,7 +166,7 @@ export function plan(routine, everything, subjects, kept, dates = null) {
     let studied = 0
     for (const block of kept) {
       if (block.weekday !== day) continue
-      windows[day] = subtract(windows[day], block.start - pause, block.start + block.minutes + pause)
+      for (const free of [windows, close]) free[day] = subtract(free[day], block.start - pause, block.start + block.minutes + pause)
       if (block.kind !== 'cards') { // Um horário que a pessoa deixou livre também sai do dia.
         studied += block.minutes
         if (block.kind === 'study' && Object.hasOwn(given, block.subject)) given[block.subject] += block.minutes
@@ -164,8 +174,10 @@ export function plan(routine, everything, subjects, kept, dates = null) {
     }
     const heavy = items.some((item) => isHeavy(item.kind) && !item.day && daysOf(item.weekdays).includes(day))
     const limit = heavy ? routine.busy_max : routine.free_max
-    const free = sum(windows[day].map(([first, last]) => last - first))
-    let room = free - routine.leisure_minutes
+    const free = sum(close[day].map(([first, last]) => last - first))
+    // O lazer que já tem hora na rotina não é guardado pela segunda vez.
+    const leisure = sum(items.filter((item) => item.kind === 'leisure' && daysOf(item.weekdays).includes(day)).map((item) => mod(item.ends - item.starts, DAY)))
+    let room = free - Math.max(0, routine.leisure_minutes - leisure)
     if (!studied) room = Math.max(room, Math.min(free, routine.block_minutes)) // Um dia com pouco tempo ainda tem um estudo.
     const budget = Math.min(limit - studied, room)
     budgets.push(restDays.includes(day) ? 0 : Math.max(0, budget))
@@ -187,9 +199,12 @@ export function plan(routine, everything, subjects, kept, dates = null) {
     const [day] = openDays(chosen).sort((a, b) => studies[a].length - studies[b].length || gap(b) - gap(a) || a - b)
     const usual = size(chosen, routine)
     const shortest = Math.min(SHORTEST, usual)
+    // Do segundo em diante, uma sobra de tempo não vale outro estudo: outro dia pode ter um inteiro.
+    const least = studies[day].length ? Math.max(shortest, Math.floor((usual * 3) / 4)) : shortest
     let wanted = Math.min(usual, budgets[day])
+    const enough = wanted >= least
     if (chosen.weekly_minutes) wanted = Math.min(wanted, Math.max(shortest, chosen.weekly_minutes - given[mark]))
-    const spot = wanted >= shortest ? place(windows[day], wanted, shortest, routine.best_time) : null
+    const spot = enough ? findPlace(windows[day], close[day], wanted, Math.min(least, wanted), routine.best_time) : null
     if (!spot) {
       closed.add(`${day} ${mark}`)
       continue
@@ -197,7 +212,7 @@ export function plan(routine, everything, subjects, kept, dates = null) {
     const [start, minutes] = spot
     made[day] += 1
     const after = made[day] % IN_A_ROW === 0 ? Math.max(pause, LONG_BREAK) : pause
-    windows[day] = subtract(windows[day], start - pause, start + minutes + after)
+    for (const free of [windows, close]) free[day] = subtract(free[day], start - pause, start + minutes + after)
     found.push({ weekday: day, start, minutes, subject: mark, kind: 'study' })
     studies[day].push(mark)
     given[mark] += minutes
@@ -276,7 +291,7 @@ export function settle(old, fresh, last) {
 export function weekOf(routine, items, subjects, blocks, last, dates) {
   const [usual, here] = [inWeek(items), inWeek(items, dates)]
   if (JSON.stringify(usual) === JSON.stringify(here)) return null
-  const [before, now] = [weekWindows(usual), weekWindows(here)]
+  const [before, now] = [weekWindows(usual, false), weekWindows(here, false)]
   const fits = (block, windows) => windows[block.weekday].some(([from, to]) => from <= block.start && block.start + block.minutes <= to)
   const kept = blocks.filter((block) => block.fixed && (block.kind === 'free' || fits(block, now) || !fits(block, before)))
   return [...kept, ...settle(blocks.filter((block) => !block.fixed), plan(routine, here, subjects, kept), last)]
