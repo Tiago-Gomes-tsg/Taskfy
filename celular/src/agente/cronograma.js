@@ -20,7 +20,7 @@ const DAY = 'Dia, AAAA-MM-DD. Vazio é hoje'
 const HOUR = 'Hora, como 07:30'
 const INTERVIEW = 'Para montar o cronograma com a pessoa, comece por aqui: a resposta diz o que ela ainda não contou. Pergunte uma coisa '
   + 'de cada vez, com palavras simples, e nunca invente horários: sono, trabalho, faculdade, almoço, jantar, academia, lazer, '
-  + 'quanto leva para se arrumar, ir e voltar, o que mais existe na semana, o que ela estuda e qual é o foco agora. Guarde '
+  + 'quanto leva para se arrumar, ir e voltar, se alguma hora varia ou costuma atrasar, o que cai em um dia ou outro, escala e folga, o que mais existe na semana, o que ela estuda e qual é o foco agora. Guarde '
   + 'com guardar_rotina e guardar_materias, que já montam a semana, mostre como ficou e pergunte o que mudar.'
 
 const short = (uid) => uid.slice(0, 8)
@@ -68,7 +68,9 @@ export function addTools(tool, text, number) {
       const subjects = new Map(cronograma.subjects().map((item) => [item.uid, item.name]))
       const lines = missing.length ? [`Ainda falta perguntar: ${missing.join(', ')}.`] : []
       lines.push('Rotina:', ...cronograma.items().map((item) => {
-        const way = [['antes', item.ready], ['de ida', item.going], ['de volta', item.coming]].filter(([, value]) => value).map(([name, value]) => `, ${value} min ${name}`)
+        const way = [['antes', item.ready], ['de ida', item.going], ['de volta', item.coming], ['de folga depois', item.spare]].filter(([, value]) => value).map(([name, value]) => `, ${value} min ${name}`)
+        if (item.loose) way.push(item.kind === 'sleep' ? ', noite sem hora' : ', em algum momento desse horário')
+        way.push(...cronograma.rhythm(item).map((part) => `, ${part}`))
         return `- [${short(item.uid)}] ${item.title} (${NAMES[item.kind] ?? item.kind}): ${clock(item.starts)} a ${clock(item.ends)}, ${names(item.weekdays)}${way.join('')}`
       }))
       const best = Object.entries(BEST).find(([, key]) => key === how.best_time)?.[0] ?? 'tanto faz'
@@ -81,11 +83,13 @@ export function addTools(tool, text, number) {
       }))
       for (let step = 0; step < Math.max(1, Math.min(14, dias)); step += 1) {
         const day = cronograma.shift(first, step)
-        lines.push(`${capital(cronograma.dayText(day))} (${day})${cronograma.paused(day) ? ', em pausa' : ''}:`, ...cronograma.agenda(day).map((item) =>
+        const special = step === 0 || cronograma.weekdayOf(day) === 0 ? cronograma.special(day) : []
+        lines.push(`${capital(cronograma.dayText(day))} (${day})${cronograma.paused(day) ? ', em pausa' : ''}:`, ...(special.length ? [`- esta semana é diferente das outras: ${special.join(', ')}`] : []), ...cronograma.daysOff(day).map(([name, other]) => `- ${name}: não tem ${other}`),
+          ...cronograma.either(day).filter((part) => part.days.includes(day)).map((part) => `- ${part.item.title}, um dia ou outro, nesta semana: ${part.chosen ? cronograma.dayText(part.chosen) : 'não tem'}`), ...cronograma.agenda(day).map((item) =>
           `- [${item.mark}] ${clock(item.start)}, ${item.minutes} min: ${cronograma.titleOf(item)}${item.done_at ? ' [feito]' : item.skipped_at ? ' [pulado]' : ''}`))
       }
       lines.push('Sequências:', ...cronograma.streaks().map((item) =>
-        `- ${item.title}: ${item.count} dias, recorde ${item.best}, ${STATES[item.today]}, pede ${names(item.rule.weekdays)}, perdoa ${item.rule.grace} por semana`))
+        `- ${item.title}: ${item.count} dias, recorde ${item.best}, ${STATES[item.today]}, pede ${names(item.rule.weekdays)}, perdoa ${item.rule.grace} por semana${item.owed ? `, falta compensar ${item.owed} até domingo` : ''}`))
       return lines.join('\n')
     })
 
@@ -94,14 +98,20 @@ export function addTools(tool, text, number) {
       compromissos: objects({
         id: text('Id, para mudar um que existe'), tipo: text('Tipo', ...Object.keys(KINDS)), nome: text('Nome, quando o tipo não basta'), dias: days('Dias da semana'),
         comeca: text(`${HOUR}. No sono, a de deitar`), termina: text(`${HOUR}. No sono, a de acordar`), se_arrumar: number('Minutos para se arrumar antes. No sono, para desacelerar'),
-        ida: number('Minutos de ida'), volta: number('Minutos de volta. No sono, da hora de acordar até estar pronto'), revisar_cartoes: flag('Uns cartões leves durante, como no almoço. Só se a pessoa quiser'),
+        ida: number('Minutos de ida'), volta: number('Minutos de volta. No sono, da hora de acordar até estar pronto'), horario_varia: flag('Acontece em algum momento entre comeca e termina, como um almoço das 11:30 às 13:00. No tipo dormir, é a noite sem hora: nenhum estudo depois de comeca nem antes de termina, só nos dias em que acorda assim, e o sono normal continua em outro compromisso'),
+        folga_depois: number('Minutos sem estudo depois, para quem costuma sair mais tarde'), um_so_dia: text('Acontece em um só dos dias marcados, e este é o mais comum. Confirme a semana com mudar_dia', ...DAYS), sem_estudo_depois: flag('Nenhum estudo depois dele, até o fim do dia'),
+        a_cada_semanas: number('De quantas em quantas semanas, para escala. 1 é toda semana'), desde: text('Uma data em que acontece, AAAA-MM-DD, para contar a_cada_semanas'),
+        no_lugar_de: text('Nome do compromisso da rotina que não acontece nos dias deste. Guarde o outro antes'), folga: flag('É uma folga: não ocupa horário, só tira o que está em no_lugar_de'),
+        revisar_cartoes: flag('Uns cartões leves durante, como no almoço. Só se a pessoa quiser'),
       }, ['tipo'], 'O que existe na semana'),
       nao_tem: list(text('Tipo', ...Object.keys(KINDS)), 'Tipos que a pessoa disse não ter, para ninguém perguntar de novo'), tirar: list(text('Id'), 'Ids do que sai da rotina'),
     }, [],
     async ({ compromissos = [], nao_tem = [], tirar = [] }) => {
       const everyone = cronograma.items()
       const ready = compromissos.slice(0, 40).map((item) => [{
-        kind: KINDS[item.tipo], ...given(item, { nome: 'title', comeca: 'starts', termina: 'ends', se_arrumar: 'ready', ida: 'going', volta: 'coming', revisar_cartoes: 'light' }),
+        kind: KINDS[item.tipo], ...(item.folga && { title: 'Folga' }), ...given(item, { nome: 'title', comeca: 'starts', termina: 'ends', se_arrumar: 'ready', ida: 'going', volta: 'coming', revisar_cartoes: 'light', folga_depois: 'spare', horario_varia: 'loose', sem_estudo_depois: 'closes', a_cada_semanas: 'every', desde: 'since' }),
+        ...(item.um_so_dia !== undefined && { usual: DAYS.indexOf(item.um_so_dia) }), ...(item.folga && { starts: 0, ends: 0 }),
+        ...(item.no_lugar_de !== undefined && { cancels: item.no_lugar_de ? one(everyone, item.no_lugar_de, 'O compromisso', (other) => other.title).mark : '' }),
         ...(item.dias && { weekdays: weekdays(item.dias) }),
       }, item.id ? byId(everyone, item.id, 'O compromisso').uid : null])
       const gone = tirar.map((id) => byId(everyone, id, 'O compromisso').uid)
@@ -186,12 +196,12 @@ export function addTools(tool, text, number) {
       return `${name}: ${acao === 'pular' ? 'pulado' : 'de volta ao cronograma'}.`
     }, ({ id }) => cronograma.titleOf(cronograma.find(id)))
 
-  tool('mudar_dia', 'change', 'Muda a rotina em uma data só, como o almoço mais tarde, um dia sem trabalho ou um dentista. Os estudos que ficarem no caminho acham outro lugar.',
+  tool('mudar_dia', 'change', 'Muda a rotina em uma data só, como o almoço mais tarde, um dia sem trabalho ou um dentista. Os estudos que ficarem no caminho acham outro lugar. Se a pessoa saiu mais tarde hoje, mande só termina.',
     {
       dia: text('Dia, AAAA-MM-DD'), compromisso: text('Nome do que muda, como em ver_cronograma, ou o nome de algo que só acontece nesse dia'), comeca: text(HOUR), termina: text(HOUR),
-      nao_tem: flag('Nesse dia não acontece'), voltar: flag('Volta ao horário de sempre'),
+      nao_tem: flag('Nesse dia não acontece'), e_neste_dia: flag('Para o que cai em um dia ou outro: nesta semana é, ou foi, neste dia'), voltar: flag('Volta ao horário de sempre'),
     }, ['dia', 'compromisso'],
-    async ({ dia, compromisso, comeca, termina, nao_tem: none, voltar }) => {
+    async ({ dia, compromisso, comeca, termina, nao_tem: none, voltar, e_neste_dia: chosen = false }) => {
       const day = dayOf(dia)
       const named = (item) => fold(item.title) === fold(compromisso.trim())
       const here = [...cronograma.dayItems(day).map((part) => part.item), ...cronograma.calledOff(day), ...cronograma.items()].filter(named)
@@ -201,10 +211,17 @@ export function addTools(tool, text, number) {
         if (!changed) throw new Error(`Nada mudou em “${compromisso}” nesse dia.`)
         return told(await cronograma.undoDate(changed.uid), `${changed.title}: como sempre.`)
       }
+      const either = cronograma.either(day).find((part) => item && [item.mark, item.replaces].includes(part.item.mark) && part.days.includes(day))
+      if (chosen && !either) throw new Error(`“${compromisso}” não cai em um dia ou outro, ou não nesse dia.`)
+      if (either && (chosen || none)) return told(await cronograma.choose(either.item.uid, day, chosen), `${either.item.title}: nesta semana ${chosen ? `é ${cronograma.dayText(day)}` : 'não tem'}.`)
       if (none) {
         if (!item) throw new Error(`“${compromisso}” não está na rotina. Confira com ver_cronograma.`)
         if (item.day && !item.replaces) return told(await cronograma.undoDate(item.uid), `${item.title}: não está mais nesse dia.`)
         return told(await cronograma.changeDate(item.uid, day), `${item.title}: nesse dia não tem.`)
+      }
+      if (item && termina && !comeca) {
+        if (day === cronograma.today() && cronograma.beganToday().some((one) => one.item.uid === item.uid)) return told(await cronograma.leaveLate(item.uid, termina), `${item.title}: até ${termina} hoje.`)
+        comeca = clock(item.starts)
       }
       if (!comeca) throw new Error('Diga a que horas começa.')
       if (item && (!item.day || item.replaces)) return told(await cronograma.changeDate(item.uid, day, comeca, termina || null), `${item.title}: às ${comeca} nesse dia.`)
@@ -233,10 +250,11 @@ export function addTools(tool, text, number) {
     {
       sequencia: text('Estudo, Academia ou o nome da matéria'), dias: days('Dias que ela pede'), seguir_cronograma: flag('Volta a pedir os dias do cronograma'), perdoa: number('Faltas perdoadas por semana, de 0 a 6'),
       minimo: number('Minutos para o dia contar. 0 aceita qualquer tempo'), mostrar: flag('Se ela aparece'),
+      compensa: flag('Só na academia: treinar em outro dia da mesma semana cobre uma falta'),
     }, ['sequencia'],
-    async ({ sequencia, dias, seguir_cronograma: follows, perdoa: grace, minimo: minutes, mostrar: active }) => {
+    async ({ sequencia, dias, seguir_cronograma: follows, perdoa: grace, minimo: minutes, mostrar: active, compensa: makeup }) => {
       const { key } = one(cronograma.streaks({ hidden: true }), sequencia, 'A sequência', (item) => item.title)
-      await cronograma.setStreak(key, { follows, grace, minutes, active, ...(dias?.length && { weekdays: weekdays(dias) }) })
+      await cronograma.setStreak(key, { follows, grace, minutes, active, makeup, ...(dias?.length && { weekdays: weekdays(dias) }) })
       const now = cronograma.streaks({ hidden: true }).find((item) => item.key === key)
       return `${now.title}: ${now.count} dias, pede ${names(now.rule.weekdays)}, perdoa ${now.rule.grace} por semana.`
     })

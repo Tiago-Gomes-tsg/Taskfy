@@ -31,10 +31,16 @@ class TextDelta:
 
 
 @dataclass(frozen=True)
+class TextDropped:
+    """What was being written is lost, and another one starts the answer again."""
+
+
+@dataclass(frozen=True)
 class TextBlock:
     """A finished piece of the answer. Replaces what the deltas showed."""
 
     text: str
+    by: str = ""  # Which computer it came from, when that can change.
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- O canto que o Android do aparelho usa em todos os widgets. -->
+    <dimen name="widget_canto">@android:dimen/system_app_widget_background_radius</dimen>
+</resources>

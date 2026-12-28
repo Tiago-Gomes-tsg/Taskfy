@@ -156,9 +156,10 @@ def fill(services, root: Path) -> None:
 class FakeAgent:
     """Um agente de mentira: pede para apagar um arquivo e responde. Nenhuma IA é chamada."""
 
-    def __init__(self, emit, over=lambda: None):
+    def __init__(self, emit, over=lambda: None, by=""):
         self.emit = emit
         self.over = over
+        self.by = by
 
     def prompt(self, text: str) -> None:
         if text.startswith("Sem plano"):
@@ -175,7 +176,7 @@ class FakeAgent:
     def answer(self, _request: str, option: str, _answers=None) -> None:
         done = "**Pronto**, apaguei `notas.txt`." if option in ("allow", "always") else "Tudo bem, não apaguei."
         text = f"{done}\n\n## O que sobrou\n\n1. Rever as tarefas\n2. Fechar o mês\n\n```\nls -la\n```"
-        self.emit(events.TextBlock(text))
+        self.emit(events.TextBlock(text, self.by))
         self.emit(events.TurnFinished((events.Tokens("modelo", 900, 120),)))
 
     def stop(self) -> None:
@@ -574,7 +575,17 @@ def start_agent(services, app):
 
     service = services.agent_service
     ready = {"claude"}
-    service.open_agent = lambda thread, emit: FakeAgent(emit, (lambda: ready.add("gemini")) if thread.engine == "claude" else lambda: ready.discard("gemini"))
+    service.open_agent = lambda thread, emit: FakeAgent(emit, (lambda: ready.add("gemini")) if thread.engine == "claude" else lambda: ready.discard("gemini"),
+                                                        "Torre · Qwen3.5 9B" if thread.engine == "local" else "")
+    if "--com-modelo" in sys.argv:  # Dois computadores com o modelo gratuito, e o mais forte é o outro.
+        from taskfy.core.services.model_places import HERE, Place
+
+        ready.add("local")
+        service.places._computers = lambda: {"f" * 32: "Torre"}
+        service.places.look = lambda now=False: None
+        service.places.places = lambda: [
+            Place(HERE, "PC de teste", "Qwen3.5 2B", ready=True), Place("f" * 32, "Torre", "Qwen3.5 9B", "Placa Boa", 40, True),
+        ]
     service._program = lambda key: "x" if key in ready else ""
     service.claude_in_reach = lambda: True
     service.settings.set(ALLOWED, "true")

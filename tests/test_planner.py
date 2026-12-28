@@ -15,7 +15,8 @@ ROUTINE = {name: item["default"] for name, item in planner.DATA["routine"].items
 
 def item(kind, starts, ends, weekdays="0,1,2,3,4,5,6", **more):
     values = {"mark": kind, "kind": kind, "weekdays": weekdays, "starts": starts * 60, "ends": ends * 60, "ready": 0}
-    values |= {"going": 0, "coming": 0, "light": 0, "travel_light": 0, "day": "", "replaces": ""}
+    values |= {"going": 0, "coming": 0, "light": 0, "travel_light": 0, "spare": 0, "loose": 0, "day": "", "replaces": ""}
+    values |= {"closes": 0, "usual": -1, "every": 1, "since": "", "cancels": ""}
     return values | more
 
 
@@ -117,6 +118,41 @@ def test_no_week_breaks_the_routine(seed):
         assert one["weekday"] != other["weekday"] or one["start"] + one["minutes"] + 10 <= other["start"]
 
 
+def test_studies_spread_before_a_day_gets_a_second_one():
+    # Only 50 minutes are free on some nights, less than the leisure time that is kept for each day.
+    items = [
+        item("sleep", 22, 7),
+        item("work", 7, 16, "0,1,2,3,4"),
+        item("other", 16, 22, "0,2,3"),
+        item("family", 16, 18, "1,4"),
+        item("leisure", 19, 22, "1,4") | {"starts": 18 * 60 + 50},
+    ]
+    week = plan(ROUTINE, items, [subject("a", 4, weekly_minutes=200)], [])
+    assert [(block["weekday"], block["start"], block["minutes"]) for block in week] == [
+        (1, 18 * 60, 50), (4, 18 * 60, 50), (5, 7 * 60, 50), (6, 7 * 60, 50),
+    ]  # fmt: skip
+    # With fewer studies than days, they stay far from each other.
+    free = plan(ROUTINE, [item("sleep", 22, 7)], [subject("a", 4, weekly_minutes=150)], [])
+    assert [block["weekday"] for block in free] == [0, 3, 5]
+    # A day of rest and a limit of zero keep having nothing.
+    none = plan(ROUTINE | {"rest_days": "5,6", "busy_max": 0}, items, [subject("a", 4)], [])
+    assert none == []
+
+
+def test_a_time_that_varies_keeps_studies_away_from_it():
+    items = [item("sleep", 23, 7), item("lunch", 11, 13, loose=1), item("work", 15, 18, coming=30, spare=40)]
+    assert week_windows(items)[0] == [[7 * 60, 10 * 60 + 45], [13 * 60, 15 * 60], [19 * 60 + 10, 23 * 60]]
+
+
+def test_a_night_without_a_time_replaces_the_usual_sleep_only_on_its_days():
+    items = [item("sleep", 23, 6, ready=30, coming=45), item("sleep", 22, 10, "1,2", mark="free", loose=1, ready=30, coming=45)]
+    windows = week_windows(items)
+    assert windows[6] == [[6 * 60 + 45, 22 * 60 + 30]]
+    assert windows[0] == [[6 * 60 + 45, 22 * 60]]
+    assert windows[1] == [[10 * 60, 22 * 60]]
+    assert windows[2] == [[10 * 60, 22 * 60 + 30]]
+
+
 def test_the_same_week_keeps_its_marks():
     subjects = [subject("a", 4), subject("b", 2, 1)]
     first = settle([], plan(ROUTINE, [item("sleep", 23, 7)], subjects, []), 0)
@@ -132,8 +168,8 @@ def days(text, first=5):
     return [{"date": f"2026-01-{first + n:02d}", "weekday": n % 7, "week": f"w{n // 7}"} for n in range(text)]
 
 
-def rule(weekdays, since="2026-01-05", grace=0):
-    return {"since": since, "weekdays": weekdays, "grace": grace}
+def rule(weekdays, since="2026-01-05", grace=0, makeup=0):
+    return {"since": since, "weekdays": weekdays, "grace": grace, "makeup": makeup}
 
 
 def test_a_day_that_is_not_of_the_subject_does_not_break_it():
@@ -159,3 +195,85 @@ def test_moved_paused_and_changed_schedule():
     # From Wednesday on nothing is asked for on Thursday, and the Monday of before still counts.
     rules = [rule("0"), rule("4", "2026-01-07")]
     assert streak(rules, ["2026-01-05"], [], [], days(4))["count"] == 1
+
+
+def test_another_day_of_the_week_covers_a_miss():
+    gym = [rule("0,2,5", makeup=1)]
+    first = ["2026-01-05"]  # Monday, and then nothing on Wednesday.
+    waiting = streak(gym, first, [], [], days(4))
+    assert (waiting["count"], waiting["owed"], waiting["today"]) == (1, 1, "free")
+    assert waiting["recent"][2]["state"] == "owed"
+    weekend = [*first, "2026-01-10", "2026-01-09"]
+    covered = streak(gym, weekend, [], [], days(8))
+    assert (covered["count"], covered["owed"]) == (3, 0)
+    assert covered["recent"][2]["state"] == "made"
+    # Sunday is the last chance, and on Monday it is over.
+    last = streak(gym, [*first, "2026-01-10"], [], [], days(7))
+    assert (last["count"], last["today"]) == (2, "due")
+    assert streak(gym, [*first, "2026-01-10"], [], [], days(8))["count"] == 1
+    # One training covers one miss, and the other needs its own.
+    both = streak(gym, [*first, "2026-01-09"], [], [], days(7))
+    assert (both["count"], both["owed"], both["today"]) == (2, 1, "due")
+    # One of before also covers, and without the option nothing does.
+    assert streak(gym, ["2026-01-05", "2026-01-06"], [], [], days(8))["recent"][2]["state"] == "made"
+    assert streak([rule("0,2,5")], weekend, [], [], days(8))["count"] == 2
+
+
+WEEK_OF_THE_SHIFT = [f"2026-01-{day:02d}" for day in range(5, 12)]
+COMMON_WEEK = [f"2026-01-{day:02d}" for day in range(12, 19)]
+
+
+def shift_routine():
+    """Works from Monday to Friday. Once in three weeks also on Sunday, and Tuesday of that week is off."""
+    return [
+        item("sleep", 23, 7),
+        item("work", 8, 20, "0,1,2,3,4"),
+        item("work", 8, 20, "6", mark="extra", every=3, since="2026-01-07"),
+        item("other", 0, 0, "1", mark="off", every=3, since="2026-01-07", cancels="work"),
+    ]
+
+
+def test_what_happens_every_so_many_weeks_is_only_in_its_week():
+    items = shift_routine()
+    assert [planner.is_turn(items[2], day) for day in ("2026-01-05", "2026-01-11", "2026-01-12", "2026-01-26", "2025-12-15")] == [
+        True, True, False, True, False,
+    ]  # fmt: skip
+    days = lambda dates: {one["mark"]: one["weekdays"] for one in planner.in_week(items, dates)}  # noqa: E731
+    assert days(None) == days(COMMON_WEEK) == {"sleep": "0,1,2,3,4,5,6", "work": "0,1,2,3,4"}
+    assert days(WEEK_OF_THE_SHIFT) == {"sleep": "0,1,2,3,4,5,6", "work": "0,2,3,4", "extra": "6"}
+    around = ["2026-01-05", "2026-01-06", "2026-01-07"]
+    assert date_windows(items, 1, around) == [[420, 1380]]  # The day off.
+    # The person says that this time there is no day off.
+    kept = item("other", 0, 0, "", mark="x", day="2026-01-06", replaces="off")
+    assert date_windows([*items, kept], 1, around) == [[420, 480], [1200, 1380]]
+
+
+def test_the_week_of_the_shift_is_planned_apart():
+    items, subjects = shift_routine(), [subject("a", 4), subject("b", 2, 1)]
+    usual = settle([], plan(ROUTINE, items, subjects, []), 0)
+    blocks = [block | {"fixed": 0, "gone": 0} for block in usual]
+    by_hand = {"mark": "m1", "weekday": 6, "start": 600, "minutes": 60, "subject": "a", "kind": "study", "fixed": 1, "gone": 0}
+    assert planner.week_of(ROUTINE, items, subjects, blocks, 90, COMMON_WEEK) is None
+    week = planner.week_of(ROUTINE, items, subjects, [*blocks, by_hand], 90, WEEK_OF_THE_SHIFT)
+    spent = minutes_by(week, "weekday")
+    assert "m1" not in {block["mark"] for block in week}  # The shift is in its place.
+    assert spent[1] > minutes_by(usual, "weekday")[1] and spent[6] < minutes_by(usual, "weekday")[6]
+    assert len({(block["mark"], block["weekday"]) for block in week}) == len(week)
+
+
+def test_one_day_or_another_and_no_study_after_it():
+    match = item("sport", 15, 23, "3,4", mark="d", usual=3, closes=1) | {"ends": 18 * 60}
+    items = [item("sleep", 23, 7), match]
+    windows = week_windows(items)
+    assert windows[3] == [[420, 900]] and windows[4] == [[420, 1380]]
+    # This time it was on Friday.
+    changes = [
+        item("sport", 15, 15, "", mark="d|1", day="2026-01-08", replaces="d"),
+        item("sport", 15, 18, "", mark="d|2", day="2026-01-09", replaces="d", closes=1),
+    ]
+    dates = ["2026-01-07", "2026-01-08", "2026-01-09", "2026-01-10"]
+    assert date_windows([*items, *changes], 3, dates) == [[420, 1380]]
+    assert date_windows([*items, *changes], 4, dates[1:]) == [[420, 900]]
+    # What ends after midnight closes its own day, and not the next one.
+    late = [item("sleep", 3, 9, "6"), item("sport", 20, 1, "5", closes=1)]
+    assert week_windows(late)[6][0] == [60, 180]

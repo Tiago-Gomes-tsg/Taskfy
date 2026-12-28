@@ -68,6 +68,7 @@ class AgentDoor(Door):
             ("POST", "/agente/reserva", here(self._replace)),
             ("POST", "/agente/parar", here(self._stop)),
             ("POST", "/agente/resposta", here(self._answer)),
+            ("POST", "/agente/modelo", here(self._choose_model_place)),
             ("POST", "/agente/projeto", here(self._save_project)),
             ("DELETE", "/agente/projeto/<id>", here(self._delete_project)),
             ("GET", "/agente/skills/<ia>", here(self._commands)),
@@ -124,6 +125,7 @@ class AgentDoor(Door):
             "modes": [(key, text) for key, text in MODES.items() if key != FREE],
             "mode": service.start_mode(),
             "light": service.starts_light(),
+            "local": service.places.overview() if "local" in {item["key"] for item in engines} else None,
             "limits": [asdict(item) | {"name": name_of(item), "warning": warning(item)} for item in service.plan_limits()],
             "projects": [asdict(item) for item in service.list_projects()],
             "agents": [{"id": item.id, "title": item.title} for item in service.list_profiles()],
@@ -217,6 +219,10 @@ class AgentDoor(Door):
         light = data["light"] if isinstance(data.get("light"), bool) else self.service.starts_light(project, engine, agent)
         self.runner.get_ready(project, engine, str(data.get("model") or "")[:200], mode, agent, light)
         return {}
+
+    def _choose_model_place(self, request) -> dict:
+        self.service.places.choose(str(request.json().get("place") or ""))
+        return self.service.places.overview()
 
     def _replace(self, request) -> dict:
         return {"thread": self.runner.replace(number(request.json().get("thread"), "conversa"), request.device_id)}

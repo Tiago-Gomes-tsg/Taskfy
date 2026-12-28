@@ -28,11 +28,12 @@ from taskfy.core.services.agent_service import (
     START_MODE,
     EngineState,
 )
+from taskfy.core.services.model_places import AUTO, HERE
 from taskfy.core.time_utils import format_moment
 from taskfy.core.vault import known_vaults
 from taskfy.integrations.agents.engines import CHATS, ENGINES, OPENROUTER
 from taskfy.integrations.agents.limits import name_of
-from taskfy.integrations.agents.local_model import GIGABYTES, MODEL_NAME
+from taskfy.integrations.agents.local_model import Model
 from taskfy.ui.agent_remote import ALLOWED
 from taskfy.ui.components.form_dialog import Field, open_form
 from taskfy.ui.components.open_folder import warn_if_open
@@ -234,6 +235,21 @@ class ConnectionsPanel(QWidget):
             label("Você entra com a sua própria conta, na janela do programa oficial. O Taskfy não vê a sua senha.")
         )
         column.addLayout(self.engines)
+        self.places = QWidget()
+        places = QVBoxLayout(self.places)
+        places.setContentsMargins(0, 8, 0, 0)
+        places.addWidget(label("Onde o modelo do PC responde", "SectionTitle", wrap=False))
+        self.where = QComboBox()
+        self.where.setAccessibleName("Computador que responde com o modelo do PC")
+        self.where.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)  # Its names come later.
+        self.where.activated.connect(self.choose_place)
+        places.addLayout(row(label("Usar", wrap=False), self.where, 1))
+        self.where_note = label()
+        places.addWidget(self.where_note)
+        self.lend = QCheckBox("Emprestar o modelo deste computador aos meus outros aparelhos")
+        self.lend.clicked.connect(self.service.places.set_lends)
+        places.addWidget(self.lend)
+        column.addWidget(self.places)
         column.addSpacing(8)
         column.addWidget(label("Quando o Claude não puder responder", "SectionTitle", wrap=False))
         self.reserve = QComboBox()
@@ -310,6 +326,26 @@ class ConnectionsPanel(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(scroll)
+
+    def _show_places(self) -> None:
+        """Only when there is something to choose: a model somewhere, and more than one computer."""
+        known = self.service.places
+        here, *others = known.places()
+        self.places.setVisible(bool(others) and "local" in self.service.installed_engines())
+        self.where.clear()
+        for name, place in (("Automático: o mais potente disponível", AUTO), ("Este computador", HERE), *((item.name, item.id) for item in others)):
+            self.where.addItem(name, place)
+        self.where.setCurrentIndex(max(0, self.where.findData(known.chosen())))
+        self.where_note.setText(
+            "\n".join(f"{'Este computador' if item is here else item.name}: {item.describe()}." for item in (here, *others))
+            + "\nSe o escolhido não puder responder, outro assume. A conversa mostra quem respondeu."
+        )
+        self.lend.setVisible(self.service.local.ready(self.service.local_folder()))
+        self.lend.setChecked(known.lends())
+
+    def choose_place(self) -> None:
+        self.service.places.choose(self.where.currentData())
+        self._show_places()
 
     def _show_reserve(self) -> None:
         ready = [key for key in CHATS if key in self.service.installed_engines()]
@@ -476,18 +512,24 @@ class ConnectionsPanel(QWidget):
             if before != self.states:
                 self._show_engines()
                 self.changed.emit()
+            self._show_places()
 
         def fail(error: str) -> None:
             self._checking = False
             self.check_button.setEnabled(True)
             toast(self, last_line(error, "Não foi possível verificar."))
 
-        run_in_background(self, lambda: [self.service.engine_state(key) for key in ENGINES], done, fail)
+        def look() -> list[EngineState]:
+            self.service.places.look(now=True)
+            return [self.service.engine_state(key) for key in ENGINES]
+
+        run_in_background(self, look, done, fail)
 
     # AIs
 
     def _show_engines(self) -> None:
         self._show_reserve()
+        self._show_places()
         clear_layout(self.engines)
         for key in ENGINES:
             self.engines.addWidget(self._engine_card(key))
@@ -508,6 +550,10 @@ class ConnectionsPanel(QWidget):
         badge.setProperty("state", tone)
         texts.addLayout(row(label(engine.name, "TaskTitle", wrap=False), badge, 1))
         texts.addWidget(label(engine.account))
+        if key == "local" and state and state.ready:
+            model = self.service.local.installed(self.service.local_folder())
+            card = self.service.local.uses_card(self.service.local_folder())
+            texts.addWidget(label(f"{model.name}, {f'na placa {card}' if card else 'no processador'}." if model else state.note))
         if state and state.installed and (not state.ready or key not in {"hermes", *CHATS}):
             texts.addWidget(label(state.note))
         layout = row(texts)
@@ -534,7 +580,8 @@ class ConnectionsPanel(QWidget):
                 return [button(f"Cancelar ({self.service.local.progress}%)", self.service.local.cancel_install, "stop")]
             if not state.installed:
                 return [button("Baixar", self.offer_local, "download")]
-            return [button("Remover", self.remove_local, "delete")]
+            change = [button("Trocar modelo", self.offer_local, "download")] if len(self.service.local.models()) > 1 else []
+            return [*change, button("Remover", self.remove_local, "delete")]
         if not state.installed:
             return [button("Copiar comando", lambda: self._copy(engine.install), "copy", tooltip=engine.install)]
         if key == "claude" and state.ready:
@@ -633,28 +680,44 @@ class ConnectionsPanel(QWidget):
     # The model of this computer
 
     def offer_local(self) -> None:
-        folder = self.service.local_folder()
+        local, folder = self.service.local, self.service.local_folder()
+        now, card, models = local.installed(folder), local.card(), local.models()
+        places = ((str(folder), str(folder)),) if now else ((str(folder), str(folder)), ("Escolher outra pasta", ""))
 
-        def pick() -> None:
+        def size(model: Model) -> str:
+            return f"{local.gigabytes(model):.1f} GB".replace(".", ",")
+
+        def pick(model: str) -> None:
             if chosen := pick_folder(self, "Onde guardar o modelo", folder.parent if folder.parent.exists() else Path.home()):
-                self.install_local(chosen / "modelo de IA")
+                self.install_local(chosen / "modelo de IA", model)
+
+        def start(values: dict) -> None:
+            if values["place"]:
+                self.install_local(Path(values["place"]), values["model"])
+            else:
+                QTimer.singleShot(0, self, lambda: pick(values["model"]))
 
         open_form(
             self,
-            "Baixar o modelo do PC?",
+            "Trocar o modelo do PC?" if now else "Baixar o modelo do PC?",
             [
                 Field(
-                    "note", "", f"São {GIGABYTES:.1f} GB, uma vez só: o modelo {MODEL_NAME}, do Hugging Face, e o llama.cpp, programa livre do"
-                    " GitHub. Depois ele funciona sem internet, e nada do que você pede sai deste computador. Ele usa cerca de 2 GB de"
-                    " memória enquanto responde e fecha sozinho depois de 10 minutos parado.".replace(".", ",", 1), kind="note",
+                    "note", "", "O download vem do Hugging Face, junto com o llama.cpp, programa livre do GitHub, e é feito uma vez só. Depois ele"
+                    " funciona sem internet, e o que você pede fica nos seus computadores. Fecha sozinho depois de 10 minutos parado."
+                    + (f" Ele vai usar a placa {card.name}. O maior responde melhor." if card else "")
+                    + (f" O {now.name}, que está aqui, sai quando o novo terminar de baixar." if now else ""), kind="note",
                 ),
-                Field("place", "Guardar em", str(folder), kind="choice", options=((str(folder), str(folder)), ("Escolher outra pasta", ""))),
+                Field(
+                    "model", "Modelo", models[-1].key, kind="choice",
+                    options=tuple((f"{item.name}: baixa {size(item)}, usa {item.memory} de memória", item.key) for item in models),
+                ),
+                Field("place", "Guardar em", str(folder), kind="choice", options=places),
             ],
-            lambda values: self.install_local(Path(values["place"])) if values["place"] else QTimer.singleShot(0, self, pick),
+            start,
             "Baixar",
         )  # fmt: skip
 
-    def install_local(self, folder: Path) -> None:
+    def install_local(self, folder: Path, model: str) -> None:
         watch = QTimer(self)
         watch.timeout.connect(self._show_engines)
 
@@ -667,7 +730,7 @@ class ConnectionsPanel(QWidget):
 
         run_in_background(
             self,
-            lambda: self.service.install_local(folder),
+            lambda: self.service.install_local(folder, model),
             lambda installed: ended("Pronto. Escolha Modelo do PC em uma conversa nova." if installed else ""),
             lambda error: ended(last_line(error, "O modelo não foi baixado.")),
         )
@@ -678,8 +741,11 @@ class ConnectionsPanel(QWidget):
             self.service.remove_local()
             self.check()
 
+        model = self.service.local.installed(self.service.local_folder())
+        if not model:
+            return
         confirm(
-            self, "Remover o modelo do PC?", f"Libera {GIGABYTES:.1f} GB. Para usar de novo, será preciso baixar outra vez.".replace(".", ",", 1), "Remover", remove,
+            self, "Remover o modelo do PC?", f"Libera {self.service.local.gigabytes(model):.1f} GB. Para usar de novo, será preciso baixar outra vez.".replace(".", ",", 1), "Remover", remove,
         )  # fmt: skip
 
     # Obsidian

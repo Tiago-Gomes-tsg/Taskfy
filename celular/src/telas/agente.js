@@ -67,8 +67,9 @@ export function render(place) {
       if (!open) return
       drawn = ''
       // Com um código de erro, o computador respondeu e está ligado.
+      const others = computers().filter((peer) => peer !== chosen && conexao.isOnline(peer.id))
       box.replaceChildren(empty('devices', `Agente de ${chosen.name}`, error.status ? error.message : `${error.message} O Claude do seu plano trabalha nele, então ele precisa estar ligado e com o Taskfy aberto. Suas conversas estão guardadas lá.`,
-        h('div', { class: 'acoes' }, ia.ready() && button('Usar o agente deste celular', () => choose(PHONE.id)), button('Tentar de novo', update, { kind: 'primary' }))))
+        h('div', { class: 'acoes' }, others.map((peer) => button(`Usar ${peer.name}`, () => choose(peer.id))), ia.ready() && button('Usar o agente deste celular', () => choose(PHONE.id)), button('Tentar de novo', update, { kind: 'primary' }))))
     }
     waiting = setTimeout(() => (document.hidden ? null : update()), next)
   }
@@ -107,6 +108,7 @@ function list(peer, answer) {
     h('h2', { class: 'secao' }, 'Este mês'),
     answer.limits?.length > 0 && planLimits(answer.limits),
     spending(answer, peer === PHONE),
+    answer.local?.places.length > 1 && modelPlace(peer, answer.local),
     peer !== PHONE && h('div', { class: 'lista' },
       answer.agents && tool('profile', 'Seus agentes', answer.agents.map((agent) => agent.title).join(', ') || 'Crie um para cada tipo de trabalho', () => { location.hash = `#/agentes/${peer.id}` }),
       answer.agents && tool('download', 'Trazer conversas', `Do Claude Code em ${peer.name}`, () => bring(peer)),
@@ -224,6 +226,24 @@ const planLimits = (limits) => card(h('h3', { class: 'h6' }, 'Limites do seu pla
   h('p', { class: 'mb-1' }, `${limit.name}: ${limit.state === 'over' ? 'acabou' : `${Math.round(limit.percent)}% usado`}.`,
     limit.resets_at && h('span', { class: 'text-secondary' }, ` Renova ${formatMoment(limit.resets_at)}.`)),
   h('div', { class: 'barra', role: 'img', 'aria-label': `${Math.round(limit.percent)}% usado` }, h('div', { style: `width:${Math.min(100, limit.percent)}%` })))))
+
+/** Em qual computador o modelo gratuito responde. A escolha fica no computador da conversa. */
+function modelPlace(peer, { chosen, places }) {
+  const nameOf = (place) => (place.id === 'aqui' ? peer.name : place.name)
+  const choice = select([['', 'Automático: o mais potente'], ...places.map((place) => [place.id, nameOf(place)])], chosen)
+  choice.addEventListener('change', async () => {
+    try {
+      const local = await conexao.ask(peer.id, 'POST', '/agente/modelo', { place: choice.value })
+      known.set(peer.id, { ...known.get(peer.id), local })
+      toast('Escolha guardada.')
+    } catch (error) {
+      choice.value = chosen
+      warn(error.message)
+    }
+  })
+  return card(h('h3', { class: 'h6' }, 'Modelo do PC'), field('Quem responde', choice, 'Se o escolhido não puder responder, outro assume. A conversa mostra quem respondeu.'),
+    places.map((place) => h('p', { class: 'mb-1 text-secondary' }, `${nameOf(place)}: ${place.text}.`)))
+}
 
 function spending({ tokens, limit }, dollars) {
   const percent = limit ? Math.min(100, Math.floor((tokens * 100) / limit)) : 0

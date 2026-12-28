@@ -1,4 +1,4 @@
-"""A light language model that runs on this computer, without the internet: Qwen3.5 (Apache 2.0) in llama.cpp (MIT)."""
+"""A language model that runs on this computer, without the internet: Qwen3.5 (Apache 2.0) in llama.cpp (MIT)."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import urllib.request
 import zipfile
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from taskfy.core.errors import IntegrationUnavailableError, ValidationError
@@ -27,23 +28,69 @@ from taskfy.integrations.agents.chat import ChatServer, chat_tools
 from taskfy.integrations.agents.process import NO_WINDOW, clean_env
 from taskfy.integrations.catalogs import client
 from taskfy.integrations.speech.whisper import Package
+from taskfy.integrations.system.graphics import Card, best_card
 
 logger = logging.getLogger(__name__)
-PROGRAM, WEIGHTS = "llama-server.exe", "modelo.gguf"
+PROGRAM, WEIGHTS, NOTE = "llama-server.exe", "modelo.gguf", "instalado.json"
 NAME = "Modelo do PC"
-MODEL_NAME = "Qwen3.5 2B"
 # Fixed versions, so the file is always the one that was checked.
-RUNNER = Package(
+PROCESSOR = Package(
     "https://github.com/ggml-org/llama.cpp/releases/download/b13729/llama-b13729-bin-win-cpu-x64.zip",
     27_791_543,
     "3b6294cce190079e62d8d331557991d0ce88108451f1d34b4b187679eb6e1f4a",
 )
-MODEL = Package(
-    "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf",
-    1_280_835_840,
-    "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+# The same program with Vulkan, which cards of NVIDIA, AMD and Intel understand. It also runs without a card.
+GRAPHICS = Package(
+    "https://github.com/ggml-org/llama.cpp/releases/download/b13729/llama-b13729-bin-win-vulkan-x64.zip",
+    31_196_067,
+    "7d44fb73f38344cdcf69d92e1617586d34074e32ac7ec53c9c27d924f772edb2",
 )
-GIGABYTES = (RUNNER.size + MODEL.size) / 1e9
+CARD_FROM = 3.5  # GB of the card. Below it, what is inside the processor is no faster than the processor.
+
+
+@dataclass(frozen=True)
+class Model:
+    key: str
+    name: str
+    file: Package
+    memory: str  # About how much it holds while it answers.
+    card: float = 0  # GB that the card must have. A bit less than what is printed on its box.
+
+
+MODELS = (
+    Model(
+        "leve",
+        "Qwen3.5 2B",
+        Package(
+            "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf",
+            1_280_835_840,
+            "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+        ),
+        "2 GB",
+    ),
+    Model(
+        "medio",
+        "Qwen3.5 4B",
+        Package(
+            "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
+            2_740_937_888,
+            "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+        ),
+        "4 GB",
+        5.5,
+    ),
+    Model(
+        "grande",
+        "Qwen3.5 9B",
+        Package(
+            "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
+            5_680_522_464,
+            "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+        ),
+        "7 GB",
+        7.5,
+    ),
+)
 MAX_UNPACKED = 400 * 1024**2
 CONTEXT = 8192
 # It answers right away: thinking first takes minutes without a graphics card.
@@ -81,7 +128,9 @@ def _free(folder: Path) -> int:
 
 
 class LocalModel:
-    def __init__(self):
+    def __init__(self, card: Callable[[], Card | None] = best_card):
+        self._find_card = card
+        self._card_failed = False  # Until Taskfy opens again: the driver may be what is wrong.
         self.progress: int | None = None  # In percent, while it is downloaded.
         self._cancelled = False
         self._lock = threading.Lock()  # One at a time opens or closes it.
@@ -95,20 +144,59 @@ class LocalModel:
     def ready(folder: Path) -> bool:
         return (folder / PROGRAM).is_file() and (folder / WEIGHTS).is_file()
 
+    def card(self) -> Card | None:
+        """The graphics card, when it is worth using."""
+        card = self._find_card()
+        return card if card and card.memory >= CARD_FROM else None
+
+    def models(self) -> list[Model]:
+        """The ones that run well on this computer, the lightest first."""
+        card = self.card()
+        return [item for item in MODELS if not item.card or (card and card.memory >= item.card)]
+
+    def gigabytes(self, model: Model) -> float:
+        return (self._runner().size + model.file.size) / 1e9
+
+    def _runner(self) -> Package:
+        return GRAPHICS if self.card() else PROCESSOR
+
+    @staticmethod
+    def _note(folder: Path) -> dict:
+        """What was put in the folder. Older versions wrote nothing, and only knew the light one, in the processor."""
+        with suppress(OSError, ValueError):
+            found = json.loads((folder / NOTE).read_text(encoding="utf-8"))
+            if isinstance(found, dict):
+                return found
+        return {}
+
+    def installed(self, folder: Path) -> Model | None:
+        key = self._note(folder).get("model")
+        return next((item for item in MODELS if item.key == key), MODELS[0]) if self.ready(folder) else None
+
+    def uses_card(self, folder: Path) -> str:
+        """The name of the card that answers, or nothing when it is the processor."""
+        card = self.card()
+        return card.name if card and self._note(folder).get("card") and not self._card_failed else ""
+
     # Files
 
-    def install(self, folder: Path) -> bool:
+    def install(self, folder: Path, key: str = "leve") -> bool:
         """Download, check and put in place. Returns whether it was installed, and not given up."""
+        model = next((item for item in self.models() if item.key == key), None)
+        if not model:
+            raise ValidationError("Este modelo não cabe na placa de vídeo deste computador.")
         if self.progress is not None:
             raise ValidationError("O modelo já está sendo baixado.")
         if folder.exists() and any(folder.iterdir()) and not (folder / PROGRAM).is_file():
             raise ValidationError(f"A pasta {folder} já tem outros arquivos. Escolha uma pasta vazia.")
-        if _free(folder) < (RUNNER.size + MODEL.size) * 1.2:
-            raise ValidationError(f"Falta espaço em {folder.drive or folder}: são {GIGABYTES:.1f} GB.".replace(".", ",", 1))
+        runner = self._runner()
+        if _free(folder) < (runner.size + model.file.size) * 1.2:
+            size = f"{self.gigabytes(model):.1f}".replace(".", ",")
+            raise ValidationError(f"Falta espaço em {folder.drive or folder}: são {size} GB.")
         self.progress, self._cancelled = 0, False
         self.close()
         try:
-            self._download(folder)
+            self._download(folder, runner, model)
             return True
         except _Cancelled:
             return False
@@ -117,21 +205,26 @@ class LocalModel:
         finally:
             self.progress = None
 
-    def _download(self, folder: Path) -> None:
+    def _download(self, folder: Path, runner: Package, model: Model) -> None:
         folder.parent.mkdir(parents=True, exist_ok=True)
-        total, done = RUNNER.size + MODEL.size, 0
+        total, done = runner.size + model.file.size, 0
         with tempfile.TemporaryDirectory(prefix=".baixando-modelo-", dir=folder.parent) as temp:
             fresh, package = Path(temp) / "novo", Path(temp) / "programa.zip"
             fresh.mkdir()
-            for item, target in ((RUNNER, package), (MODEL, fresh / WEIGHTS)):
+            for item, target in ((runner, package), (model.file, fresh / WEIGHTS)):
                 self._fetch(item, target, self._advance(done, item.size, total))
                 with target.open("rb") as file:
                     if hashlib.file_digest(file, "sha256").hexdigest() != item.sha256:
                         raise ValidationError("O arquivo baixado não confere com o original. Nada foi instalado.")
                 done += item.size
             _unpack(package, fresh)
-            shutil.rmtree(folder, ignore_errors=True)
-            fresh.rename(folder)
+            (fresh / NOTE).write_text(json.dumps({"model": model.key, "card": runner is GRAPHICS}), encoding="utf-8")
+            self.remove(folder)
+            if not folder.exists():
+                fresh.rename(folder)
+                return
+            for item in fresh.iterdir():  # The person keeps something else there.
+                shutil.move(item, folder / item.name)
 
     @staticmethod
     def _fetch(item: Package, target: Path, progress: Callable[[int], None]) -> None:
@@ -159,7 +252,7 @@ class LocalModel:
     def remove(self, folder: Path) -> None:
         """Only what was installed, in case the person keeps something else there."""
         self.close()
-        for item in (*folder.glob("*.dll"), *folder.glob(f"{READY}*.bin"), folder / PROGRAM, folder / WEIGHTS):
+        for item in (*folder.glob("*.dll"), *folder.glob(f"{READY}*.bin"), folder / PROGRAM, folder / WEIGHTS, folder / NOTE):
             item.unlink(missing_ok=True)
         with suppress(OSError):
             folder.rmdir()
@@ -180,13 +273,25 @@ class LocalModel:
             return self._server
 
     def _open(self, folder: Path, guide: str) -> ChatServer:
+        with_card = bool(self._note(folder).get("card"))
+        if with_card and not self._card_failed:
+            # What does not fit in the card goes to the processor by itself.
+            if server := self._try(folder, guide, ["--fit-target", "512"]):
+                return server
+            logger.warning("O modelo não abriu na placa de vídeo. Vou usar o processador.")
+        if server := self._try(folder, guide, ["--device", "none"] if with_card else []):
+            self._card_failed = with_card
+            return server
+        raise IntegrationUnavailableError("O modelo do PC não abriu. Pode faltar memória: feche alguns programas e tente de novo.")
+
+    def _try(self, folder: Path, guide: str, more: list[str]) -> ChatServer | None:
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
         key = secrets.token_hex(24)  # So that no other program or page of this computer uses it.
         command = [str(folder / PROGRAM), "-m", WEIGHTS, "--host", "127.0.0.1", "--port", str(port), "-c", str(CONTEXT)]
         command += ["-np", "1", "-t", str(max(1, (os.cpu_count() or 4) // 2)), "--jinja", "--no-webui", "--offline"]
-        command += ["--slot-save-path", str(folder)]
+        command += ["--slot-save-path", str(folder), *more]
         try:
             self._process = subprocess.Popen(
                 command, cwd=folder, env=clean_env({"LLAMA_API_KEY": key}), stdin=subprocess.DEVNULL,
@@ -194,6 +299,7 @@ class LocalModel:
             )  # fmt: skip
         except OSError as exc:
             raise IntegrationUnavailableError("O modelo do PC não abriu. Remova e baixe de novo em Conexões.") from exc
+        model = self.installed(folder) or MODELS[0]
         self._job = _die_together(self._process)
         address = f"http://127.0.0.1:{port}"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -203,15 +309,15 @@ class LocalModel:
             try:
                 with opener.open(f"{address}/health", timeout=5):
                     pass
-                self._prepare(folder, guide, address, key, opener)
-                return ChatServer(NAME, f"{address}/v1", MODEL_NAME, key, seconds=300, extra=EXTRA, brief=True)
+                self._prepare(folder, [model.file.sha256, *more], guide, address, key, opener)
+                return ChatServer(NAME, f"{address}/v1", model.name, key, seconds=300, extra=EXTRA, brief=True)
             except (urllib.error.URLError, OSError):
                 time.sleep(0.2)
         self._stop()
-        raise IntegrationUnavailableError("O modelo do PC não abriu. Pode faltar memória: feche alguns programas e tente de novo.")
+        return None
 
     @staticmethod
-    def _prepare(folder: Path, guide: str, address: str, key: str, opener) -> None:
+    def _prepare(folder: Path, made_with: list[str], guide: str, address: str, key: str, opener) -> None:
         """Let it know the guide and the tools before the first request.
 
         Reading them takes most of a minute without a graphics card, so what it understood is kept in a file.
@@ -219,7 +325,7 @@ class LocalModel:
         """
         messages = [{"role": "system", "content": guide}, {"role": "user", "content": "Oi"}]
         body = {"messages": messages, "tools": chat_tools(), "max_tokens": 1} | EXTRA
-        mark = hashlib.sha256(json.dumps([MODEL.sha256, RUNNER.sha256, CONTEXT, body]).encode()).hexdigest()[:16]
+        mark = hashlib.sha256(json.dumps([*made_with, PROCESSOR.sha256, CONTEXT, body]).encode()).hexdigest()[:16]
         kept = folder / f"{READY}{mark}.bin"
 
         def post(path: str, data: dict) -> None:

@@ -30,6 +30,7 @@ from taskfy.core.memory import AgentMemory
 from taskfy.core.models.entities import AgentMessage, AgentProject, AgentThread
 from taskfy.core.persona import NAME_SETTING, clean_name, persona
 from taskfy.core.repositories.agent_repository import AgentRepository
+from taskfy.core.services.model_places import ModelPlaces
 from taskfy.core.services.settings_service import SettingsService
 from taskfy.core.time_utils import local_now, utc_now_iso
 from taskfy.core.vault import Vault
@@ -166,6 +167,7 @@ class AgentService:
         self.routine_is_quiet: Callable[[str], bool] = lambda _name: False
         self.local = LocalModel()
         self._roomy: Path | None = None  # Where the model would go, looked up once.
+        self.places = ModelPlaces(settings, self.local, self.local_folder, self._chat_guide)
         self.profiles = ClaudeProfiles(CLAUDE_HOME / "agents", folder / "agentes-removidos")
         self.sessions = ClaudeSessions(CLAUDE_HOME / "projects")
         self._dated = False
@@ -456,7 +458,7 @@ class AgentService:
         launch = Launch(self._work_folder(None), model=thread.model, instructions=self._chat_guide(), tools=self.tools, may=self._may)
         roles = {"user": "user", "agent": "assistant"}
         said = [{"role": roles[item.role], "content": item.text} for item in self.list_messages(thread.id) if item.role in roles]
-        find = self._gemini if thread.engine == "gemini" else lambda: self.local.server(self.local_folder(), self._chat_guide())
+        find = self._gemini if thread.engine == "gemini" else self.places.find
         return ChatAgent(find, launch, emit, said, note)
 
     # Gemini, in the free tier of Google
@@ -495,9 +497,9 @@ class AgentService:
             self.settings.set(LOCAL_FOLDER, str(self._roomy))
         return self._roomy
 
-    def install_local(self, folder: Path) -> bool:
+    def install_local(self, folder: Path, model: str = "leve") -> bool:
         self.require_online()
-        installed = self.local.install(folder)
+        installed = self.local.install(folder, model)
         if installed:
             self.settings.set(LOCAL_FOLDER, str(folder))
             with suppress(IntegrationUnavailableError):  # Read the tools now, so the first request is fast.
@@ -514,6 +516,8 @@ class AgentService:
         """The one to use when Claude cannot be. Empty when the person connected none."""
         chosen = self.settings.get(RESERVE) or ""
         found = [key for key in sorted(CHATS, key=lambda key: key != chosen) if self._program(key)]
+        if "local" in found and not self.places.reachable():
+            found.remove("local")
         if not online or self.why_offline():
             found = [key for key in found if key == "local"]
         return found[0] if found else ""
@@ -573,7 +577,9 @@ class AgentService:
         if engine == "gemini":
             return "gemini" if self.settings.get_secret(GEMINI_KEY) else ""
         if engine == "local":
-            return str(self.local_folder()) if self.local.ready(self.local_folder()) else ""
+            if self.local.ready(self.local_folder()):
+                return str(self.local_folder())
+            return "rede" if self.places.others() else ""
         return find_program(ENGINES[engine].programs[0])
 
     def why_offline(self) -> str:
@@ -600,6 +606,8 @@ class AgentService:
         ready, note = bool(program), "Pronto para usar."
         if not program:
             note = {"gemini": "Falta a sua chave.", "local": "Ainda não foi baixado."}.get(key, "Não instalado.")
+        elif key == "local" and not self.local.ready(self.local_folder()):
+            return EngineState(key, engine.name, engine.account, False, True, "Responde por outro computador seu.")
         elif key == "claude":
             account = claude_signed_in(program)
             ready = self.note_claude(bool(account))

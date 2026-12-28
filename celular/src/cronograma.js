@@ -21,6 +21,7 @@ const CATEGORY = 'Estudos'
 const AUTO = /^a[0-9]{1,9}$/
 const FROM_AUTO = /^a[0-9]{1,9}\|/
 const MOST_WAY = 240
+const MOST_WEEKS = 52
 const LEAST_FOCUS = 5 * 60 // Segundos. Menos que isso é um foco começado por engano.
 const CARD_SECONDS = 20
 const LATE_HOURS = 4 // Um estudo de ontem ainda pode ser feito até esta hora.
@@ -131,7 +132,8 @@ async function _answerNo(kind) {
 function allItems() {
   return dados.list(ITEM).sort((a, b) => byText(a.created_at, b.created_at)).map((item) => ({
     ...item, starts: ((item.starts % DAY) + DAY) % DAY, ends: ((item.ends % DAY) + DAY) % DAY,
-    ready: clamp(item.ready, 0, MOST_WAY), going: clamp(item.going, 0, MOST_WAY), coming: clamp(item.coming, 0, MOST_WAY),
+    ready: clamp(item.ready, 0, MOST_WAY), going: clamp(item.going, 0, MOST_WAY), coming: clamp(item.coming, 0, MOST_WAY), spare: clamp(item.spare ?? 0, 0, MOST_WAY), loose: item.loose ?? 0,
+    closes: item.closes ?? 0, usual: item.usual ?? -1, every: clamp(item.every ?? 1, 1, MOST_WEEKS), since: isDay(item.since) ? item.since : '', cancels: item.cancels ?? '',
   }))
 }
 const weekly = () => allItems().filter((item) => !item.day)
@@ -154,18 +156,31 @@ function cleanItem(values, before = null) {
   const now = before ? { ...before } : {
     mark: dados.hex(16), title: kind === 'other' ? '' : usual.name, weekdays: usual.days,
     starts: usual.starts, ends: usual.ends, ready: usual.ready, going: usual.going, coming: usual.coming,
-    light: 0, travel_light: 0, day: '', replaces: '',
+    light: 0, travel_light: 0, spare: 0, loose: 0, day: '', replaces: '',
+    closes: 0, usual: -1, every: 1, since: '', cancels: '',
   }
+  if (!before && kind === 'sleep' && values.loose) [now.starts, now.ends, now.title] = [...planejador.FREE_NIGHT, 'Noite sem hora']
   known(values, { ...now, kind }, 'A rotina')
   Object.assign(now, Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null && value !== undefined)))
   const clean = {
     mark: now.mark, kind, title: text(now.title, 'um nome para o compromisso'), weekdays: weekdays(now.weekdays),
     starts: minutesOf(now.starts), ends: minutesOf(now.ends), light: Number(Boolean(now.light)), travel_light: Number(Boolean(now.travel_light)),
+    loose: Number(Boolean(now.loose)), closes: Number(Boolean(now.closes)), usual: number(now.usual, 'O dia mais comum', -1, 6),
+    every: number(now.every, 'A cada quantas semanas', 1, MOST_WEEKS), since: '', cancels: String(now.cancels || ''),
     day: now.day, replaces: now.replaces,
   }
-  for (const [name, title] of [['ready', 'Se arrumar'], ['going', 'Ir'], ['coming', 'Voltar']]) clean[name] = number(now[name], title, 0, MOST_WAY)
+  for (const [name, title] of [['ready', 'Se arrumar'], ['going', 'Ir'], ['coming', 'Voltar'], ['spare', 'Folga depois']]) clean[name] = number(now[name], title, 0, MOST_WAY)
   if (!clean.weekdays && !clean.day) throw new Error('Escolha pelo menos um dia da semana.')
-  if (clean.starts === clean.ends && !clean.day) throw new Error('O começo e o fim não podem ser iguais.')
+  const days = daysOf(clean.weekdays)
+  if (days.length < 2) clean.usual = -1
+  else if (clean.usual >= 0 && !days.includes(clean.usual) && values.usual === undefined) clean.usual = days[0] // Só os dias mudaram.
+  if (clean.usual >= 0 && !days.includes(clean.usual)) throw new Error('O dia mais comum precisa ser um dos dias marcados.')
+  if (clean.every > 1) {
+    clean.since = now.since || today()
+    if (!isDay(clean.since)) throw new Error('Diga uma data em que isso acontece.')
+  }
+  if (clean.cancels && (clean.cancels === clean.mark || !weekly().some((other) => other.mark === clean.cancels))) throw new Error('Escolha da rotina o compromisso que não acontece nesse dia.')
+  if (clean.starts === clean.ends && !clean.day && !clean.cancels) throw new Error('O começo e o fim não podem ser iguais.')
   return clean
 }
 
@@ -183,7 +198,11 @@ async function _saveItem(values, uid = null) {
 
 async function _removeItem(uid) {
   const gone = item(uid)
-  await dados.erase(uid, ...allItems().filter((other) => other.replaces === gone.mark).map((other) => other.uid))
+  const off = (other) => other.cancels === gone.mark
+  // Também uma folga de algo que não existe mais.
+  const orphans = allItems().filter((other) => other.replaces === gone.mark || (off(other) && other.starts === other.ends)).map((other) => other.uid)
+  for (const other of allItems()) if (off(other) && !orphans.includes(other.uid)) await dados.save(other.uid, ITEM, { cancels: '' })
+  await dados.erase(uid, ...orphans)
   if (!gone.day && !items().some((other) => other.kind === gone.kind)) await _answerNo(gone.kind)
   return _rebuild()
 }
@@ -194,7 +213,6 @@ async function _removeItem(uid) {
 async function _changeDate(uid, day, starts = null, ends = null) {
   const asked = item(uid)
   const base = allItems().find((other) => other.mark === asked.replaces) ?? asked
-  const before = allItems().find((other) => other.day === day && other.replaces === base.mark)
   if (starts === null) starts = ends = base.starts
   else {
     starts = minutesOf(starts)
@@ -202,14 +220,88 @@ async function _changeDate(uid, day, starts = null, ends = null) {
     ends = ends === null ? (starts + length) % DAY : minutesOf(ends)
     if (starts === ends) throw new Error('O começo e o fim não podem ser iguais.')
   }
-  const { kind, title, ready, going, coming } = base
-  const values = { kind, title, ready, going, coming, weekdays: '', starts, ends, day, replaces: base.mark }
+  await keepDate(base, day, starts, ends)
+  return _refit(day)
+}
+
+async function keepDate(base, day, starts, ends) {
+  const before = allItems().find((other) => other.day === day && other.replaces === base.mark)
+  const { kind, title, ready, going, coming, spare, closes } = base
+  const values = { kind, title, ready, going, coming, spare, closes, loose: 0, weekdays: '', starts, ends, day, replaces: base.mark }
   if (before) await dados.save(before.uid, ITEM, values)
   else {
     const mark = `${base.mark}|${day}`
     await dados.save(await markUid(ITEM, mark), ITEM, { mark, light: 0, travel_light: 0, ...values })
   }
-  return _refit(day)
+}
+
+/** O que cai em um dia ou outro na semana de uma data, e o dia em que está. Primeiro, o mais comum. */
+export function either(day) {
+  const everyone = allItems()
+  const changed = new Map(everyone.filter((one) => one.replaces).map((one) => [`${one.replaces} ${one.day}`, one.starts !== one.ends]))
+  const monday = mondayOf(day)
+  return everyone.filter((one) => !one.day && one.usual >= 0 && planejador.isTurn(one, day)).map((one) => {
+    const days = daysOf(one.weekdays).map((step) => shift(monday, step))
+    const usual = shift(monday, one.usual)
+    const other = days.find((date) => date !== usual && changed.get(`${one.mark} ${date}`))
+    return { item: one, days, chosen: other ?? (changed.get(`${one.mark} ${usual}`) ?? true ? usual : null) }
+  })
+}
+
+/** Na semana de `day`, ele é nesse dia e não nos outros. Sem `happens`, em nenhum. */
+async function _choose(uid, day, happens = true) {
+  const found = either(day).find((part) => part.item.uid === uid)
+  if (!found?.days.includes(day)) throw new Error('Esse compromisso não cai nesse dia.')
+  const { item: base, days, chosen } = found
+  if (happens && day === chosen) return []
+  const changed = new Map(allItems().filter((one) => one.replaces === base.mark).map((one) => [one.day, one]))
+  for (const other of days) {
+    const [here, usual] = [happens && other === day, weekdayOf(other) === base.usual]
+    if (usual && !here) await keepDate(base, other, base.starts, base.starts)
+    else if (here && !usual) await keepDate(base, other, base.starts, base.ends)
+    else if (changed.has(other)) await dados.erase(changed.get(other).uid)
+  }
+  const told = []
+  const free = days.find((other) => other === chosen && other !== day) ?? null
+  for (const other of [day, ...days.filter((one) => one !== day)]) if (other >= today()) told.push(...await _refit(other, '', null, free)) // O estudo vai para o dia que ficou livre.
+  return told
+}
+
+/** As folgas de uma data, cada uma com o que ela tira. */
+export function daysOff(day) {
+  const everyone = allItems()
+  const names = new Map(everyone.map((one) => [one.mark, one.title]))
+  return planejador.onDay(everyone, weekdayOf(day), day).filter((one) => one.starts === one.ends).map((one) => [one.title, names.get(one.cancels) ?? ''])
+}
+
+/** Em palavras, o que faz um compromisso não ser em todos os dias dele, e o que ele faz com eles. */
+export const rhythm = (one) => [
+  one.usual >= 0 && `em um só desses dias, quase sempre ${DAY_NAMES[one.usual].toLowerCase()}`,
+  one.every > 1 && one.since && `a cada ${one.every} semanas, contando da semana de ${one.since.split('-').reverse().join('/')}`,
+  one.cancels && `no lugar de ${weekly().find((other) => other.mark === one.cancels)?.title ?? ''}`,
+  one.closes && 'sem estudo depois',
+].filter(Boolean)
+
+/** O que faz a semana de uma data ser diferente da comum. */
+export const special = (day) => weekly().filter((one) => one.every > 1 && planejador.isTurn(one, day)).map((one) => one.title)
+
+/** O que já começou hoje e pode ter ido até mais tarde. Primeiro o mais provável: o último trabalho ou aula. */
+export function beganToday() {
+  const minute = minuteOf(new Date())
+  const order = (one) => Number(!planejador.isHeavy(one.kind))
+  return dayItems(today()).filter((one) => one.kind !== 'sleep' && one.first >= 0 && one.first <= minute).sort((a, b) => order(a) - order(b) || b.last - a.last)
+}
+
+/** Algo de hoje foi até mais tarde. Os estudos no caminho vão para depois dele, ou para outro dia. */
+async function _leaveLate(uid, at) {
+  const part = beganToday().find((one) => one.item.uid === uid)
+  if (!part) throw new Error('Esse compromisso não começou hoje.')
+  const base = allItems().find((other) => other.mark === part.item.replaces) ?? part.item
+  const [starts, ends, usual] = [part.first % DAY, minutesOf(at), (base.ends - base.starts + DAY) % DAY]
+  if ((ends - starts + DAY) % DAY <= usual) throw new Error(`Escolha uma hora depois das ${clock(starts + usual)}.`)
+  if (part.item.day && !part.item.replaces) await dados.save(uid, ITEM, { ends })
+  else await keepDate(base, today(), starts, ends)
+  return _refit(today(), '', part.first)
 }
 
 /** Algo que acontece uma vez só, como um dentista. */
@@ -316,6 +408,36 @@ export function block(uid) {
   return found
 }
 
+const mondayOf = (day) => shift(day, -weekdayOf(day))
+const weekDates = (day) => Array.from({ length: 7 }, (_, step) => shift(mondayOf(day), step))
+const weeks = new Map() // As semanas que não são a comum, pelo que as forma.
+
+/** Os estudos da semana de uma data. Uma com algo de tantas em tantas semanas é montada à parte. */
+export function weekBlocks(day) {
+  const [mine, usual] = [weekly(), blocks()]
+  if (mine.every((one) => one.every <= 1)) return usual
+  const active = subjects()
+  const marks = new Map(active.map((one) => [one.uid, one.mark]))
+  const last = Math.max(0, ...dados.list(BLOCK).filter((one) => AUTO.test(one.mark)).map((one) => Number(one.mark.slice(1))))
+  const given = [routine(), mine, active, usual.map((one) => ({ ...one, gone: 0, subject: marks.get(one.subject_id) ?? '' })), last, weekDates(day)]
+  const key = JSON.stringify(given)
+  if (!weeks.has(key)) {
+    if (weeks.size > 12) weeks.clear()
+    weeks.set(key, planejador.weekOf(...given))
+  }
+  if (!weeks.get(key)) return usual
+  const ids = new Map(active.map((one) => [one.mark, one.uid]))
+  const byMark = new Map(usual.map((one) => [one.mark, one]))
+  const changed = mine.map((one) => one.updated_at).reduce((a, b) => (a > b ? a : b))
+  return weeks.get(key).map(({ mark, weekday, start, minutes, kind, subject: owner }) => {
+    const before = byMark.get(mark)
+    return {
+      uid: null, fixed: 0, gone: 0, ...before, mark, weekday, start, minutes, kind, subject_id: before?.fixed ? before.subject_id : ids.get(owner),
+      updated_at: before && before.updated_at > changed ? before.updated_at : changed,
+    }
+  })
+}
+
 /** Monta a semana em volta do que a pessoa pôs à mão. Com `everything`, nem isso fica. */
 async function _rebuild(everything = false) {
   const active = subjects()
@@ -416,7 +538,7 @@ function sessions() {
 }
 
 /** Os estudos de uma data, em ordem. Os que ninguém tocou ainda são feitos na hora, sem identificador. */
-export const agenda = (day, now = new Date()) => agendaOf(day, now, sessions(), blocks())
+export const agenda = (day, now = new Date()) => agendaOf(day, now, sessions(), weekBlocks(day))
 
 function agendaOf(day, now, all, week) {
   const found = all.filter((one) => one.day === day && !one.gone)
@@ -463,12 +585,13 @@ export function titleOf(session) {
 /** Deixa as tarefas e o cronograma de acordo. É chamado sempre, e quase sempre não há nada a fazer. */
 async function _refresh(now = new Date()) {
   let changed = await followTasks(now)
-  const [all, week, first, how] = [sessions(), blocks(), today(now), routine()]
+  const [all, first, how] = [sessions(), today(now), routine()]
+  const [week, next] = [weekBlocks(first), weekBlocks(shift(first, 7))]
   const byMark = new Map(all.map((one) => [one.mark, one]))
   const wanted = new Map()
   for (let step = 0; step < 8; step += 1) {
     const day = shift(first, step)
-    if (!paused(day)) for (const one of plannedOf(day, now, all, week)) wanted.set(one.mark, one)
+    if (!paused(day)) for (const one of plannedOf(day, now, all, mondayOf(day) <= first ? week : next)) wanted.set(one.mark, one)
   }
   // O que ninguém tocou segue a semana.
   for (const session of all) {
@@ -632,7 +755,7 @@ function placeOn(day, minutes, but = '') {
 }
 
 /** Depois que algo mudou em uma data, cada estudo que perdeu o lugar acha outro. Conta o que mudou. */
-async function _refit(day, keep = '') {
+async function _refit(day, keep = '', late = null, first = null) {
   const now = new Date()
   const minute = day === today(now) ? minuteOf(now) : -1 // O que já começou fica.
   const pause = routine().break_minutes
@@ -644,8 +767,9 @@ async function _refit(day, keep = '') {
   for (const one of agenda(day).filter((item) => isOpen(item) && item.kind === 'study').sort((a, b) => order(a) - order(b))) {
     let { start, minutes } = one
     const inside = windows.some(([first, last]) => first <= start && start + minutes <= last)
-    if (!(one.mark === keep || inside || start <= minute)) {
-      const spot = planejador.place(roomy, minutes, Math.min(SHORTEST, minutes), 'any', start)
+    const began = start <= minute && (late === null || start < late) // Se algo foi até mais tarde, o que vinha depois não começou.
+    if (!(one.mark === keep || inside || began)) {
+      const spot = planejador.place(roomy, minutes, Math.min(SHORTEST, minutes), 'any', Math.max(start, minute))
       if (!spot) {
         waiting.push(one)
         continue
@@ -659,13 +783,14 @@ async function _refit(day, keep = '') {
   }
   for (const one of waiting) {
     let place = null
-    for (let step = 0; step <= AHEAD && !place; step += 1) {
-      const other = shift(day, step)
-      if (paused(other) || (step && daysOf(routine().rest_days).includes(weekdayOf(other)))) continue
+    const nearby = Array.from({ length: AHEAD + 1 }, (_, step) => shift(day, step))
+    for (const other of first && first >= today(now) ? [first, ...nearby] : nearby) {
+      if (paused(other) || (other !== day && daysOf(routine().rest_days).includes(weekdayOf(other)))) continue
       const spot = placeOn(other, one.minutes, one.mark)
       if (!spot) continue
-      place = `foi para ${step ? `${dayText(other)}, ` : ''}${clock(spot[0])}`
+      place = `foi para ${other !== day ? `${dayText(other)}, ` : ''}${clock(spot[0])}`
       await shiftTo(one, other, ...spot)
+      break
     }
     told.push(`${titleOf(one)} ${place ?? 'ficou sem lugar nos próximos dias'}`)
   }
@@ -805,29 +930,41 @@ async function _removePause(uid) {
 
 const rules = (key = '') => dados.list(RULE).filter((one) => isDay(one.since) && (!key || one.streak === key)).sort((a, b) => byText(a.since, b.since))
 
-/** Os dias que cada sequência pede, pelo cronograma. */
-function wantedDays() {
-  const study = blocks().filter((one) => one.kind === 'study')
+/** Os dias que cada sequência pede na semana de uma data, pelo cronograma. */
+function wantedDays(day = today()) {
+  const study = weekBlocks(day).filter((one) => one.kind === 'study')
   const found = new Map([['study', weekdays(study.map((one) => one.weekday))]])
   for (const one of subjects()) found.set(`subject:${one.mark}`, weekdays(study.filter((block) => block.subject_id === one.uid).map((block) => block.weekday)))
-  const gym = items().filter((one) => one.kind === 'gym')
-  found.set('gym', weekdays(gym.length ? gym.flatMap((one) => daysOf(one.weekdays)) : workouts().flatMap(workoutDays)))
+  const gym = planejador.inWeek(weekly(), weekDates(day)).filter((one) => one.kind === 'gym')
+  found.set('gym', weekdays(weekly().some((one) => one.kind === 'gym') ? gym.flatMap((one) => daysOf(one.weekdays)) : workouts().flatMap(workoutDays)))
   return found
 }
 
 /** As sequências seguem o cronograma de hoje em diante. O que já aconteceu fica com a regra que tinha. */
 async function _syncRules(day = today()) {
-  const all = rules()
-  for (const [key, days] of wantedDays()) {
-    const mine = all.filter((one) => one.streak === key)
-    const now = mine.at(-1)
-    if ((!now && days) || (now?.follows && now.weekdays !== days)) await putRule(key, mine, day, { weekdays: days })
+  for (const date of [...turns(day), day]) {
+    const all = rules()
+    for (const [key, days] of wantedDays(date)) {
+      const mine = all.filter((one) => one.streak === key)
+      const now = mine.at(-1)
+      if (date < day && (!now || now.since >= date)) continue
+      if ((!now && days) || (now?.follows && now.weekdays !== days)) await putRule(key, mine, date, { weekdays: days })
+    }
   }
+}
+
+/** As segundas em que começou uma semana de outro tipo sem ninguém abrir o Taskfy, se o cronograma não mudou depois. */
+function turns(day) {
+  const mine = weekly()
+  if (mine.every((one) => one.every <= 1)) return []
+  const changed = [...mine, ...blocks()].map((one) => localDay(one.updated_at)).reduce((a, b) => (a > b ? a : b))
+  const monday = mondayOf(day)
+  return [shift(monday, -7), monday].filter((date) => changed < date && date < day)
 }
 
 async function putRule(key, mine, day, changes) {
   const now = mine.at(-1) ?? { weekdays: wantedDays().get(key) ?? '', follows: 1, grace: 1, minutes: 0, active: 1 }
-  const values = { weekdays: now.weekdays, follows: now.follows, grace: now.grace, minutes: now.minutes, active: now.active, ...changes }
+  const values = { makeup: now.makeup ?? 1, weekdays: now.weekdays, follows: now.follows, grace: now.grace, minutes: now.minutes, active: now.active, ...changes }
   const before = mine.findLast((one) => one.since < day)
   const weekday = weekdayOf(day)
   // Um dia que era livre não passa a ser pedido no meio dele.
@@ -841,7 +978,7 @@ async function putRule(key, mine, day, changes) {
 }
 
 /** `weekdays` escolhidos à mão deixam de seguir o cronograma, e `follows` volta a seguir. */
-async function _setStreak(key, { weekdays: days, follows, grace, minutes, active }) {
+async function _setStreak(key, { weekdays: days, follows, grace, minutes, makeup, active }) {
   if (!['study', 'gym'].includes(key) && !subjects().some((one) => `subject:${one.mark}` === key)) throw new Error('Essa sequência não existe.')
   let clean = {}
   if (days !== undefined && days !== null) {
@@ -851,6 +988,7 @@ async function _setStreak(key, { weekdays: days, follows, grace, minutes, active
   if (follows) clean = { weekdays: wantedDays().get(key) ?? '', follows: 1 }
   if (grace !== undefined && grace !== null) clean.grace = number(grace, 'Faltas perdoadas por semana', 0, 6)
   if (minutes !== undefined && minutes !== null) clean.minutes = number(minutes, 'Mínimo por dia', 0, 600)
+  if (makeup !== undefined && makeup !== null) clean.makeup = Number(Boolean(makeup))
   if (active !== undefined && active !== null) clean.active = Number(Boolean(active))
   await putRule(key, rules(key), today(), clean)
 }
@@ -909,10 +1047,14 @@ export function activity() {
 /** A geral, uma de cada matéria e a da academia, nesta ordem. Só as ligadas, a menos que se peça `hidden`. */
 export function streaks({ hidden = false, day = today() } = {}) {
   const [all, done, studied, breaks] = [rules(), activity(), sessions().filter((one) => !one.gone && one.kind === 'study'), pauses()]
+  // Uma semana que ainda não começou pode pedir outros dias, e a regra dela só é guardada quando ela chega.
+  const coming = mondayOf(day) > today() ? wantedDays(day) : null
   const wanted = [['study', 'Estudo', ''], ...subjects().map((one) => [`subject:${one.mark}`, one.name, one.color, one.uid]), ['gym', 'Academia', '']]
   return wanted.flatMap(([key, title, color, uid]) => {
     const mine = all.filter((one) => one.streak === key)
     if (!mine.length || (!mine.at(-1).active && !hidden)) return []
+    const last = mine.at(-1)
+    if (coming?.has(key) && last.follows && last.weekdays !== coming.get(key)) mine.push({ ...last, since: mondayOf(day), weekdays: coming.get(key) })
     const first = mine[0].since > shift(day, -OLDEST) ? mine[0].since : shift(day, -OLDEST)
     const calendar = Array.from({ length: Math.max(0, daysBetween(at(first), at(day))) + 1 }, (_, step) => {
       const date = shift(first, step)
@@ -930,13 +1072,13 @@ export function streaks({ hidden = false, day = today() } = {}) {
       } else if (one.done_at && localDay(one.done_at) !== one.day) excused.push(one.day) // Feito depois, e conta lá.
     }
     const off = calendar.map(({ date }) => date).filter((date) => breaks.some((one) => one.first_day <= date && date <= one.last_day))
-    const result = planejador.streak(mine, made, [...excused, ...off], extra.filter((date) => !off.includes(date)), calendar)
+    const result = planejador.streak(mine.map((one) => ({ ...one, makeup: key === 'gym' ? one.makeup ?? 1 : 0 })), made, [...excused, ...off], extra.filter((date) => !off.includes(date)), calendar)
     return [{ key, title, color, rule: mine.at(-1), ...result }]
   })
 }
 
-export const [saveRoutine, answerNo, saveItem, saveItems, removeItem, changeDate, addDate, undoDate] =
-  [_saveRoutine, _answerNo, _saveItem, _saveItems, _removeItem, _changeDate, _addDate, _undoDate].map(one)
+export const [saveRoutine, answerNo, saveItem, saveItems, removeItem, changeDate, addDate, undoDate, leaveLate, choose] =
+  [_saveRoutine, _answerNo, _saveItem, _saveItems, _removeItem, _changeDate, _addDate, _undoDate, _leaveLate, _choose].map(one)
 export const [saveSubject, saveSubjects, removeSubject, rebuild, saveBlock, freeBlock, releaseBlock] =
   [_saveSubject, _saveSubjects, _removeSubject, _rebuild, _saveBlock, _freeBlock, _releaseBlock].map(one)
 export const [refresh, move, delay, finish, taskFor, reopen, skip, record, recordGym, addPause, removePause, setStreak] =

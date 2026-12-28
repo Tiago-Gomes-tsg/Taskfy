@@ -9,6 +9,7 @@ Esta é a lista completa. O resumo e a instalação estão no [README](../README
 - Lista, Kanban com arrastar e soltar, Tabela e Calendário mensal.
 - Subtarefas, notas, imagens, modelos, repetição e lixeira. Concluir, arquivar e mover para a lixeira podem ser desfeitos.
 - Avisos de prazo, no computador e no celular. No celular eles chegam com o aplicativo fechado, sem internet e com o computador desligado, e avisam também o começo de cada estudo, o foguinho que falta e o fim do foco. A antecedência é sua em cada aparelho, e um botão testa se o Android está deixando avisar.
+- Dois widgets para a tela inicial do celular: **Meu dia**, com o que vem agora e as tarefas de hoje, e **Foguinhos**, com os dias seguidos e se falta o de hoje. Um toque abre a tela certa. Em **Mais**, **Widgets**, um botão põe cada um.
 
 **Foco e estudo**
 - Cronômetro de foco que sobrevive ao fechamento do app.
@@ -26,7 +27,11 @@ Esta é a lista completa. O resumo e a instalação estão no [README](../README
 
 - Responda como é a sua rotina (sono, trabalho, faculdade, trajetos, refeições, academia, lazer e o que mais houver) e o que você estuda. O Taskfy encaixa o estudo no tempo que sobra, dá mais tempo ao que está em foco e cria as tarefas. Não precisa de IA nem de internet.
 - Tudo pode ser mudado à mão: atrasar, trocar de dia, pular, mudar só uma data ou pausar nas férias. O resto se ajeita em volta.
-- Um foguinho para o estudo, um para cada matéria e um para a academia. Dia de descanso e dia que não é da matéria nunca apagam a sequência.
+- Os estudos se espalham pela semana: nenhum dia ganha o segundo antes de os outros dias livres ganharem o primeiro.
+- A rotina aceita refeição sem hora certa (entre 11h30 e 13h, por exemplo), noite sem hora para dormir e folga depois de um compromisso. O botão “Saí tarde” empurra os estudos do dia, e o que não couber acha outro dia.
+- Um compromisso pode cair em um dia ou outro: você diz qual foi na semana e o estudo troca de lugar. Ele também pode fechar o dia, sem estudo depois.
+- Escalas: algo a cada tantas semanas, com folga no lugar de outro compromisso. Essa semana é montada à parte, e as setas da tela Semana mostram as próximas.
+- Um foguinho para o estudo, um para cada matéria e um para a academia. Dia de descanso e dia que não é da matéria nunca apagam a sequência, e um treino em outro dia da mesma semana cobre a falta na academia.
 - A IA pode fazer a entrevista, montar e ajustar tudo, no computador e no celular.
 
 **Academia**
@@ -140,7 +145,8 @@ Em Agente, Conexões, clique em **Entrar** no Claude Code e termine a entrada na
 - **Notas e memória**: escolha a pasta das notas, aqui ou na página Notas. A IA guarda na pasta `Memória da IA`, dentro dela, o que vale para outras conversas, sem perguntar. Cada conversa começa só com uma linha por assunto, em até 3000 letras no total, e o resto é lido quando faz falta. Desligue, mude ou apague em Notas, Memória da IA.
 - **Conversas leves e completas**: fora de um projeto, uma conversa com o Claude começa leve, sem skills, plugins e servidores MCP. Ela recebe instruções curtas, próprias do Taskfy, em vez das do Claude Code para programar: um "oi" gasta cerca de 7,5 mil tokens, contra mais de 40 mil em uma completa. Continua usando as ferramentas do Taskfy e a internet, e faz as perguntas dela no próprio texto. Mude para *Completa* no alto da conversa, ou escolha uma skill, quando precisar do resto. Em Conexões você decide como as novas começam.
 - **Gemini gratuito**: em Conexões, com uma chave sua do [Google AI Studio](https://aistudio.google.com/apikey). Na opção gratuita, o Google usa o que é enviado para melhorar os produtos dele, e pessoas podem ler. Por isso o aviso vem antes de ligar, e ele não recebe e-mails, finanças, notas, arquivos, a tela ou a memória da IA.
-- **Modelo do PC**: o Qwen3.5 2B (Apache 2.0), aberto pelo [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). Funciona sem internet, é baixado uma vez (1,3 GB) e fecha depois de 10 minutos parado. Serve para comandos curtos e para o cronograma, um pedido por vez. Não confie nele para perguntas de conhecimento.
+- **Modelo do PC**: o Qwen3.5 2B (Apache 2.0), aberto pelo [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). Funciona sem internet, é baixado uma vez (1,3 GB) e fecha depois de 10 minutos parado. Serve para comandos curtos e para o cronograma, um pedido por vez. Não confie nele para perguntas de conhecimento. Com uma placa de vídeo de 4 GB ou mais, o Taskfy baixa a versão que usa a placa (Vulkan, para NVIDIA, AMD e Intel). Com 6 GB, oferece também o Qwen3.5 4B (2,8 GB), e com 8 GB, o 9B (5,7 GB).
+- **Em qual PC o modelo responde**: com mais de um computador conectado em Aparelhos, escolha em Conexões, ou em Agente no celular. No *Automático* responde o mais potente que estiver disponível: primeiro quem tem placa de vídeo, depois o mais rápido nas últimas respostas. Se o escolhido estiver desligado, com o Taskfy fechado ou em uso por outra pessoa do Windows, outro assume, e a conversa mostra quem respondeu. A conversa e as ferramentas continuam no computador onde ela começou: só o texto vai ao outro, que não guarda nada. Cada computador pode deixar de emprestar o dele.
 - **Reserva**: se o limite do plano acabar, a conta sair ou faltar internet, um botão passa a sua última pergunta para o Gemini ou para o modelo do PC, em uma conversa nova. O resto da conversa não vai junto. Só acontece sem perguntar se você ligar isso em Conexões.
 - **Projetos e conversas**: cada projeto tem pasta, instruções e agente próprios, e quantas conversas você quiser. O que foi usado por último vem primeiro, com a data. Clique em um projeto para recolher ou abrir: o Taskfy lembra a sua escolha em cada aparelho. Uma conversa muda de projeto, continua em uma cópia e recebe arquivos: use o botão de anexar, arraste ou cole.
 - **Agentes**: na aba Agentes você cria os seus, com instruções, modelo e o que cada um pode fazer. Eles são arquivos do próprio Claude Code (`~/.claude/agents`), então também aparecem no terminal.

@@ -16,7 +16,7 @@ from taskfy.core.database.connection import close_connections, connection_scope,
 # Settings of this computer, and not of the person. The end of a name with a dot is any setting that begins with it.
 OF_THIS_COMPUTER = (
     "security.openhack_path", "home.address", "obs.port", "phone.clip", "remote.share", "google.free",
-    "google.client_secret_path", "agent.remote", "agent.vault", "agent.claude_ready", "agent.trusted", "agent.hermes.", "agent.offer.",
+    "google.client_secret_path", "agent.remote", "agent.vault", "agent.claude_ready", "agent.trusted", "agent.hermes.", "agent.offer.", "agent.local.",
     "notes.",
     "accounts.", "control.", "privacy.", "runtime.start_with_windows", "link.name", "link.folders", "link.enabled", "link.port",
 )  # fmt: skip

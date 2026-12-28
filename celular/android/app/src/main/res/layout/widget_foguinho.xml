@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget" android:layout_width="match_parent" android:layout_height="match_parent">
+
+    <ImageView android:id="@+id/fundo" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" android:scaleType="fitXY" android:src="@drawable/widget_fundo" />
+
+    <LinearLayout android:id="@+id/linhas" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:paddingHorizontal="10dp" />
+
+    <TextView android:id="@+id/frase" android:layout_width="match_parent" android:layout_height="match_parent" android:gravity="center_vertical" android:maxLines="3" android:paddingHorizontal="10dp" android:textSize="13sp" android:visibility="gone" />
+</FrameLayout>

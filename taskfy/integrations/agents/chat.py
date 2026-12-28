@@ -30,6 +30,7 @@ from taskfy.integrations.agents.events import (
     Started,
     TextBlock,
     TextDelta,
+    TextDropped,
     Tokens,
     ToolFinished,
     ToolStarted,
@@ -37,8 +38,10 @@ from taskfy.integrations.agents.events import (
 )
 from taskfy.integrations.agents.tools_screen import IMAGE
 from taskfy.integrations.agents.tools_server import TOOLS, needs_yes
+from taskfy.link.errors import LinkError
 
 logger = logging.getLogger(__name__)
+OTHERS = 2  # Other computers that are asked, when one stops in the middle.
 ROUNDS = 8  # Answers in one turn, each one after the tools of the one before.
 FILES = "\n\nArquivos anexados:"  # What the page writes before the files of a message.
 LOST = "A IA se perdeu e eu parei. Veja acima o que já foi feito, e peça de outro jeito."
@@ -88,10 +91,28 @@ class ChatServer:
     # For a light model: once it did what was asked, the tool's own words are the answer. Left to go on, it does
     # things that nobody asked for, and takes twice as long.
     brief: bool = False
+    by: str = ""  # Which computer answers, shown under the answer.
+    # For one in another computer: sends the request there, and gives the lines of the answer. `cut` ends them.
+    open: Callable[[dict], object] | None = None
+    lost: Callable[[], None] | None = None  # Told when it stops answering. Then `find` gives somebody else.
+    measured: Callable[[dict], None] | None = None  # Told how fast the answer was.
 
 
 class _Stopped(Exception):
     pass
+
+
+class _Lost(TaskfyError):
+    """Who was answering is gone, and somebody else may do it."""
+
+
+def open_chat(server: ChatServer, body: dict):
+    """Send a request to who speaks the format of OpenAI. The caller closes the answer."""
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if server.key:
+        headers["Authorization"] = f"Bearer {server.key}"
+    request = urllib.request.Request(f"{server.address}/chat/completions", json.dumps(body).encode(), headers)
+    return (_direct if server.address.startswith("http://127.0.0.1") else _opener).open(request, timeout=server.seconds)
 
 
 def chat_tools() -> list[dict]:
@@ -134,7 +155,9 @@ class ChatAgent:
             waiting, response = self._waiting, self._response
         if waiting:
             waiting[1].set()
-        if response:
+        if hasattr(response, "cut"):
+            response.cut()
+        elif response:
             # Closing it from here would wait for the thread that is reading.
             with suppress(Exception):
                 response.fp.raw._sock.shutdown(2)
@@ -190,13 +213,13 @@ class ChatAgent:
         for number in range(ROUNDS):
             if number:
                 server = self._find()  # The person may have taken long to allow something, and it closes when idle.
-            said, calls = self._ask(server, model, tools, stop)
+            server, said, calls = self._ask_somebody(server, model, tools, stop)
             message: dict = {"role": "assistant", "content": said or None}
             if calls:
                 message["tool_calls"] = calls
             self._history.append(message)
             if said.strip():
-                self._emit(TextBlock(said))
+                self._emit(TextBlock(said, server.by))
             if not calls:
                 if not said.strip():
                     raise TaskfyError(f"{server.name} não respondeu nada. Tente pedir de outro jeito.")
@@ -212,7 +235,7 @@ class ChatAgent:
             if again or (server.brief and acted):  # Some do not notice that it is done. What the tools said is the answer.
                 told = "\n".join(done[item["function"]["name"], item["function"]["arguments"]] for item in calls)
                 self._history.append({"role": "assistant", "content": told})
-                self._emit(TextBlock(told))
+                self._emit(TextBlock(told, server.by))
                 return
         raise TaskfyError(LOST)
 
@@ -223,32 +246,43 @@ class ChatAgent:
             kept.pop(0)
         return [{"role": "system", "content": self._launch.instructions or GUIDE}, *(kept or self._history)]
 
+    def _ask_somebody(self, server: ChatServer, model: str, tools: list[dict], stop: threading.Event) -> tuple[ChatServer, str, list[dict]]:
+        for left in range(OTHERS, -1, -1):
+            try:
+                return server, *self._ask(server, model, tools, stop)
+            except _Lost:
+                self._emit(TextDropped())
+                if not left:
+                    raise
+                server = self._find()
+                model = self._model or server.model
+        raise AssertionError
+
     def _ask(self, server: ChatServer, model: str, tools: list[dict], stop: threading.Event) -> tuple[str, list[dict]]:
         body = {"model": model, "messages": self._messages(), "stream": True, "stream_options": {"include_usage": True}} | server.extra
         if tools:
             body["tools"] = tools
-        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
-        if server.key:
-            headers["Authorization"] = f"Bearer {server.key}"
-        request = urllib.request.Request(f"{server.address}/chat/completions", json.dumps(body).encode(), headers)
-        opener = _direct if server.address.startswith("http://127.0.0.1") else _opener
         try:
-            with opener.open(request, timeout=server.seconds) as response:
+            with server.open(body) if server.open else open_chat(server, body) as response:
                 with self._lock:
                     self._response = response
-                return self._read(response, stop)
+                return self._read(server, response, stop)
         except urllib.error.HTTPError as exc:
             exc.close()
             raise TaskfyError(server.refusals.get(exc.code, f"{server.name} recusou o pedido (erro {exc.code}).")) from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, LinkError) as exc:
             if stop.is_set():
                 raise _Stopped from None
+            if server.lost:
+                logger.info("%s parou de responder", server.by or server.name, exc_info=True)
+                server.lost()
+                raise _Lost(f"{server.by or server.name} parou de responder.") from exc
             raise TaskfyError(f"Não foi possível falar com {server.name}.") from exc
         finally:
             with self._lock:
                 self._response = None
 
-    def _read(self, response, stop: threading.Event) -> tuple[str, list[dict]]:
+    def _read(self, server: ChatServer, response, stop: threading.Event) -> tuple[str, list[dict]]:
         said, calls, size = "", {}, 0
         for line in response:
             if stop.is_set():
@@ -259,6 +293,11 @@ class ChatAgent:
             if not line.startswith(b"data:") or (data := line[5:].strip()) == b"[DONE]":
                 continue
             piece = json.loads(data)
+            if error := piece.get("error"):
+                # A refusal would be the same anywhere, so nobody else is asked.
+                raise TaskfyError(str(error.get("message"))) if error.get("refused") else OSError(str(error.get("message")))
+            if server.measured and isinstance(timings := piece.get("timings"), dict):
+                server.measured(timings)
             if usage := piece.get("usage"):
                 cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
                 self._seen = (int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0), int(cached))

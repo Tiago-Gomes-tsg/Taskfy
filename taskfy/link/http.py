@@ -479,6 +479,11 @@ class Response:
     def close(self) -> None:
         self._connection.close()
 
+    def cut(self) -> None:
+        """End it from another thread, waking up the one that is reading."""
+        if connection := self._connection.sock:
+            _cut(connection)
+
     def keep(self) -> tuple[http.client.HTTPSConnection, dict[str, str]]:
         """The connection and what identified this device in it, for other requests. See `line.py`."""
         # By itself it would connect again without looking at the certificate.

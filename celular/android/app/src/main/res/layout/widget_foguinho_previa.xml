@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- O exemplo que o Android mostra na lista de widgets. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" android:id="@+id/widget" android:layout_width="match_parent" android:layout_height="match_parent">
+
+    <ImageView android:id="@+id/fundo" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" android:scaleType="fitXY" android:src="@drawable/widget_fundo" />
+
+    <LinearLayout android:id="@+id/linhas" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:paddingHorizontal="10dp">
+        <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center_vertical">
+            <ImageView android:id="@+id/chama" android:layout_width="26dp" android:layout_height="26dp" android:importantForAccessibility="no" android:src="@drawable/ic_chama" android:tint="#FF79A8" tools:ignore="UseAppTint" />
+            <TextView android:id="@+id/dias" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="2dp" android:layout_marginEnd="6dp" android:maxLines="1" android:text="12" android:textColor="#FFF7EC" android:textSize="20sp" android:textStyle="bold" />
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                <TextView android:id="@+id/titulo" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:text="Estudo" android:textColor="#FFF7EC" android:textSize="13sp" />
+                <TextView android:id="@+id/quando" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:text="Falta hoje" android:textColor="#FF79A8" android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

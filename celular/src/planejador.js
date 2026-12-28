@@ -10,6 +10,8 @@ const SHORTEST = 25
 const LONG_BREAK = 30
 const IN_A_ROW = 3
 const MOST_LIGHT = 2
+export const FREE_NIGHT = [22 * 60, 10 * 60] // Um sono sem hora: nenhum estudo depois da primeira nem antes da segunda.
+const MARGIN = 15 // Antes de algo sem hora exata, como um almoço entre 11:30 e 13:00.
 const QUIET = [22 * 60, 8 * 60]
 const BANDS = {
   any: [[300, DAY], [0, 300]],
@@ -25,25 +27,65 @@ export const daysOf = (text) => [...new Set(String(text).split(',').filter((day)
 export const clock = (minutes) => [Math.floor(minutes / 60) % 24, minutes % 60].map((part) => String(part).padStart(2, '0')).join(':')
 export const isHeavy = (kind) => Boolean(KINDS[kind]?.heavy)
 
-/** O que ocupa o tempo em alguns dias, cada um [posição, dia da semana, data]. */
+const mondayOf = (text) => {
+  const day = Date.parse(`${text}T00:00Z`) / 86_400_000
+  return day - mod(day + 3, 7) // O dia 0 foi uma quinta.
+}
+/** Se algo de tantas em tantas semanas cai na semana de uma data. Sem data, ele não é da semana comum. */
+export function isTurn(item, when) {
+  if (item.every <= 1) return true
+  if (!when || !item.since) return false
+  const weeks = (mondayOf(when) - mondayOf(item.since)) / 7
+  return weeks >= 0 && weeks % item.every === 0
+}
+
+/** O que é de toda semana e acontece em um dia da semana, ou em uma data quando `when` traz uma.
+ *  O que cai em um dia ou outro fica no mais comum. O que outra coisa cancela não aparece, e o sono de sempre abre
+ *  espaço para uma noite sem hora. */
+export function onDay(items, weekday, when) {
+  const own = new Map(when ? items.filter((item) => item.day === when && item.replaces).map((item) => [item.replaces, item]) : [])
+  const mine = items.filter((item) => {
+    const days = daysOf(item.weekdays)
+    return !item.day && (days.includes(item.usual) ? item.usual === weekday : days.includes(weekday)) && isTurn(item, when)
+  })
+  const held = (item) => !own.has(item.mark) || own.get(item.mark).starts !== own.get(item.mark).ends
+  const gone = new Set(mine.filter((item) => item.cancels && held(item)).map((item) => item.cancels))
+  const free = mine.some((item) => item.kind === 'sleep' && item.loose)
+  return mine.filter((item) => !own.has(item.mark) && !gone.has(item.mark) && !(free && item.kind === 'sleep' && !item.loose))
+}
+
+/** A rotina da semana comum, ou da semana destas sete datas, cada coisa com os dias que ela tem de verdade.
+ *  O que mudou só em uma data fica de fora: isso move os estudos da data, e não os da semana. */
+export function inWeek(items, dates = null) {
+  const weekly = items.filter((item) => !item.day)
+  const days = new Map()
+  for (const day of DAYS) for (const item of onDay(weekly, day, dates ? dates[day] : '')) days.set(item.mark, [...(days.get(item.mark) ?? []), day])
+  return weekly.filter((item) => days.has(item.mark) && item.starts !== item.ends)
+    .map((item) => ({ ...item, weekdays: days.get(item.mark).join(','), usual: -1, every: 1, since: '', cancels: '' }))
+}
+
+/** O que ocupa o tempo em alguns dias, cada um [posição, dia da semana, data]. Nenhum estudo entra de `before` até `after`.
+ *  O que é `loose` acontece em alguma hora entre `from` e `to`, e um sono assim não tem hora nenhuma. */
 export function spans(items, days) {
   const found = []
-  for (const [place, weekday, date] of days) {
-    const changed = new Set(date ? items.filter((item) => item.day === date && item.replaces).map((item) => item.replaces) : [])
+  for (const [place, weekday, when] of days) {
     let slept = false
-    for (const item of items) {
-      if (item.day ? item.day !== date : !daysOf(item.weekdays).includes(weekday) || changed.has(item.mark)) continue
+    for (const item of [...onDay(items, weekday, when), ...items.filter((one) => when && one.day === when)]) {
       const length = mod(item.ends - item.starts, DAY)
       if (item.kind === 'sleep') slept = true
       if (!length) continue
       const from = place * DAY + (item.kind === 'sleep' ? item.ends - length : item.starts)
       const to = from + length
-      found.push({ start: from - item.ready - item.going, end: to + item.coming, from, to, mark: item.mark })
+      const exact = !(item.loose && item.kind === 'sleep')
+      const start = exact ? from - item.ready - item.going : from
+      const end = exact ? to + item.coming : to
+      const after = Math.max(end + item.spare, item.closes ? (place + 1) * DAY : -Infinity) // `closes`: nenhum estudo até o fim daquele dia.
+      found.push({ start, end, before: start - (item.loose && exact ? MARGIN : 0), after, from, to, mark: item.mark })
     }
     if (!slept) {
       const to = place * DAY + QUIET[1]
       const from = to - mod(QUIET[1] - QUIET[0], DAY)
-      found.push({ start: from, end: to, from, to, mark: '' })
+      found.push({ start: from, end: to, before: from, after: to, from, to, mark: '' })
     }
   }
   return found
@@ -66,7 +108,7 @@ export function weekWindows(items) {
   const busy = spans(items, DAYS.map((day) => [day, day, '']))
   return DAYS.map((day) => {
     let windows = [[day * DAY, (day + 1) * DAY]]
-    for (const item of busy) for (const turn of [-WEEK, 0, WEEK]) windows = subtract(windows, item.start + turn, item.end + turn)
+    for (const item of busy) for (const turn of [-WEEK, 0, WEEK]) windows = subtract(windows, item.before + turn, item.after + turn)
     return windows.map(([first, last]) => [first - day * DAY, last - day * DAY])
   })
 }
@@ -76,7 +118,7 @@ export const around = (weekday, dates) => [-1, 0, 1].map((step) => [step, mod(we
 /** O tempo livre de uma data, com o que mudou só nela. `dates` são a véspera, o dia e o seguinte. */
 export function dateWindows(items, weekday, dates) {
   let windows = [[0, DAY]]
-  for (const item of spans(items, around(weekday, dates))) windows = subtract(windows, item.start, item.end)
+  for (const item of spans(items, around(weekday, dates))) windows = subtract(windows, item.before, item.after)
   return windows
 }
 
@@ -100,8 +142,10 @@ const size = (subject, routine) => subject.minutes || routine.block_minutes
 const wants = (subject, given, minutes) =>
   !subject.weekly_minutes || !given || subject.weekly_minutes - given >= Math.min(SHORTEST, minutes)
 
-/** Os estudos da semana em volta de `kept`, que são os que a pessoa pôs à mão. */
-export function plan(routine, items, subjects, kept) {
+/** Os estudos da semana em volta de `kept`, que são os que a pessoa pôs à mão. Com sete `dates`, desde a segunda, é a
+ *  semana delas, com o que só acontece de tantas em tantas semanas. */
+export function plan(routine, everything, subjects, kept, dates = null) {
+  const items = inWeek(everything, dates)
   const active = subjects.filter((item) => item.focus > 0 && daysOf(item.weekdays).length)
   const windows = weekWindows(items)
   const restDays = daysOf(routine.rest_days)
@@ -121,37 +165,43 @@ export function plan(routine, items, subjects, kept) {
     const heavy = items.some((item) => isHeavy(item.kind) && !item.day && daysOf(item.weekdays).includes(day))
     const limit = heavy ? routine.busy_max : routine.free_max
     const free = sum(windows[day].map(([first, last]) => last - first))
-    const budget = Math.min(limit - studied, free - routine.leisure_minutes)
+    let room = free - routine.leisure_minutes
+    if (!studied) room = Math.max(room, Math.min(free, routine.block_minutes)) // Um dia com pouco tempo ainda tem um estudo.
+    const budget = Math.min(limit - studied, room)
     budgets.push(restDays.includes(day) ? 0 : Math.max(0, budget))
   }
   const targets = targetsOf(active, sum(budgets) + sum(Object.values(given)))
 
-  const found = []
-  for (const day of DAYS) {
-    const today = new Set(kept.filter((block) => block.weekday === day && block.kind === 'study').map((block) => block.subject))
-    let [previous, count, budget] = ['', 0, budgets[day]]
-    while (budget > 0) {
-      const choices = active.filter((item) =>
-        daysOf(item.weekdays).includes(day) && (today.has(item.mark) || today.size < routine.per_day) &&
-        wants(item, given[item.mark], size(item, routine)))
-      if (!choices.length) break
-      const chosen = choices.reduce((best, item) => (before(item, best, given, targets, previous) ? item : best))
-      const usual = size(chosen, routine)
-      const shortest = Math.min(SHORTEST, usual)
-      let wanted = Math.min(usual, budget)
-      if (chosen.weekly_minutes) wanted = Math.min(wanted, Math.max(shortest, chosen.weekly_minutes - given[chosen.mark]))
-      const spot = wanted >= shortest ? place(windows[day], wanted, shortest, routine.best_time) : null
-      if (!spot) break
-      const [start, minutes] = spot
-      count += 1
-      const after = count % IN_A_ROW === 0 ? Math.max(pause, LONG_BREAK) : pause
-      windows[day] = subtract(windows[day], start - pause, start + minutes + after)
-      found.push({ weekday: day, start, minutes, subject: chosen.mark, kind: 'study' })
-      given[chosen.mark] += minutes
-      today.add(chosen.mark)
-      previous = chosen.mark
-      budget -= minutes
+  // Um estudo de cada vez, sempre no dia que tem menos, para nenhum dia encher enquanto outro está vazio.
+  const [found, closed, made] = [[], new Set(), DAYS.map(() => 0)]
+  const studies = DAYS.map((day) => kept.filter((block) => block.weekday === day && block.kind === 'study').map((block) => block.subject))
+  const openDays = (item) => (!wants(item, given[item.mark], size(item, routine)) ? [] : daysOf(item.weekdays).filter((day) =>
+    budgets[day] > 0 && !closed.has(`${day} ${item.mark}`) && (studies[day].includes(item.mark) || new Set(studies[day]).size < routine.per_day)))
+  for (;;) {
+    const choices = active.filter((item) => openDays(item).length)
+    if (!choices.length) break
+    const chosen = choices.reduce((best, item) => (before(item, best, given, targets) ? item : best))
+    const { mark } = chosen
+    const mine = DAYS.filter((one) => studies[one].includes(mark))
+    const gap = (one) => Math.min(7, ...mine.map((other) => Math.min(mod(one - other, 7), mod(other - one, 7))))
+    const [day] = openDays(chosen).sort((a, b) => studies[a].length - studies[b].length || gap(b) - gap(a) || a - b)
+    const usual = size(chosen, routine)
+    const shortest = Math.min(SHORTEST, usual)
+    let wanted = Math.min(usual, budgets[day])
+    if (chosen.weekly_minutes) wanted = Math.min(wanted, Math.max(shortest, chosen.weekly_minutes - given[mark]))
+    const spot = wanted >= shortest ? place(windows[day], wanted, shortest, routine.best_time) : null
+    if (!spot) {
+      closed.add(`${day} ${mark}`)
+      continue
     }
+    const [start, minutes] = spot
+    made[day] += 1
+    const after = made[day] % IN_A_ROW === 0 ? Math.max(pause, LONG_BREAK) : pause
+    windows[day] = subtract(windows[day], start - pause, start + minutes + after)
+    found.push({ weekday: day, start, minutes, subject: mark, kind: 'study' })
+    studies[day].push(mark)
+    given[mark] += minutes
+    budgets[day] -= minutes
   }
   found.push(...light(routine, items, active, kept, restDays))
   return found.sort((a, b) => a.weekday - b.weekday || a.start - b.start)
@@ -165,11 +215,11 @@ function targetsOf(active, capacity) {
 }
 
 /** Quem está mais longe do que devia ter vai primeiro. */
-function before(one, other, given, targets, previous) {
+function before(one, other, given, targets) {
   const mine = given[one.mark] * targets[other.mark]
   const theirs = given[other.mark] * targets[one.mark]
   if (mine !== theirs) return mine < theirs
-  const order = (item) => [daysOf(item.weekdays).length, -item.focus, Number(item.mark === previous), item.position]
+  const order = (item) => [daysOf(item.weekdays).length, -item.focus, item.position]
   const [first, second] = [order(one), order(other)]
   const different = first.findIndex((value, index) => value !== second[index])
   return different >= 0 && first[different] < second[different]
@@ -221,23 +271,52 @@ export function settle(old, fresh, last) {
   return settled.map((block, index) => block ?? { ...fresh[index], mark: `a${(last += 1)}` })
 }
 
-/** Quantos dias seguidos. Um dia que a regra não pede nunca quebra, e estudar nele também conta. */
+/** Os blocos da semana de sete datas, quando a rotina dela não é a comum. Nulo quando é.
+ *  O que a pessoa pôs à mão fica, a menos que algo desta semana esteja no lugar. */
+export function weekOf(routine, items, subjects, blocks, last, dates) {
+  const [usual, here] = [inWeek(items), inWeek(items, dates)]
+  if (JSON.stringify(usual) === JSON.stringify(here)) return null
+  const [before, now] = [weekWindows(usual), weekWindows(here)]
+  const fits = (block, windows) => windows[block.weekday].some(([from, to]) => from <= block.start && block.start + block.minutes <= to)
+  const kept = blocks.filter((block) => block.fixed && (block.kind === 'free' || fits(block, now) || !fits(block, before)))
+  return [...kept, ...settle(blocks.filter((block) => !block.fixed), plan(routine, here, subjects, kept), last)]
+}
+
+/** Quantos dias seguidos. Um dia que a regra não pede nunca quebra, e estudar nele também conta.
+ *  Com `makeup`, o que foi feito em um dia não pedido cobre uma falta da mesma semana, antes ou depois dela. */
 export function streak(rules, done, excused, extra, calendar) {
-  let [count, best, index, state, left] = [0, 0, 0, 'free', 0]
-  const misses = {}
-  const recent = []
+  let [count, best, index, state, left, owed] = [0, 0, 0, 'free', 0, 0]
+  const [misses, spare, recent] = [{}, {}, []]
   const [doneDays, excusedDays, extraDays] = [new Set(done), new Set(excused), new Set(extra)]
-  calendar.forEach((day, position) => {
+  const asked = calendar.map((day) => {
     while (rules[index + 1] && rules[index + 1].since <= day.date) index += 1
     const rule = rules[index]
     const planned = (daysOf(rule.weekdays).includes(day.weekday) && !excusedDays.has(day.date)) || extraDays.has(day.date)
+    if (doneDays.has(day.date) && !planned && rule.makeup) spare[day.week] = (spare[day.week] ?? 0) + 1
+    return [rule, planned]
+  })
+  // Os dias desta semana, de hoje em diante, que ainda podem cobrir uma falta.
+  const now = calendar.at(-1)
+  let room = 0
+  if (now) {
+    const [rule, planned] = asked.at(-1)
+    room = DAYS.filter((day) => day > now.weekday && !daysOf(rule.weekdays).includes(day)).length + Number(!planned && !doneDays.has(now.date))
+  }
+  calendar.forEach((day, position) => {
+    const [rule, planned] = asked[position]
     const missed = misses[day.week] ?? 0
     if (doneDays.has(day.date)) {
       count += 1
       state = 'done'
     } else if (!planned) state = 'free'
     else if (position === calendar.length - 1) state = 'due'
-    else if (count && missed < rule.grace) {
+    else if (count && rule.makeup && spare[day.week]) {
+      spare[day.week] -= 1
+      state = 'made'
+    } else if (count && rule.makeup && day.week === now.week && owed < room) {
+      owed += 1
+      state = 'owed'
+    } else if (count && missed < rule.grace) {
       misses[day.week] = missed + 1
       state = 'saved'
     } else {
@@ -248,5 +327,6 @@ export function streak(rules, done, excused, extra, calendar) {
     left = Math.max(0, rule.grace - (misses[day.week] ?? 0))
     recent.push({ date: day.date, state })
   })
-  return { count, best, today: state, recent: recent.slice(-14), grace: left }
+  if (owed && owed === room && state === 'free') state = recent.at(-1).state = 'due' // A última chance de cobrir a falta.
+  return { count, best, today: state, recent: recent.slice(-14), grace: left, owed }
 }

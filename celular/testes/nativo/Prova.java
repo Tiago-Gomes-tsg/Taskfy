@@ -98,6 +98,24 @@ class Prova {
         return answers.toString();
     }
 
+    /** O que os widgets mostram: [a foto da página, a lista dos avisos], e depois uma hora de cada vez. */
+    private static String painel() throws Exception {
+        JSONArray given = new JSONArray(new String(System.in.readAllBytes(), StandardCharsets.UTF_8));
+        Painel all = new Painel(given.getJSONObject(0).toString(), given.getJSONObject(1).toString());
+        JSONArray answers = new JSONArray();
+        for (int i = 2; i < given.length(); i++) {
+            long now = given.getLong(i);
+            Painel.Dia day = all.dia(now);
+            JSONArray lines = new JSONArray();
+            for (Painel.Linha one : day.linhas) lines.put(one.hora + " " + one.titulo + (one.atrasada ? " !" : ""));
+            JSONArray fires = new JSONArray();
+            for (Painel.Fogo one : all.fogos(now)) fires.put(one.titulo + " " + one.dias + " " + one.texto);
+            answers.put(new JSONObject().put("resumo", day.resumo).put("frase", day.frase).put("linhas", lines).put("fogos", fires).put("proximo", all.proximo(now))
+                .put("agora", day.agora == null ? "" : day.agora.hora + " | " + day.agora.titulo + " | " + day.agora.pagina));
+        }
+        return answers.toString();
+    }
+
     private static final java.util.List<String> shown = new java.util.ArrayList<>();
 
     /** Uma conversa inteira com o computador, comandada por linhas JSON. */
@@ -171,6 +189,7 @@ class Prova {
             return Modelo.pronto(new File(args[2])) ? "pronto" : "falta";
         }
         if (args[0].equals("lembretes")) return lembretes();
+        if (args[0].equals("painel")) return painel();
         if (args[0].equals("linha")) return linha(args[1], args[2]);
         if (args[0].equals("segredos")) {
             JSONArray texts = new JSONArray(new String(System.in.readAllBytes(), StandardCharsets.UTF_8));

@@ -20,6 +20,7 @@ from taskfy.core.models.entities import (
 from taskfy.core.planner import DAY, clock, days_of
 from taskfy.core.repositories.study_repository import StudyRepository
 from taskfy.core.text import fold
+from taskfy.core.time_utils import WEEKDAYS as DAY_NAMES
 from taskfy.core.time_utils import (
     end_of_day,
     format_day,
@@ -39,6 +40,8 @@ COLORS = ("#6FB1FF", "#FF9F6E", "#66D3A0", "#C79BFF", "#F2C879", "#FF8FB1", "#5F
 CATEGORY = "Estudos"
 AUTO = re.compile(r"a[0-9]{1,9}")
 MOST_WAY = 240
+MOST_WEEKS = 52
+FREE_NIGHT = (22 * 60, 10 * 60)  # A sleep without a time: no study after the first nor before the second.
 LEAST_FOCUS = 5 * 60  # Seconds. Less than this is a focus started by mistake.
 CARD_SECONDS = 20
 LATE_HOURS = 4  # A study of yesterday can still be done until this time.
@@ -80,7 +83,17 @@ class Streak:
     today: str  # done, due or free
     recent: list[dict]  # The last 14 days, each with `date` and `state`.
     grace: int  # Misses that can still happen this week.
+    owed: int  # Misses that another day of this week can still cover.
     rule: StreakRule
+
+
+@dataclass(frozen=True, slots=True)
+class Either:
+    """Something that is on one day or on another of the same week."""
+
+    item: RoutineItem
+    days: list[date]
+    chosen: date | None  # None when it does not happen in this week.
 
 
 class ScheduleService:
@@ -94,6 +107,7 @@ class ScheduleService:
         self.tasks = tasks
         self.gym = gym
         self.notebooks = notebooks
+        self._weeks: dict[str, list[dict] | None] = {}  # The weeks that are not the usual one, by what they are made of.
 
     # Routine
 
@@ -152,8 +166,10 @@ class ScheduleService:
         found = self.study.rows("routine_items", "WHERE day = '' ORDER BY id" if weekly else "ORDER BY id")
         for item in found:
             item.starts, item.ends = item.starts % DAY, item.ends % DAY
-            for name in ("ready", "going", "coming"):
+            for name in ("ready", "going", "coming", "spare"):
                 setattr(item, name, max(0, min(MOST_WAY, getattr(item, name))))
+            item.every = max(1, min(MOST_WEEKS, item.every))
+            item.since = item.since if _day_of(item.since) else ""
         return found
 
     def item(self, item_id: int) -> RoutineItem:
@@ -180,8 +196,12 @@ class ScheduleService:
         now = asdict(before) if before else {
             "mark": uuid4().hex, "title": usual["name"] if kind != "other" else "", "weekdays": usual["days"],
             **{name: usual[name] for name in ("starts", "ends", "ready", "going", "coming")},
-            "light": 0, "travel_light": 0, "day": "", "replaces": "",
+            "light": 0, "travel_light": 0, "spare": 0, "loose": 0, "day": "", "replaces": "",
+            "closes": 0, "usual": -1, "every": 1, "since": "", "cancels": "",
         }  # fmt: skip
+        if not before and kind == "sleep" and values.get("loose"):
+            now["starts"], now["ends"] = FREE_NIGHT
+            now["title"] = "Noite sem hora"
         unknown = set(values) - set(now) - {"kind"}
         if unknown:
             raise ValidationError(f"A rotina não tem o campo {', '.join(sorted(unknown))}.")
@@ -195,22 +215,46 @@ class ScheduleService:
             "ends": minutes_of(now["ends"]),
             "light": int(bool(now["light"])),
             "travel_light": int(bool(now["travel_light"])),
+            "loose": int(bool(now["loose"])),
+            "closes": int(bool(now["closes"])),
+            "usual": _number(now["usual"], "O dia mais comum", -1, 6),
+            "every": _number(now["every"], "A cada quantas semanas", 1, MOST_WEEKS),
+            "since": "",
+            "cancels": str(now["cancels"] or ""),
             "day": now["day"],
             "replaces": now["replaces"],
         }
-        for name, title in (("ready", "Se arrumar"), ("going", "Ir"), ("coming", "Voltar")):
+        for name, title in (("ready", "Se arrumar"), ("going", "Ir"), ("coming", "Voltar"), ("spare", "Folga depois")):
             clean[name] = _number(now[name], title, 0, MOST_WAY)
         if not clean["weekdays"] and not clean["day"]:
             raise ValidationError("Escolha pelo menos um dia da semana.")
-        if clean["starts"] == clean["ends"] and not clean["day"]:
+        days = days_of(clean["weekdays"])
+        if len(days) < 2:
+            clean["usual"] = -1
+        elif clean["usual"] >= 0 and clean["usual"] not in days and "usual" not in values:
+            clean["usual"] = days[0]  # Only the days changed.
+        if clean["usual"] >= 0 and clean["usual"] not in days:
+            raise ValidationError("O dia mais comum precisa ser um dos dias marcados.")
+        if clean["every"] > 1:
+            first = _day_of(str(now["since"] or local_today().isoformat()))
+            if not first:
+                raise ValidationError("Diga uma data em que isso acontece.")
+            clean["since"] = first.isoformat()
+        if clean["cancels"] and (
+            clean["cancels"] == clean["mark"] or not any(o.mark == clean["cancels"] for o in self._items(weekly=True))
+        ):
+            raise ValidationError("Escolha da rotina o compromisso que não acontece nesse dia.")
+        if clean["starts"] == clean["ends"] and not clean["day"] and not clean["cancels"]:
             raise ValidationError("O começo e o fim não podem ser iguais.")
         return clean
 
     def remove_item(self, item_id: int) -> str:
         item = self.item(item_id)
         for other in self._items():
-            if other.replaces == item.mark:
-                self.study.delete("routine_items", other.id)
+            if other.replaces == item.mark or (other.cancels == item.mark and other.starts == other.ends):
+                self.study.delete("routine_items", other.id)  # Also a day off from something that is not there anymore.
+            elif other.cancels == item.mark:
+                self.study.save("routine_items", other.id, cancels="")
         self.study.delete("routine_items", item_id)
         if not item.day and not any(other.kind == item.kind for other in self.items()):
             self.answer_no(item.kind)
@@ -222,7 +266,6 @@ class ScheduleService:
         """Moves a commitment only on one date. Without times, it does not happen on it. Tells what else moved."""
         item = self.item(item_id)
         base = next((other for other in self._items() if other.mark == item.replaces), item)
-        before = next((o for o in self._items() if o.day == day.isoformat() and o.replaces == base.mark), None)
         if starts is None:
             starts = ends = base.starts
         else:
@@ -231,13 +274,106 @@ class ScheduleService:
             ends = (starts + length) % DAY if ends is None else minutes_of(ends)
             if starts == ends:
                 raise ValidationError("O começo e o fim não podem ser iguais.")
-        values = {name: getattr(base, name) for name in ("kind", "title", "ready", "going", "coming")}
+        self._keep_date(base, day, starts, ends)
+        return self.refit(day)
+
+    def _keep_date(self, base: RoutineItem, day: date, starts: int, ends: int) -> None:
+        before = next((o for o in self._items() if o.day == day.isoformat() and o.replaces == base.mark), None)
+        values = {name: getattr(base, name) for name in ("kind", "title", "ready", "going", "coming", "spare", "closes")}
         values |= {"weekdays": "", "starts": starts, "ends": ends, "day": day.isoformat(), "replaces": base.mark}
         if before:
             self.study.save("routine_items", before.id, **values)
         else:
             self.study.save("routine_items", None, mark=f"{base.mark}|{day.isoformat()}", **values)
-        return self.refit(day)
+
+    def either(self, day: date) -> list[Either]:
+        """What is on one day or another in the week of a date, and the day it is on. First the usual one."""
+        items, monday = self._items(), day - timedelta(days=day.weekday())
+        changed = {(item.replaces, item.day): item.starts != item.ends for item in items if item.replaces}
+        found = []
+        for item in items:
+            if item.day or item.usual < 0 or not planner.is_turn(asdict(item), day.isoformat()):
+                continue
+            days = [monday + timedelta(days=one) for one in days_of(item.weekdays)]
+            usual = monday + timedelta(days=item.usual)
+            other = next((one for one in days if one != usual and changed.get((item.mark, one.isoformat()))), None)
+            chosen = other or (usual if changed.get((item.mark, usual.isoformat()), True) else None)
+            found.append(Either(item, days, chosen))
+        return found
+
+    def choose(self, item_id: int, day: date, happens: bool = True) -> list[str]:
+        """In the week of `day`, it is on that day and not on the others. Without `happens`, on none of them."""
+        one = next((one for one in self.either(day) if one.item.id == item_id), None)
+        if not one or day not in one.days:
+            raise ValidationError("Esse compromisso não cai nesse dia.")
+        if happens and day == one.chosen:
+            return []
+        item = one.item
+        changed = {other.day: other for other in self._items() if other.replaces == item.mark}
+        for other in one.days:
+            here, before = happens and other == day, changed.get(other.isoformat())
+            if other.weekday() == item.usual and not here:
+                self._keep_date(item, other, item.starts, item.starts)
+            elif here and other.weekday() != item.usual:
+                self._keep_date(item, other, item.starts, item.ends)
+            elif before:
+                self.study.delete("routine_items", before.id)
+        told, free = [], next((other for other in one.days if other == one.chosen and other != day), None)
+        for other in sorted(one.days, key=lambda other: other != day):
+            if other >= local_today():
+                told += self.refit(other, first=free)  # The study goes to the day that became free.
+        return told
+
+    def days_off(self, day: date) -> list[tuple[str, str]]:
+        """The days off of a date, each one with what it takes the place of."""
+        items = self._items()
+        names = {item.mark: item.title for item in items}
+        here = planner.on_day([asdict(item) for item in items], day.weekday(), day.isoformat())
+        return [(item["title"], names.get(item["cancels"], "")) for item in here if item["starts"] == item["ends"]]
+
+    def rhythm(self, item: RoutineItem) -> list[str]:
+        """In words, what makes something of the routine not be on all its days, and what it does to them."""
+        about = []
+        if item.usual >= 0:
+            about.append(f"em um só desses dias, quase sempre {DAY_NAMES[item.usual].lower()}")
+        if item.every > 1 and item.since:
+            about.append(f"a cada {item.every} semanas, contando da semana de {_day_of(item.since):%d/%m/%Y}")
+        if item.cancels:
+            other = next((one.title for one in self._items(weekly=True) if one.mark == item.cancels), "")
+            about.append(f"no lugar de {other}")
+        if item.closes:
+            about.append("sem estudo depois")
+        return about
+
+    def special(self, day: date) -> list[str]:
+        """What makes the week of a date different from the usual one."""
+        return [
+            item.title
+            for item in self._items(weekly=True)
+            if item.every > 1 and planner.is_turn(asdict(item), day.isoformat())
+        ]
+
+    def began_today(self) -> list[DayItem]:
+        """What already began today and may have gone on for longer. First the most likely one: the last work or class."""
+        now = local_now()
+        minute = now.hour * 60 + now.minute
+        found = [one for one in self.day_items(now.date()) if one.kind != "sleep" and 0 <= one.first <= minute]
+        return sorted(found, key=lambda one: (not planner.is_heavy(one.kind), -one.last))
+
+    def leave_late(self, item_id: int, at) -> list[str]:
+        """Something of today went on until later. The studies in its way go to after it, or to another day."""
+        part = next((one for one in self.began_today() if one.item.id == item_id), None)
+        if not part:
+            raise ValidationError("Esse compromisso não começou hoje.")
+        base = next((other for other in self._items() if other.mark == part.item.replaces), part.item)
+        starts, ends, usual = part.first % DAY, minutes_of(at), (base.ends - base.starts) % DAY
+        if (ends - starts) % DAY <= usual:
+            raise ValidationError(f"Escolha uma hora depois das {clock(starts + usual)}.")
+        if part.item.day and not part.item.replaces:
+            self.study.save("routine_items", part.item.id, ends=ends)
+        else:
+            self._keep_date(base, local_today(), starts, ends)
+        return self.refit(local_today(), late=part.first)
 
     def add_date(self, title: str, day: date, starts, ends) -> list[str]:
         """Something that happens only once, such as a dentist."""
@@ -362,6 +498,42 @@ class ScheduleService:
         found = next((item for item in self.blocks() if item.id == block_id), None)
         if not found:
             raise NotFoundError("Esse horário não está mais no cronograma.")
+        return found
+
+    def week_blocks(self, day: date) -> list[StudyBlock]:
+        """The studies of the week of a date. One with something of every so many weeks is planned apart."""
+        items, blocks = self._items(weekly=True), self.blocks()
+        if all(item.every <= 1 for item in items):
+            return blocks
+        subjects = self.subjects()
+        marks = {item.id: item.mark for item in subjects}
+        rows = [item for item in self.study.rows("study_blocks") if AUTO.fullmatch(item.mark)]
+        monday = day - timedelta(days=day.weekday())
+        plain = [asdict(item) for item in items]
+        given = (
+            asdict(self.routine()), plain, [asdict(item) for item in subjects],
+            [asdict(item) | {"subject": marks.get(item.subject_id, "")} for item in blocks],
+            max((int(item.mark[1:]) for item in rows), default=0),
+            [(monday + timedelta(days=step)).isoformat() for step in range(7)],
+        )  # fmt: skip
+        key = repr(given)
+        if key not in self._weeks:
+            if len(self._weeks) > 12:
+                self._weeks.clear()
+            self._weeks[key] = planner.week_of(*given)
+        if self._weeks[key] is None:
+            return blocks
+        ids, by_mark = {mark: subject_id for subject_id, mark in marks.items()}, {item.mark: item for item in blocks}
+        changed = max(item.updated_at for item in items)
+        found = []
+        for block in self._weeks[key]:
+            before = by_mark.get(block["mark"])
+            values = {name: block[name] for name in ("weekday", "start", "minutes", "kind")}
+            values["subject_id"] = before.subject_id if before and before.fixed else ids.get(block["subject"])
+            if before:
+                found.append(replace(before, **values, updated_at=max(before.updated_at, changed)))
+            else:
+                found.append(StudyBlock(id=None, mark=block["mark"], fixed=0, gone=0, created_at=changed, updated_at=changed, **values))
         return found
 
     def rebuild(self, *, everything: bool = False) -> str:
@@ -495,7 +667,7 @@ class ScheduleService:
 
     def agenda(self, day: date, now: datetime | None = None) -> list[StudySession]:
         """The studies of a date, in order. The ones that nobody touched yet are made on the fly, without an id."""
-        return self._agenda(day, now or local_now(), self._sessions(), self.blocks())
+        return self._agenda(day, now or local_now(), self._sessions(), self.week_blocks(day))
 
     def _sessions(self) -> list[StudySession]:
         found = []
@@ -561,8 +733,9 @@ class ScheduleService:
         """
         now = now or local_now()
         changed = self._follow_tasks(now)
-        sessions, blocks = self._sessions(), self.blocks()
+        sessions = self._sessions()
         today = now.date()
+        weeks = {day: self.week_blocks(day) for day in (today, today + timedelta(days=7))}
         by_mark = {item.mark: item for item in sessions}
         planned = {}
         routine = self.routine()
@@ -570,6 +743,7 @@ class ScheduleService:
         for step in range(8):
             day = today + timedelta(days=step)
             if not self.paused(day):
+                blocks = weeks[today if day - timedelta(days=day.weekday()) <= today else today + timedelta(days=7)]
                 planned |= {item.mark: item for item in self._planned(day, now, sessions, blocks)}
         # What nobody touched follows the week.
         for item in sessions:
@@ -781,10 +955,12 @@ class ScheduleService:
     def _windows(self, day: date) -> list[list[int]]:
         return planner.date_windows([asdict(item) for item in self._items()], day.weekday(), _dates(day))
 
-    def refit(self, day: date, *, keep: str = "") -> list[str]:
+    def refit(self, day: date, *, keep: str = "", late: int | None = None, first: date | None = None) -> list[str]:
         """After something changed on a date, each study that lost its place finds another. Tells what moved.
 
-        `keep` was put there by the person, so it stays even over something else.
+        `keep` was put there by the person, so it stays even over something else. With `late`, something that began at
+        that minute took longer, so a study after it did not begin, whatever the clock says. `first`
+        is the first date where a study without a place looks for one.
         """
         now = local_now()
         minute = now.hour * 60 + now.minute if day == now.date() else -1  # What already began stays.
@@ -796,8 +972,9 @@ class ScheduleService:
         for item in sorted(items, key=lambda one: (one.mark != keep, one.start)):
             start, minutes = item.start, item.minutes
             inside = any(first <= start and start + minutes <= last for first, last in windows)
-            if not (item.mark == keep or inside or start <= minute):
-                spot = planner.place(roomy, minutes, min(planner.SHORTEST, minutes), "any", start)
+            began = start <= minute and (late is None or start < late)
+            if not (item.mark == keep or inside or began):
+                spot = planner.place(roomy, minutes, min(planner.SHORTEST, minutes), "any", max(start, minute))
                 if not spot:
                     waiting.append(item)
                     continue
@@ -807,14 +984,14 @@ class ScheduleService:
             windows = planner.subtract(windows, start, start + minutes)
             roomy = planner.subtract(roomy, start - pause, start + minutes + pause)
         for item in waiting:
-            for step in range(AHEAD + 1):
-                other = day + timedelta(days=step)
-                if self.paused(other) or (step and other.weekday() in days_of(self.routine().rest_days)):
+            nearby = [day + timedelta(days=step) for step in range(AHEAD + 1)]
+            for other in [first, *nearby] if first and first >= now.date() else nearby:
+                if self.paused(other) or (other != day and other.weekday() in days_of(self.routine().rest_days)):
                     continue
                 spot = self._place(other, item.minutes, but=item.mark)
                 if spot:
                     self._shift(item, other, *spot)
-                    when = "" if step == 0 else f"{format_day(other)}, "
+                    when = "" if other == day else f"{format_day(other)}, "
                     told.append(f"{self.title_of(item)} foi para {when}{clock(spot[0])}")
                     break
             else:
@@ -988,16 +1165,17 @@ class ScheduleService:
         found = [item for item in self.study.rows("streak_rules", "ORDER BY since, id") if _day_of(item.since)]
         return [item for item in found if not key or item.streak == key]
 
-    def _wanted_days(self) -> dict[str, str]:
-        """The days that each streak asks for, from the schedule."""
-        blocks = [item for item in self.blocks() if item.kind == "study"]
+    def _wanted_days(self, day: date) -> dict[str, str]:
+        """The days that each streak asks for in the week of a date, from the schedule."""
+        blocks = [item for item in self.week_blocks(day) if item.kind == "study"]
         found = {"study": _weekdays({item.weekday for item in blocks})}
         for subject in self.subjects():
             days = {item.weekday for item in blocks if item.subject_id == subject.id}
             found[f"subject:{subject.mark}"] = _weekdays(days)
-        gym = [item for item in self.items() if item.kind == "gym"]
-        days = {day for item in gym for day in days_of(item.weekdays)}
-        if not gym:
+        items, monday = [asdict(item) for item in self._items(weekly=True)], day - timedelta(days=day.weekday())
+        dates = [(monday + timedelta(days=step)).isoformat() for step in range(7)]
+        days = {day for item in planner.in_week(items, dates) if item["kind"] == "gym" for day in days_of(item["weekdays"])}
+        if not any(item["kind"] == "gym" for item in items):
             days = {day for workout in self.gym.workouts() for day in workout.days}
         found["gym"] = _weekdays(days)
         return found
@@ -1005,17 +1183,29 @@ class ScheduleService:
     def sync_rules(self, today: date | None = None) -> None:
         """The streaks follow the schedule from today on. What already happened keeps the rule it had."""
         today = today or local_today()
-        rules = self.rules()
-        for key, days in self._wanted_days().items():
-            mine = [item for item in rules if item.streak == key]
-            last = mine[-1] if mine else None
-            if (last is None and days) or (last and last.follows and last.weekdays != days):
-                self._put_rule(key, mine, today, weekdays=days)
+        for day in [*self._turns(today), today]:
+            rules = self.rules()
+            for key, days in self._wanted_days(day).items():
+                mine = [item for item in rules if item.streak == key]
+                last = mine[-1] if mine else None
+                if day < today and (not last or last.since >= day.isoformat()):
+                    continue
+                if (last is None and days) or (last and last.follows and last.weekdays != days):
+                    self._put_rule(key, mine, day, weekdays=days)
+
+    def _turns(self, today: date) -> list[date]:
+        """The Mondays when a week of another kind began and nobody opened Taskfy, if the schedule did not change since."""
+        items = self._items(weekly=True)
+        if all(item.every <= 1 for item in items):
+            return []
+        changed = max(local_day(item.updated_at) for item in [*items, *self.blocks()])
+        monday = today - timedelta(days=today.weekday())
+        return [day for day in (monday - timedelta(days=7), monday) if changed < day < today]
 
     def _put_rule(self, key: str, rules: list[StreakRule], today: date, **changes) -> None:
         last = rules[-1] if rules else None
-        now = {name: getattr(last, name) for name in ("weekdays", "follows", "grace", "minutes", "active")} if last else {
-            "weekdays": self._wanted_days().get(key, ""), "follows": 1, "grace": 1, "minutes": 0, "active": 1,
+        now = {name: getattr(last, name) for name in ("weekdays", "follows", "grace", "minutes", "makeup", "active")} if last else {
+            "weekdays": self._wanted_days(today).get(key, ""), "follows": 1, "grace": 1, "minutes": 0, "makeup": 1, "active": 1,
         }  # fmt: skip
         now |= changes
         since = today
@@ -1038,13 +1228,14 @@ class ScheduleService:
             if not clean["weekdays"]:
                 raise ValidationError("Escolha pelo menos um dia da semana.")
         if changes.get("follows"):
-            clean = {"weekdays": self._wanted_days().get(key, ""), "follows": 1}
+            clean = {"weekdays": self._wanted_days(local_today()).get(key, ""), "follows": 1}
         if changes.get("grace") is not None:
             clean["grace"] = _number(changes["grace"], "Faltas perdoadas por semana", 0, 6)
         if changes.get("minutes") is not None:
             clean["minutes"] = _number(changes["minutes"], "Mínimo por dia", 0, 600)
-        if changes.get("active") is not None:
-            clean["active"] = int(bool(changes["active"]))
+        for name in ("makeup", "active"):
+            if changes.get(name) is not None:
+                clean[name] = int(bool(changes[name]))
         self._put_rule(key, self.rules(key), local_today(), **clean)
 
     def activity(self) -> dict[str, dict[str, int]]:
@@ -1123,7 +1314,7 @@ class ScheduleService:
                     excused.append(item.day)  # Done later, and it counts there.
             off = {day["date"] for day in calendar for p in pauses if p.first_day <= day["date"] <= p.last_day}
             result = planner.streak(
-                [asdict(item) for item in mine], done, [*excused, *off], [day for day in extra if day not in off], calendar
+                [asdict(item) | ({} if key == "gym" else {"makeup": 0}) for item in mine], done, [*excused, *off], [day for day in extra if day not in off], calendar
             )
             found.append(Streak(key, title, color, rule=mine[-1], **result))
         return found

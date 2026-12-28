@@ -1,5 +1,6 @@
 """O cronograma do PC nos testes do celular: os mesmos passos feitos nos dois têm de dar no mesmo."""
 
+import json
 from datetime import timedelta
 
 from taskfy.core import planner
@@ -40,6 +41,14 @@ def step(schedule, name: str, *values) -> object:
     if name == "undo":
         item = next(item.item for item in schedule.day_items(day(values[0])) if item.changed)
         return schedule.undo_date(item.id)
+    if name == "item":
+        return schedule.save_item(values[1], next(item for item in schedule.items() if item.kind == values[0]).id)
+    if name == "choose":
+        one = next(iter(schedule.either(today)))
+        return schedule.choose(one.item.id, one.days[values[0]], values[1])
+    if name == "late":
+        found = schedule.began_today()
+        return schedule.leave_late(found[values[0]].item.id, values[1]) if found else {"error": ""}
     if name == "drop":
         return schedule.remove_item(next(item for item in schedule.items() if item.kind == values[0]).id)
     if name == "block":
@@ -105,6 +114,18 @@ def picture(services) -> dict:
             sorted([_mark(s.mark), schedule.title_of(s), s.start, s.minutes, bool(s.done_at), s.done_minutes, bool(s.skipped_at)] for s in schedule.agenda(day))
             for day in days
         ],
+        "either": [[one.item.title, [day.isoformat() for day in one.days], one.chosen and one.chosen.isoformat()] for one in schedule.either(today)],
+        "weeks": [
+            [
+                schedule.special(today + timedelta(days=offset)),
+                sorted(
+                    ([_mark(b.mark), b.weekday, b.start, b.minutes, b.kind] for b in schedule.week_blocks(today + timedelta(days=offset))),
+                    key=lambda row: json.dumps(row, separators=(",", ":")),
+                ),
+            ]
+            for offset in (0, 7, 14)
+        ],
+        "began": [item.title for item in schedule.began_today()],
         "routine": [[[item.title, item.start, item.end, item.first, item.last, item.changed] for item in schedule.day_items(day)] for day in days],
         "tasks": sorted(
             [t.title, t.status, _iso(t.start_datetime), _iso(t.end_datetime), _iso(t.due_datetime), t.estimated_minutes]
@@ -114,7 +135,7 @@ def picture(services) -> dict:
             [[_iso(slot.start.isoformat()), _iso(slot.end.isoformat()), slot.label, slot.light] for slot in schedule.free_slots(day)] for day in days[4:]
         ],
         "streaks": [
-            [s.key, s.title, s.color, s.count, s.best, s.today, s.grace, s.recent, s.rule.weekdays, s.rule.since] for s in schedule.streaks(hidden=True)
+            [s.key, s.title, s.color, s.count, s.best, s.today, s.grace, s.owed, s.recent, s.rule.weekdays, s.rule.since] for s in schedule.streaks(hidden=True)
         ],
         "summary": schedule.summary(),
         "questions": [item["key"] for item in schedule.questions()],

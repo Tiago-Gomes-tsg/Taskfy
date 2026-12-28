@@ -78,6 +78,28 @@ test('a IA muda um estudo, um dia e uma sequência', async () => {
   await run('configurar_sequencia', { sequencia: 'Física', dias: ['terca', 'quinta'], perdoa: 2, minimo: 20 })
   const { rule } = cronograma.streaks().find((item) => item.title === 'Física')
   assert.deepEqual([rule.weekdays, rule.grace, rule.minutes], ['1,3', 2, 20])
+  await run('guardar_rotina', { compromissos: [
+    { tipo: 'jantar', comeca: '19:00', termina: '21:00', horario_varia: true }, { tipo: 'dormir', dias: ['domingo'], horario_varia: true },
+    { tipo: 'academia', dias: ['segunda'], comeca: '18:00', termina: '19:00', folga_depois: 20 },
+  ] })
+  const listed = await run('ver_cronograma', {})
+  for (const part of ['em algum momento desse horário', 'noite sem hora', '20 min de folga depois']) assert.ok(listed.includes(part), part)
+  await run('configurar_sequencia', { sequencia: 'Academia', compensa: false })
+  assert.equal(cronograma.streaks({ hidden: true }).find((item) => item.key === 'gym').rule.makeup, 0)
+  await run('guardar_rotina', { compromissos: [
+    { tipo: 'esporte ou caminhada', dias: ['quarta', 'sabado'], um_so_dia: 'sabado', sem_estudo_depois: true },
+    { tipo: 'outra coisa', folga: true, no_lugar_de: 'Trabalho', dias: ['quinta'], a_cada_semanas: 5, desde: ahead(7) },
+  ] })
+  const next = ahead(7 - cronograma.weekdayOf(today))
+  const wednesday = cronograma.shift(next, 2)
+  await run('mudar_dia', { dia: wednesday, compromisso: 'Esporte ou caminhada', e_neste_dia: true })
+  assert.equal(cronograma.either(next)[0].chosen, wednesday)
+  const different = await run('ver_cronograma', { dia: next, dias: 7 })
+  for (const part of ['quase sempre sábado', 'sem estudo depois', 'a cada 5 semanas', 'Folga: não tem Trabalho', 'diferente das outras: Folga', 'um dia ou outro']) assert.ok(different.includes(part), part)
+  await run('mudar_dia', { dia: wednesday, compromisso: 'Esporte ou caminhada', nao_tem: true })
+  assert.equal(cronograma.either(next)[0].chosen, null)
+  await run('mudar_dia', { dia: ahead(1), compromisso: 'Jantar', termina: '21:30' })
+  assert.equal(cronograma.dayItems(ahead(1)).find((part) => part.item.kind === 'dinner').last, 21 * 60 + 30)
   await run('pausar_cronograma', { de: ahead(9), ate: ahead(10), motivo: 'Feriado' })
   assert.ok(cronograma.paused(ahead(10)) && !cronograma.paused(ahead(11)))
 })

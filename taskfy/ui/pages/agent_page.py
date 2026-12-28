@@ -1012,7 +1012,7 @@ class AgentPage(QWidget):
         if message.role == "user":
             view: QWidget = UserMessage(message)
         elif message.role == "agent":
-            view = AgentText(ENGINES[self.engine].name, message.text)
+            view = AgentText(ENGINES[self.engine].name, message.text, message.detail)
         elif message.role == "tool":
             view = self._views[message.id] = ToolStep(message)
         else:

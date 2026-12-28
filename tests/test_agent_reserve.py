@@ -341,6 +341,7 @@ def test_an_ordinary_error_calls_no_reserve(window, page, reserve):  # noqa: F81
 def test_without_internet_the_person_does_not_wait_for_claude(window, page, reserve, monkeypatch):  # noqa: F811
     monkeypatch.setattr(page.service, "claude_in_reach", lambda: False)
     monkeypatch.setattr(page.service, "_program", lambda key: "x" if key in {"claude", "local"} else "")
+    monkeypatch.setattr(page.service.places, "reachable", lambda: True)
     start(page, "Abra o Spotify")
     until(lambda: page.runner.offered(page.thread_id) == "local")
     assert "Sem internet" in roles(page)[-1][1] and not page.runner.busy(page.thread_id)
@@ -349,6 +350,7 @@ def test_without_internet_the_person_does_not_wait_for_claude(window, page, rese
 def test_the_light_model_works_with_the_internet_off(services, monkeypatch):  # noqa: F811
     service = services.agent_service  # noqa: F811
     monkeypatch.setattr(service, "_program", lambda key: "x" if key in {"gemini", "local"} else "")
+    monkeypatch.setattr(service.places, "reachable", lambda: True)
     assert service.reserve() == "gemini"
     monkeypatch.setattr(service, "require_online", lambda engine="": None if engine == "local" else (_ for _ in ()).throw(IntegrationUnavailableError("Desligada.")))
     assert service.reserve() == "local"
@@ -411,8 +413,8 @@ def packages(tmp_path, monkeypatch):
             package.writestr(name, "x")
     (source / "modelo").write_bytes(b"m" * 5000)
     found = [Package(name, (source / name).stat().st_size, sha256((source / name).read_bytes()).hexdigest()) for name in ("programa.zip", "modelo")]
-    monkeypatch.setattr(local_model, "RUNNER", found[0])
-    monkeypatch.setattr(local_model, "MODEL", found[1])
+    monkeypatch.setattr(local_model, "PROCESSOR", found[0])
+    monkeypatch.setattr(local_model, "MODELS", (replace(local_model.MODELS[0], file=found[1]),))
     monkeypatch.setattr(local_model.time, "sleep", lambda _seconds: None)
     cuts = [2]
 
@@ -434,10 +436,11 @@ def packages(tmp_path, monkeypatch):
 
 
 def test_the_light_model_goes_on_after_a_cut_and_is_removed(packages, tmp_path):
-    model, folder = LocalModel(), tmp_path / "modelo de IA"
+    model, folder = LocalModel(lambda: None), tmp_path / "modelo de IA"
     assert model.install(folder) and model.ready(folder)
-    assert {item.name for item in folder.iterdir()} == {"llama-server.exe", "ggml.dll", "modelo.gguf"}
+    assert {item.name for item in folder.iterdir()} == {"llama-server.exe", "ggml.dll", "modelo.gguf", "instalado.json"}
     (folder / "meu.txt").write_text("fica", encoding="utf-8")
+    assert model.install(folder) and (folder / "meu.txt").exists()  # Another one in its place.
     model.remove(folder)
     assert [item.name for item in folder.iterdir()] == ["meu.txt"]
 
@@ -446,7 +449,7 @@ def test_a_changed_model_is_not_installed(packages, tmp_path):
     (packages / "modelo").write_bytes(b"z" * 5000)
     folder = tmp_path / "modelo de IA"
     with pytest.raises(ValidationError, match="não confere"):
-        LocalModel().install(folder)
+        LocalModel(lambda: None).install(folder)
     assert not folder.exists()
 
 
@@ -454,7 +457,7 @@ def test_the_model_does_not_take_a_folder_with_other_files(packages, tmp_path):
     (tmp_path / "Fotos").mkdir()
     (tmp_path / "Fotos" / "a.jpg").write_bytes(b"1")
     with pytest.raises(ValidationError, match="outros arquivos"):
-        LocalModel().install(tmp_path / "Fotos")
+        LocalModel(lambda: None).install(tmp_path / "Fotos")
     assert (tmp_path / "Fotos" / "a.jpg").exists()
 
 

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import date, timedelta
 
-from PySide6.QtCore import QDate, QPoint, QSize, QTimer, Signal
+from PySide6.QtCore import QDate, QPoint, QSize, QTime, QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QLabel, QMenu, QWidget
 
+from taskfy.core import planner
 from taskfy.core.errors import TaskfyError, ValidationError
 from taskfy.core.models.entities import RoutineItem, StudyBlock, StudySession, StudySubject
 from taskfy.core.planner import DAY, KINDS, clock, days_of
@@ -14,6 +16,7 @@ from taskfy.core.services.schedule_service import (
     LIMITS,
     TIMES,
     DayItem,
+    Either,
     Streak,
     duration,
 )
@@ -27,6 +30,9 @@ from taskfy.ui.components.schedule_parts import (
     LastDays,
     WeekGrid,
     item_fields,
+    night_fields,
+    off_fields,
+    option_fields,
     time_of,
 )
 from taskfy.ui.components.widgets import (
@@ -67,6 +73,7 @@ class SchedulePage(QWidget):
         self.services = services
         self.schedule = services.schedule_service
         self.view = "day"
+        self.week = 0  # 0 is what repeats every week, 1 is this week, 2 the next one.
         self.day = local_today()
         self._today = self.day
         self.asking = False  # The interview is open.
@@ -237,6 +244,11 @@ class SchedulePage(QWidget):
                 line.addWidget(button(kind["name"], lambda k=kind["key"]: self.add_item(k), kind["icon"]))
             line.addStretch(1)
             layout.addLayout(line)
+        extra = row(button("Noite sem hora para dormir", self.add_night, "lamp"), spacing=6)
+        if self.schedule.items():
+            extra.addWidget(button("Folga ou escala", self.add_day_off, "calendar"))
+        extra.addStretch(1)
+        layout.addLayout(extra)
 
     def _ask_subjects(self) -> None:
         frame, layout = card("O que você estuda?")
@@ -262,6 +274,7 @@ class SchedulePage(QWidget):
                 label(self._day_title(), "SectionTitle", wrap=False),
                 *([button("Hoje", lambda: self.go_to(today))] if self.day != today else []),
                 1,
+                *([button("Saí tarde", self.leave_late, "timer")] if self.day == today and self.schedule.began_today() else []),
                 *(
                     [button("Surgiu um compromisso", self.add_date, "plus")]
                     if self.day >= today
@@ -281,6 +294,7 @@ class SchedulePage(QWidget):
         if self.day >= today and self.schedule.paused(self.day):
             self.content.addWidget(label("Este dia está em pausa: não há estudo e nenhuma sequência se perde."))
 
+        self._draw_either([one for one in self.schedule.either(self.day) if self.day in one.days])
         sessions = self.schedule.agenda(self.day)
         parts = [(item.first, 0, item) for item in self.schedule.day_items(self.day)]
         parts += [(item.start, 1, item) for item in sessions]
@@ -290,11 +304,29 @@ class SchedulePage(QWidget):
                 self.content.addWidget(self._session_card(item, item.mark == following))
             else:
                 self.content.addWidget(self._item_line(item))
+        for title, other in self.schedule.days_off(self.day):
+            self.content.addWidget(label(f"{title}: neste dia não tem {other}."))
         for item in self.schedule.called_off(self.day):
             undo = button("Desfazer", lambda i=item.id: self._change(self.schedule.undo_date, i))
             self.content.addLayout(row(label(f"{item.title}: neste dia não tem", wrap=False), undo, 1))
         if not sessions:
             self.content.addWidget(label("Nenhum estudo marcado para este dia. Descansar também faz parte."))
+
+    def _draw_either(self, found: list[Either]) -> None:
+        """What is on one day or another asks which one it is, until the week ends."""
+        for one in found:
+            if one.days[-1] < local_today():
+                continue
+            line = row(label(f"{one.item.title} nesta semana:", "", wrap=False), spacing=6)
+            for day in one.days:
+                name = f"{DAY_NAMES[day.weekday()]}, {day:%d/%m}"
+                act = lambda d=day, i=one.item.id: self._change(self.schedule.choose, i, d)  # noqa: E731
+                line.addWidget(button(name, act, "check" if day == one.chosen else "", primary=day == one.chosen))
+            act = lambda d=one.days[0], i=one.item.id: self._change(self.schedule.choose, i, d, False)  # noqa: E731
+            line.addWidget(button("Não tem", act, "" if one.chosen else "check", primary=not one.chosen))
+            line.addStretch(1)
+            frame, _layout = card("", line)
+            self.content.addWidget(frame)
 
     def _day_title(self) -> str:
         near = format_day(self.day)
@@ -341,11 +373,19 @@ class SchedulePage(QWidget):
         elif part.last > DAY:
             when = f"desde {clock(part.first)}"
         about = []
+        free_night = part.kind == "sleep" and part.item.loose
+        if free_night:
+            about.append("sem estudo")
+        elif part.item.loose:
+            when = f"{clock(part.first % DAY)} a {clock(part.last % DAY)}"
+            about.append("em algum momento")
         if part.first >= 0 and part.start != part.first:
             verb = "desacelera" if part.kind == "sleep" else "começa a se arrumar" if part.item.ready else "sai"
             about.append(f"{verb} às {clock(part.start % DAY)}")
         if part.item.coming and part.kind != "sleep":
             about.append(f"volta às {clock(part.end % DAY)}")
+        if part.item.spare:
+            about.append(f"folga de {duration(part.item.spare)}")
         if part.changed:
             about.append("só neste dia")
         line = QWidget()
@@ -381,6 +421,24 @@ class SchedulePage(QWidget):
                 Field("", "", "Só este dia muda. Se um estudo ficar no caminho, ele acha outro lugar.", "note"),
             ],
             lambda values: self.schedule.change_date(part.item.id, self.day, values["starts"], values["ends"]),
+        )
+
+    def leave_late(self) -> None:
+        began = self.schedule.began_today()
+        now = QTime.currentTime()
+        at = max(now.hour() * 60 + now.minute(), began[0].last % DAY) if began[0].last < DAY else began[0].last % DAY
+
+        def save(values: dict) -> object:
+            return self.schedule.leave_late(values["item"], values["at"]) or "Nenhum estudo precisou mudar."
+
+        self._form(
+            "Saí tarde",
+            [
+                Field("item", "De onde", began[0].item.id, "choice", options=tuple((one.title, one.item.id) for one in began)),
+                Field("at", "Que horas acabou", time_of(at), "time"),
+                Field("", "", "Os estudos de hoje vão para depois. O que não couber acha outro dia.", "note"),
+            ],
+            save,
         )
 
     def add_date(self) -> None:
@@ -508,7 +566,58 @@ class SchedulePage(QWidget):
 
     # The week
 
+    def _week_arrows(self) -> list[QWidget]:
+        monday = self._monday()
+        title = "Toda semana" if not self.week else "Esta semana" if self.week == 1 else f"Semana de {monday:%d/%m}"
+        back = button("", lambda: self.see_week(self.week - 1), "left", tooltip="Semana anterior")
+        back.setEnabled(self.week > 0)
+        ahead = button("", lambda: self.see_week(self.week + 1), "right", tooltip="Próxima semana")
+        return [back, ahead, label(title, "SectionTitle", wrap=False)]
+
+    def _monday(self) -> date:
+        today = local_today()
+        return today + timedelta(days=7 * (self.week - 1) - today.weekday())
+
+    def see_week(self, week: int) -> None:
+        self.week = max(0, week)
+        self.refresh()
+
+    def _draw_one_week(self) -> None:
+        """A week of the calendar, with what is only in it."""
+        days = [self._monday() + timedelta(days=step) for step in range(7)]
+        subjects = {item.id: item for item in self.schedule.subjects()}
+        pieces, total = [], 0
+        for index, day in enumerate(days):
+            for part in self.schedule.day_items(day):
+                first = part.first if part.kind == "sleep" else part.start
+                pieces.append((index, max(0, first), min(DAY, part.end), part.title, "", 0))
+            for item in self.schedule.agenda(day):
+                if item.kind == "gym" or item.skipped_at:
+                    continue
+                subject = subjects.get(item.subject_id)
+                color = subject.color if subject else theme.color("primary")
+                pieces.append((index, item.start, min(DAY, item.start + item.minutes), self.schedule.title_of(item), color, index + 1))
+                total += item.minutes if item.kind == "study" else 0
+        self.content.addLayout(row(*self._week_arrows(), 1, label(f"{duration(total)} de estudo", wrap=False)))
+        if special := self.schedule.special(days[0]):
+            self.content.addWidget(label(f"Esta semana é diferente das outras: {', '.join(special)}."))
+        self._draw_either(self.schedule.either(days[0]))
+        grid = WeekGrid()
+        grid.show_pieces(pieces, days)
+        grid.block_clicked.connect(lambda number: self._open_day(days[number - 1]))
+        grid.time_clicked.connect(lambda index, _start: self._open_day(days[index]))
+        self.content.addWidget(grid)
+        self.content.addWidget(label("Clique em um dia para abrir e mudar só ele. O que é de toda semana muda em “Toda semana”."))
+
+    def _open_day(self, day: date) -> None:
+        self.day = day
+        self.open_view("day")
+
     def _draw_week(self) -> None:
+        if self.week:
+            self._draw_one_week()
+            return
+        self.content.addLayout(row(*self._week_arrows(), 1))
         self._head(
             self.schedule.summary(),
             button("Ajustes", self.edit_routine, "settings"),
@@ -517,9 +626,10 @@ class SchedulePage(QWidget):
         )
         subjects = {item.id: item for item in self.schedule.subjects()}
         pieces = []
+        usual = {item["mark"]: item["weekdays"] for item in planner.in_week([asdict(item) for item in self.schedule.items()])}
         for item in self.schedule.items():
             length = (item.ends - item.starts) % DAY
-            for day in days_of(item.weekdays):
+            for day in days_of(usual.get(item.mark, "")):
                 first = day * DAY + (item.ends - length if item.kind == "sleep" else item.starts)
                 start, end = first - item.going, first + length + (0 if item.kind == "sleep" else item.coming)
                 while start < end:  # What passes midnight goes on in the next day.
@@ -654,21 +764,34 @@ class SchedulePage(QWidget):
 
     def _item_card(self, item: RoutineItem) -> QWidget:
         about = [f"{clock(item.starts)} às {clock(item.ends)}", days_text(item.weekdays)]
+        if item.loose:
+            about[0] = f"entre {clock(item.starts)} e {clock(item.ends)}"
+            if item.kind == "sleep":
+                about[0] = f"sem estudo das {clock(item.starts)} às {clock(item.ends)}"
+        off = item.starts == item.ends
+        if off:
+            about = [days_text(item.weekdays)]
         extra = []
-        if item.ready:
+        free_night = item.kind == "sleep" and item.loose
+        if item.ready and not free_night:
             extra.append(f"{duration(item.ready)} {'para desacelerar' if item.kind == 'sleep' else 'para se arrumar'}")
         if item.going:
             extra.append(f"{duration(item.going)} de ida")
-        if item.coming:
+        if item.coming and not free_night:
             extra.append(f"{duration(item.coming)} {'para começar o dia' if item.kind == 'sleep' else 'de volta'}")
+        if item.spare:
+            extra.append(f"{duration(item.spare)} de folga depois")
         if item.light or item.travel_light:
             extra.append("com revisão de cartões")
+        extra += self.schedule.rhythm(item)
+        more = [] if off else [button("", lambda: self.edit_options(item), "settings", tooltip=f"Escala e outras opções de {item.title}")]
         frame, layout = card(
             "",
             row(
                 label(item.title, "SectionTitle", wrap=False),
                 label(", ".join(about), wrap=False),
                 1,
+                *more,
                 button("", lambda: self.edit_item(item), "edit", tooltip=f"Editar {item.title}"),
                 button("", lambda: self.remove_item(item), "delete", tooltip=f"Tirar {item.title}"),
             ),
@@ -685,7 +808,36 @@ class SchedulePage(QWidget):
             "Adicionar",
         )
 
+    def add_night(self) -> None:
+        self._form(
+            "Noite sem hora para dormir",
+            night_fields(),
+            lambda values: self.schedule.save_item({"kind": "sleep", "loose": 1, **values}),
+            "Adicionar",
+        )
+
+    def _others(self, item: RoutineItem | None = None) -> list[RoutineItem]:
+        return [one for one in self.schedule.items() if one.starts != one.ends and (not item or one.mark != item.mark)]
+
+    def add_day_off(self) -> None:
+        self._form(
+            "Folga ou escala",
+            off_fields(self._others()),
+            lambda values: self.schedule.save_item({"kind": "other", "starts": 0, "ends": 0, **values}),
+            "Adicionar",
+        )
+
+    def edit_options(self, item: RoutineItem) -> None:
+        self._form(
+            f"Opções de {item.title}",
+            option_fields(item, self._others(item)),
+            lambda values: self.schedule.save_item(values, item.id),
+        )
+
     def edit_item(self, item: RoutineItem) -> None:
+        if item.starts == item.ends:
+            self._form(item.title, off_fields(self._others(item), item), lambda values: self.schedule.save_item(values, item.id))
+            return
         self._form(item.title, item_fields(item.kind, item), lambda values: self.schedule.save_item(values, item.id))
 
     def remove_item(self, item: RoutineItem) -> None:
@@ -824,6 +976,8 @@ class SchedulePage(QWidget):
         about = [state, f"recorde de {_days(item.best)}", days_text(rule.weekdays)]
         if rule.grace:
             about.append(f"perdoa mais {item.grace} nesta semana" if item.grace else "já usou o perdão desta semana")
+        if item.owed:
+            about.append(f"falta compensar {item.owed} {'treino' if item.owed == 1 else 'treinos'} até domingo")
         if rule.minutes:
             about.append(f"mínimo de {duration(rule.minutes)}")
         frame, layout = card(
@@ -850,6 +1004,7 @@ class SchedulePage(QWidget):
             days = {"follows": True} if follows else {"weekdays": values["weekdays"]}
             self.schedule.set_streak(item.key, **{k: v for k, v in values.items() if k != "weekdays"}, **days)
 
+        gym = [Field("makeup", "Treino em outro dia cobre a falta", rule.makeup, "choice", options=YES_NO)] if item.key == "gym" else []
         self._form(
             f"Sequência: {item.title}",
             [
@@ -857,6 +1012,7 @@ class SchedulePage(QWidget):
                       options=((f"Seguir os dias {source}", 1), ("Escolher aqui", 0))),
                 Field("weekdays", "Escolher", days_of(rule.weekdays), "days"),
                 Field("grace", "Faltas perdoadas por semana", rule.grace, "number", 6),
+                *gym,
                 Field("minutes", "Mínimo no dia (min)", rule.minutes, "number", 600, "0 aceita qualquer tempo."),
                 Field("active", "Mostrar esta sequência", rule.active, "choice", options=YES_NO),
             ],

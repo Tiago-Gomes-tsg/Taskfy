@@ -37,7 +37,12 @@ final class Avisos {
     }
 
     private static Lembretes ler(Context context) {
-        return new Lembretes(guardado(context).getString("lista", "{}"));
+        return new Lembretes(lista(context));
+    }
+
+    /** O que os widgets leem, para saber do que mudou no computador. */
+    static String lista(Context context) {
+        return guardado(context).getString("lista", "{}");
     }
 
     // Quem muda a lista
@@ -79,6 +84,7 @@ final class Avisos {
         }
         for (Lembretes.Aviso one : due) mostrar(context, one);
         marcar(context, all.proximo(now), despertador(context, AvisosReceiver.TOCOU, 21));
+        Widgets.desenhar(context); // O que o computador contou também muda os widgets.
     }
 
     // O despertador do Android
@@ -127,11 +133,15 @@ final class Avisos {
         context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
     }
 
+    /** O toque que abre uma tela do aplicativo, de um aviso ou de um widget. */
+    static PendingIntent abrir(Context context, String page) {
+        Intent open = new Intent(context, MainActivity.class).setAction(ABRIR).putExtra("pagina", page).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        // Um número por tela, para um não trocar o destino do outro.
+        return PendingIntent.getActivity(context, 30 + Math.floorMod(page.hashCode(), 1000), open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
     private static void mostrar(Context context, Lembretes.Aviso one) {
         canal(context);
-        Intent open = new Intent(context, MainActivity.class).setAction(ABRIR).putExtra("pagina", one.pagina).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        // Um número por tela, para um aviso não trocar o destino do outro.
-        PendingIntent press = PendingIntent.getActivity(context, 30 + Math.floorMod(one.pagina.hashCode(), 1000), open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification notice = new NotificationCompat.Builder(context, CANAL)
             .setSmallIcon(R.drawable.ic_ligacao)
             .setContentTitle(one.titulo)
@@ -141,7 +151,7 @@ final class Avisos {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setSilent(one.semSom)
             .setAutoCancel(true)
-            .setContentIntent(press)
+            .setContentIntent(abrir(context, one.pagina))
             .build();
         context.getSystemService(NotificationManager.class).notify(one.marca, NUMERO, notice);
     }

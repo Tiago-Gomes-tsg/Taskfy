@@ -32,7 +32,7 @@ let peer
 let song
 before(async () => {
   const source = path.join(root, 'android/app/src/main/java/app/taskfy/celular')
-  const files = ['Conexao', 'Direto', 'Fluxo', 'Baixar', 'Internet', 'Enviar', 'Volta', 'Linha', 'Segredos', 'Chamado', 'Modelo', 'Lembretes'].map((name) => path.join(source, `${name}.java`))
+  const files = ['Conexao', 'Direto', 'Fluxo', 'Baixar', 'Internet', 'Enviar', 'Volta', 'Linha', 'Segredos', 'Chamado', 'Modelo', 'Lembretes', 'Painel'].map((name) => path.join(source, `${name}.java`))
   execFileSync(java('javac'), ['-encoding', 'UTF-8', '-nowarn', '-cp', json, '-d', folder, ...files, path.join(root, 'testes/nativo/Prova.java')], { stdio: ['ignore', 'inherit', 'pipe'] })
   ;[pc, bridge] = await Promise.all([startPc('--com-dados', '--com-celular'), startBridge(), dados.open('nativo')])
   const { port, code } = conexao.readInvitation((await pc.run('code')).text)
@@ -204,14 +204,15 @@ test('um pedido do PC solta a pergunta que espera, é feito uma vez só, e o que
 })
 
 const MINUTE = 60_000
-/** Lembretes.java, comandado por passos: [o que fazer, com o quê, a hora]. */
-const reminders = async (...steps) => {
-  const child = spawn(java('java'), ['-cp', classes, 'app.taskfy.celular.Prova', 'lembretes'])
-  child.stdin.end(JSON.stringify(steps))
+const prova = async (name, given) => {
+  const child = spawn(java('java'), ['-cp', classes, 'app.taskfy.celular.Prova', name])
+  child.stdin.end(JSON.stringify(given))
   let output = ''
   for await (const data of child.stdout) output += data
   return JSON.parse(output)
 }
+/** Lembretes.java, comandado por passos: [o que fazer, com o quê, a hora]. */
+const reminders = (...steps) => prova('lembretes', steps)
 const NOW = new Date(2026, 11, 27, 12, 0).getTime()
 const version = (moment, device = 'a') => `${String(moment).padStart(13, '0')}-0000-${device.repeat(32)}`
 const bill = (at, changes = {}) => ({ id: 'luz', version: version(NOW - 1000), kind: 'task', at, title: 'Pagar luz', ...changes })
@@ -284,6 +285,57 @@ test('desligado não guarda nenhuma tarefa e não pergunta por elas ao computado
   const off = ['escolher', { on: false, items: [], fires: [] }, NOW]
   assert.deepEqual(await reminders([...choose([bill(NOW + 60 * MINUTE)]), NOW], off, ['marca'], ['computador', { mark: 'm', items: [bill(NOW + 60 * MINUTE)], fires: [] }, NOW], ['proximo', null, NOW], ['guardado']),
     [null, null, null, null, 0, false])
+})
+
+const on = (day, hour, minute = 0) => new Date(2026, 11, day, hour, minute).getTime()
+const photo = (items, changes = {}) => ({ since: on(27, 0), clock: version(NOW).slice(0, 18), items, fires: [], ...changes })
+const lesson = (at, changes = {}) => ({ id: 'e', version: '', kind: 'study', at, minutes: 50, title: 'Estudar Física', ...changes })
+/** O que os widgets mostram, por Painel.java, em cada hora. */
+const widgets = (items, told, ...hours) => prova('painel', [Array.isArray(items) ? photo(items) : items, told, ...hours])
+
+test('o widget do dia mostra o que vem agora e muda sozinho com a hora', async () => {
+  const items = [lesson(on(27, 19)), bill(on(27, 23, 59)), bill(on(27, 14), { id: 'b', title: 'Ligar' }), bill(on(25, 10), { id: 'c', title: 'Antiga' }), lesson(on(28, 8), { id: 'f' }), lesson(on(26, 8), { id: 'g' })]
+  const [noon, passed, during, night, next] = await widgets(items, {}, NOW, on(27, 15), on(27, 19, 10), on(27, 21), on(28, 7))
+  assert.deepEqual([noon.agora, noon.resumo, noon.linhas], ['A seguir, 14:00 | Ligar | tarefas', '3 para hoje, 1 atrasada', ['19:00 Estudar Física', 'Hoje Pagar luz', '25/12 Antiga !']])
+  assert.equal(noon.proximo, on(27, 14))
+  assert.deepEqual([passed.agora, passed.linhas], ['A seguir, 19:00, 50min | Estudar Física | cronograma', ['Hoje Pagar luz', '14:00 Ligar !', '25/12 Antiga !']])
+  assert.deepEqual([during.agora, during.proximo], ['Agora, 19:00, 50min | Estudar Física | cronograma', on(27, 19, 50)])
+  assert.deepEqual([night.agora, night.linhas[0]], ['Para hoje | Pagar luz | tarefas', '14:00 Ligar !'])
+  // O dia virou: o estudo de ontem não se acumula, e as tarefas sim.
+  assert.deepEqual([next.agora, next.resumo], ['A seguir, 08:00, 50min | Estudar Física | cronograma', '1 para hoje, 3 atrasadas'])
+})
+
+test('o widget do dia, sem nada para hoje, mostra o próximo ou convida a abrir', async () => {
+  assert.equal((await widgets([lesson(on(28, 8))], {}, NOW))[0].agora, 'Amanhã, 08:00, 50min | Estudar Física | cronograma')
+  assert.equal((await widgets([bill(on(30, 23, 59))], {}, NOW))[0].agora, 'Quarta | Pagar luz | tarefas')
+  const [empty, forgotten] = await widgets([], {}, NOW, NOW + 20 * 24 * 60 * MINUTE)
+  assert.deepEqual([empty.resumo, empty.agora, empty.proximo], ['Nada para hoje', '', on(28, 0)])
+  assert.match(empty.frase, /^Nada com prazo/)
+  assert.match(forgotten.frase, /^Faz tempo/)
+  assert.match((await widgets({}, {}, NOW))[0].frase, /^Abra o Taskfy uma vez/)
+})
+
+test('o que o computador contou com o aplicativo fechado muda o widget', async () => {
+  const at = on(27, 14)
+  const see = async (...items) => (await widgets([bill(at)], { on: true, items }, NOW))[0]
+  assert.equal((await see(bill(0, { version: version(NOW + 1000, 'b'), title: '' }))).agora, '')
+  assert.equal((await see(bill(at + 60 * MINUTE, { version: version(NOW + 1000, 'b') }))).agora, 'A seguir, 15:00 | Pagar luz | tarefas')
+  assert.equal((await see(bill(0, { version: version(NOW - 5000, 'b') }))).agora, 'A seguir, 14:00 | Pagar luz | tarefas')
+  assert.deepEqual((await see(bill(at + MINUTE, { id: 'x', version: version(NOW + 1000, 'b'), title: 'Nova' }))).linhas, ['14:01 Nova'])
+  // O que a página já sabia que saiu não volta.
+  assert.deepEqual((await see(bill(at, { id: 'x', version: version(NOW - 5000, 'b') }), { id: 'focus', version: '', kind: 'focus', at, title: '' })).linhas, [])
+})
+
+test('o widget dos foguinhos põe na frente o que pode apagar e não insiste no que o computador já viu feito', async () => {
+  const list = [{ title: 'Estudo', count: 12, today: 'done' }, { title: 'Física', count: 5, today: 'due' }, { title: 'Academia', count: 0, today: 'due' }]
+  const fires = photo([], { fires: [{ day: '2026-12-27', list }, { day: '2026-12-28', list: [{ title: 'Estudo', count: 12, today: 'owed' }] }] })
+  const [today, tomorrow, later] = await widgets(fires, {}, NOW, on(28, 9), on(29, 9))
+  assert.deepEqual([today.fogos, tomorrow.fogos, later.fogos], [['Física 5 Falta hoje', 'Estudo 12 Feito hoje', 'Academia 0 Comece hoje'], ['Estudo 12 Falta compensar'], []])
+  const waiting = [{ at: on(27, 20), title: 'Física: 5 dias seguidos', text: '' }]
+  const told = async (reminders) => (await widgets(fires, { on: true, ...reminders }, NOW))[0].fogos
+  assert.equal((await told({ marks: { pc: 'm' }, fires: waiting }))[0], 'Física 5 Falta hoje')
+  assert.equal((await told({ marks: {}, fires: [] }))[0], 'Física 5 Falta hoje')
+  assert.deepEqual(await told({ marks: { pc: 'm' }, fires: [] }), ['Estudo 12 Feito hoje', 'Física 5 Em dia', 'Academia 0 Comece hoje'])
 })
 
 test('o computador conta as tarefas ao celular com o aplicativo fechado', async () => {

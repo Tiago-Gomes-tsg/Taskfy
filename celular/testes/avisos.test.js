@@ -107,3 +107,28 @@ test('a tela conta o que o Android está bloqueando', () => {
   assert.deepEqual(pages({ restricted: true, free: false }), [['taskfy', true]])
   assert.deepEqual(pages({ exact: false, quiet: true, free: false }), [['exact', false], ['quiet', false], ['battery', false]])
 })
+
+test('um treino que faltou só avisa na última chance de compensar, e um treino feito no fim de semana cala o aviso', async () => {
+  const today = cronograma.today()
+  const monday = cronograma.shift(today, -7 - cronograma.weekdayOf(today))
+  await dados.saveAll([[null, 'streak_rule', { mark: 'g', streak: 'gym', since: monday, weekdays: '0,1,2', minutes: 0, grace: 0, active: 1, follows: 0 }]])
+  for (const step of [0, 1]) await cronograma.recordGym(cronograma.shift(monday, step))
+  const friday = async () => (await avisos.plan(new Date(`${cronograma.shift(monday, 4)}T12:00`))).fires
+  const sunday = cronograma.shift(monday, 6)
+  assert.deepEqual((await friday()).map(({ at, title }) => [at, title]), [[new Date(`${sunday}T20:00`).getTime(), 'Academia: 2 dias seguidos']])
+  await cronograma.recordGym(cronograma.shift(monday, 5))
+  assert.deepEqual(await friday(), [])
+})
+
+test('sair tarde muda a hora do aviso do estudo', async (context) => {
+  context.mock.timers.enable({ apis: ['Date'], now: new Date(`${cronograma.today()}T16:00`) })
+  const today = cronograma.today()
+  await cronograma.saveItems([{ kind: 'work', weekdays: String(cronograma.weekdayOf(today)), starts: '09:00', ends: '15:00' }])
+  await cronograma.saveSubject({ name: 'Matemática' })
+  const [{ uid }] = cronograma.subjects()
+  await cronograma.saveBlock({ kind: 'study', subject_id: uid, weekday: cronograma.weekdayOf(today), start: 1050, minutes: 40 })
+  const begins = async () => (await avisos.plan()).items.filter((item) => item.kind === 'study' && localIso(new Date(item.at)).startsWith(today)).map((item) => localIso(new Date(item.at)).slice(11, 16))
+  assert.ok((await begins()).includes('17:30'))
+  await cronograma.leaveLate(cronograma.beganToday()[0].item.uid, '18:00')
+  assert.ok((await begins()).every((hour) => hour >= '18:30'))
+})

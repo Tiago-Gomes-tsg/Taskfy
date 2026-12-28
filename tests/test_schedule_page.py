@@ -93,6 +93,10 @@ def test_every_tab_opens_and_every_dialog_too(window):
         lambda: page.finish_other(session),
         lambda: page.change_date(part),
         lambda: page.edit_item(schedule.items()[0]),
+        lambda: page.add_item("work"),
+        page.add_night,
+        page.add_day_off,
+        lambda: page.edit_options(schedule.items()[0]),
         lambda: page.edit_subject(schedule.subjects()[0]),
         lambda: page.edit_streak(schedule.streaks()[0]),
     ):

@@ -11,7 +11,7 @@ import { parse } from './tempo.js'
 /** Os mesmos limites do computador, em minutos. */
 export const [LEAST, MOST] = [5, 1440]
 const USUAL = { on: true, lead: 15 }
-const DAYS = 14 // Quantos dias de estudo ficam prontos para quem não abre o aplicativo.
+export const DAYS = 14 // Quantos dias de estudo ficam prontos para quem não abre o aplicativo.
 const REMIND_AT = 20 // A hora do foguinho, como em schedule_service.py.
 const MOST_ITEMS = 500
 // O que acabou de começar continua na lista: o Android pode atrasar um pouco, e tirar daqui apaga o aviso que está na tela.
@@ -19,25 +19,33 @@ const [STARTED, FIRE] = [30 * 60_000, 3 * 3_600_000]
 
 export const choices = () => ({ ...USUAL, ...dados.get('reminders', {}) })
 
-/** O que tem hora: tarefas, estudos, o foco de agora e os foguinhos que faltam. */
-export async function plan(now = new Date()) {
+/** As tarefas abertas com prazo, a mais próxima primeiro. */
+export function deadlines(now = new Date()) {
   const sessions = dados.list('study_session')
   // A tarefa de um estudo não avisa o prazo dela: o cronograma avisa a hora de começar.
   const quiet = new Set(sessions.map((one) => one.task_id).filter(Boolean))
-  const tasks = dados.list('task').filter((task) => regras.visible(task) && task.status !== 'done' && !quiet.has(task.uid) && regras.dueOf(task))
+  return dados.list('task').filter((task) => regras.visible(task) && task.status !== 'done' && !quiet.has(task.uid) && regras.dueOf(task))
     .map((task) => ({ id: task.uid, version: dados.versionOf(task.uid), kind: 'task', at: regras.dueOf(task).getTime(), title: task.title }))
     .sort((a, b) => Math.abs(a.at - now) - Math.abs(b.at - now)).slice(0, MOST_ITEMS)
-  const items = [...tasks]
+}
+
+/** Os estudos de um dia que ainda não foram feitos nem pulados. */
+export async function studies(day, now = new Date()) {
+  const open = cronograma.agenda(day, now).filter((one) => !one.done_at && !one.skipped_at)
+  return Promise.all(open.map(async (one) => {
+    const at = new Date(`${day}T00:00`)
+    at.setMinutes(one.start)
+    const id = one.task_id ?? await dados.uidOf('task', one.mark)
+    return { id, version: dados.versionOf(id), kind: 'study', at: at.getTime(), minutes: one.minutes, title: cronograma.titleOf(one) }
+  }))
+}
+
+/** O que tem hora: tarefas, estudos, o foco de agora e os foguinhos que faltam. */
+export async function plan(now = new Date()) {
+  const items = deadlines(now)
   const first = cronograma.today(now)
   for (let step = 0; step < DAYS; step += 1) {
-    const day = cronograma.shift(first, step)
-    for (const one of cronograma.agenda(day, now)) {
-      const at = new Date(`${day}T00:00`)
-      at.setMinutes(one.start)
-      if (one.done_at || one.skipped_at || at < now - STARTED) continue
-      const id = one.task_id ?? await dados.uidOf('task', one.mark)
-      items.push({ id, version: dados.versionOf(id), kind: 'study', at: at.getTime(), minutes: one.minutes, title: cronograma.titleOf(one) })
-    }
+    items.push(...(await studies(cronograma.shift(first, step), now)).filter((one) => one.at >= now - STARTED))
   }
   const session = foco.session()
   if (session?.estimated_minutes && !session.paused_at) {
@@ -97,10 +105,11 @@ export function problems(state) {
   return found
 }
 
-export const PAGES = ['tarefas', 'cronograma', 'foco']
+/** As telas que um aviso ou um widget abre. */
+export const PAGES = ['tarefas', 'cronograma', 'foco', 'hoje']
 
 export function start() {
-  // Quem toca em um aviso cai na tela dele.
+  // Quem toca em um aviso ou em um widget cai na tela dele.
   ponte.onOpen(({ page }) => { if (PAGES.includes(page)) location.hash = `#/${page}` })
   let waiting
   const later = () => {

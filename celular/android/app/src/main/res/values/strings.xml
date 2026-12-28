@@ -5,4 +5,8 @@
     <string name="title_activity_main">Taskfy</string>
     <string name="package_name">app.taskfy.celular</string>
     <string name="custom_url_scheme">app.taskfy.celular</string>
+    <string name="widget_dia">Meu dia</string>
+    <string name="widget_dia_sobre">O que vem agora e as tarefas de hoje</string>
+    <string name="widget_foguinho">Foguinhos</string>
+    <string name="widget_foguinho_sobre">Seus dias seguidos e o que falta hoje</string>
 </resources>

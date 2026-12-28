@@ -73,6 +73,7 @@ export function render(place) {
     h('h2', { class: 'secao' }, 'Este celular'),
     h('div', { class: 'lista' },
       row({ name: 'notification', title: 'Avisos de prazo', detail: avisos.choices().on ? `${avisos.choices().lead} minutos antes, mesmo com o Taskfy fechado` : 'Desligados', onclick: go('avisos') }),
+      row({ name: 'home', title: 'Widgets', detail: 'O seu dia e os foguinhos na tela inicial do celular', onclick: go('widgets') }),
       row({ name: 'tools', title: 'Ferramentas', detail: 'Saúde dos aparelhos e testes', onclick: go('ferramentas') }),
       row({ name: 'shield', title: 'Segurança', detail: 'Proteção, senhas e trilha de estudo', onclick: go('seguranca') }),
       row({ name: 'devices', title: 'Aparelhos', detail: linked ? count(linked, 'aparelho conectado', 'aparelhos conectados') : 'Nenhum conectado', onclick: go('aparelhos') }),

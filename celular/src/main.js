@@ -12,6 +12,7 @@ import * as guardar from './guardar.js'
 import { openSecrets } from './internet.js'
 import * as ligacao from './ligacao.js'
 import * as perfil from './perfil.js'
+import * as widgets from './widgets.js'
 import { sendSometimes } from './saude.js'
 import { answerTouches, h, icon, iconButton, keepRows, loading, move } from './tela.js'
 import * as agenda from './telas/agenda.js'
@@ -60,6 +61,7 @@ import * as servidores from './telas/servidores.js'
 import * as spotify from './telas/spotify.js'
 import * as tarefas from './telas/tarefas.js'
 import * as academia from './telas/academia.js'
+import * as widgetsTela from './telas/widgets.js'
 import * as financas from './telas/financas.js'
 import * as github from './telas/github.js'
 
@@ -67,7 +69,7 @@ import * as github from './telas/github.js'
 // parent (para onde o voltar vai), actions, full (sem a barra de baixo) e still (não se redesenha sozinha).
 const views = {
   academia, agenda, financas, github, hoje, tarefas, estudar, arquivos, mais, mundo, musica, notas, anime, assistir, aparelhos, aula, cadernos, deveres, materiais, premios, calendario, categorias, ferramentas, foco, leitor, ler, lixeira,
-  avisos: avisosTela, conta, cronograma: cronogramaTela, ligacao: ligacaoTela, relatorio, revisar, agente, agentes, conversa, plugins, servidores, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify, aovivo,
+  avisos: avisosTela, conta, cronograma: cronogramaTela, ligacao: ligacaoTela, relatorio, revisar, agente, agentes, conversa, plugins, servidores, camera, seguranca, controle, jogos, papeis, rotinas, transmissao, casa, spotify, aovivo, widgets: widgetsTela,
 }
 const tabs = [['hoje', 'Hoje', 'home'], ['tarefas', 'Tarefas', 'tasks'], ['estudar', 'Estudar', 'copy'], ['arquivos', 'Arquivos', 'folder'], ['mais', 'Mais', 'more']]
 
@@ -187,6 +189,7 @@ async function start() {
   })
   // Um depois do outro: os dois podem precisar perguntar se o Taskfy mostra notificações.
   ligacao.tell().catch(() => {}).then(avisos.start)
+  widgets.start()
   answerTouches()
   chamada.start()
   companhia.start()

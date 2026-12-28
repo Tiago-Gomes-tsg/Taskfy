@@ -739,6 +739,13 @@ class RoutineItem:
     coming: int
     light: int
     travel_light: int
+    spare: int  # Minutes without study after it.
+    loose: int  # At some time from starts to ends.
+    closes: int  # No study after it on that day.
+    usual: int  # It is on only one of the weekdays, and this is the most common one. -1 when it is on all of them.
+    every: int  # Once in so many weeks, counted from the week of `since`.
+    since: str
+    cancels: str  # The mark of what does not happen on its days. With starts equal to ends, it is a day off.
     day: str
     replaces: str
     created_at: str
@@ -830,6 +837,7 @@ class StreakRule:
     follows: int  # The days come from the schedule.
     grace: int
     minutes: int
+    makeup: int  # Another day of the week covers a miss of the gym.
     active: int
     created_at: str
     updated_at: str

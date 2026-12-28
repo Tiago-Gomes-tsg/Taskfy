@@ -677,6 +677,13 @@ CREATE TABLE IF NOT EXISTS routine_items (
     coming INTEGER NOT NULL DEFAULT 0,
     light INTEGER NOT NULL DEFAULT 0,
     travel_light INTEGER NOT NULL DEFAULT 0,
+    spare INTEGER NOT NULL DEFAULT 0, -- Minutes without study after it.
+    loose INTEGER NOT NULL DEFAULT 0, -- At some time from starts to ends. A loose sleep has no time.
+    closes INTEGER NOT NULL DEFAULT 0, -- No study after it on that day.
+    usual INTEGER NOT NULL DEFAULT -1, -- It is on only one of the weekdays, and this is the most common one.
+    every INTEGER NOT NULL DEFAULT 1, -- Once in so many weeks, counted from the week of `since`.
+    since TEXT NOT NULL DEFAULT '',
+    cancels TEXT NOT NULL DEFAULT '', -- The mark of what does not happen on its days. With starts = ends, a day off.
     day TEXT NOT NULL DEFAULT '',
     replaces TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -752,6 +759,7 @@ CREATE TABLE IF NOT EXISTS streak_rules (
     follows INTEGER NOT NULL DEFAULT 1,
     grace INTEGER NOT NULL DEFAULT 1,
     minutes INTEGER NOT NULL DEFAULT 0,
+    makeup INTEGER NOT NULL DEFAULT 1, -- Only the gym uses it: another day of the week covers a miss.
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -800,6 +808,14 @@ DEFAULT_TEMPLATES = [
 
 # Added after the table first existed: (table, column, type).
 NEW_COLUMNS = (
+    ("routine_items", "spare", "INTEGER NOT NULL DEFAULT 0"),
+    ("routine_items", "loose", "INTEGER NOT NULL DEFAULT 0"),
+    ("routine_items", "closes", "INTEGER NOT NULL DEFAULT 0"),
+    ("routine_items", "usual", "INTEGER NOT NULL DEFAULT -1"),
+    ("routine_items", "every", "INTEGER NOT NULL DEFAULT 1"),
+    ("routine_items", "since", "TEXT NOT NULL DEFAULT ''"),
+    ("routine_items", "cancels", "TEXT NOT NULL DEFAULT ''"),
+    ("streak_rules", "makeup", "INTEGER NOT NULL DEFAULT 1"),
     # A small JPEG in base64, for the other devices. NULL before this existed, and empty when the person has no photo.
     ("local_profile", "photo", "TEXT"),
     ("gym_exercises", "notes", "TEXT NOT NULL DEFAULT ''"),

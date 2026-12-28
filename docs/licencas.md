@@ -41,7 +41,7 @@ O aplicativo leva o texto da licença Apache 2.0 em `META-INF/AL2.0`.
 | Vosk 0.3.45, no computador | Apache 2.0 | Ao ligar a chamada por voz |
 | [Modelo de português pequeno](https://alphacephei.com/vosk/models) 0.3, do Vosk | Apache 2.0 | Ao ligar a chamada por voz, no computador e no celular |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) b13729 | MIT | Ao baixar o modelo do PC |
-| [Qwen3.5 2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) | Apache 2.0 | Ao baixar o modelo do PC |
+| Qwen3.5 [2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF), [4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) e [9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) | Apache 2.0 | Ao baixar o modelo do PC |
 
 ## O que não vai junto
 

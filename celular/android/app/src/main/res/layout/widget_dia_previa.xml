@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- O exemplo que o Android mostra na lista de widgets. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget" android:layout_width="match_parent" android:layout_height="match_parent">
+
+    <ImageView android:id="@+id/fundo" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" android:scaleType="fitXY" android:src="@drawable/widget_fundo" />
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:gravity="center_vertical" android:orientation="vertical" android:paddingHorizontal="16dp" android:paddingVertical="8dp">
+
+        <LinearLayout android:id="@+id/topo" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingBottom="4dp">
+            <TextView android:id="@+id/hoje" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Hoje" android:textColor="#FFF7EC" android:textSize="13sp" android:textStyle="bold" />
+            <TextView android:id="@+id/resumo" android:layout_width="wrap_content" android:layout_height="wrap_content" android:maxLines="1" android:text="3 para hoje" android:textColor="#BDADC0" android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/agora" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingBottom="2dp">
+            <TextView android:id="@+id/quando" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:text="A seguir, 19:00, 50min" android:textColor="#FF79A8" android:textSize="13sp" />
+            <TextView android:id="@+id/titulo" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:text="Estudar Matemática" android:textColor="#FFF7EC" android:textSize="17sp" android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/linhas" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="26dp" android:gravity="center_vertical">
+                <TextView android:layout_width="48dp" android:layout_height="wrap_content" android:text="20:30" android:textColor="#BDADC0" android:textSize="13sp" />
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:text="Ligar para a biblioteca" android:textColor="#FFF7EC" android:textSize="14sp" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="26dp" android:gravity="center_vertical">
+                <TextView android:layout_width="48dp" android:layout_height="wrap_content" android:text="Hoje" android:textColor="#BDADC0" android:textSize="13sp" />
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:text="Entregar o trabalho" android:textColor="#FFF7EC" android:textSize="14sp" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

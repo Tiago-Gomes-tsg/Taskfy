@@ -38,6 +38,8 @@ function week(random) {
     return {
       mark: `i${index}`, kind, weekdays: someDays(random), starts, ends: (starts + between(random, 10, 540, 5)) % 1440, day: '', replaces: '',
       ready: between(random, 0, 60, 5), going: between(random, 0, 90, 5), coming: between(random, 0, 90, 5), light: between(random, 0, 1), travel_light: between(random, 0, 1),
+      spare: pick(random, [0, 0, 30, 60]), loose: Number(random() < 0.3),
+      closes: Number(random() < 0.1), usual: pick(random, [-1, -1, 5, 6]), every: pick(random, [1, 1, 1, 2, 3]), since: pick(random, ['2026-01-01', '2025-12-10', '']), cancels: pick(random, ['', '', '', 'i0', 'i1']),
     }
   })
   const subjects = ['a', 'b', 'c', 'd'].filter(() => random() < 0.8).map((mark, position) => ({
@@ -63,13 +65,17 @@ test('a semana e as sequências saem iguais no celular e no PC', async () => {
     const days = Array.from({ length: 40 }, (_, step) => cronograma.shift('2026-01-01', step))
     const calendar = days.map((date) => ({ date, weekday: cronograma.weekdayOf(date), week: cronograma.shift(date, -cronograma.weekdayOf(date)) }))
     const some = (chance) => days.filter(() => random() < chance)
-    const rules = [0, 12, 25].map((start) => ({ since: days[start], weekdays: someDays(random), grace: between(random, 0, 3) }))
+    const rules = [0, 12, 25].map((start) => ({ since: days[start], weekdays: someDays(random), grace: between(random, 0, 3), makeup: between(random, 0, 1) }))
+    const { plan: made } = { plan: planejador.settle([], planejador.plan(...values), 0) }
+    const monday = cronograma.shift(days[7], -cronograma.weekdayOf(days[7]))
+    const blocks = made.map((one, index) => ({ ...one, gone: 0, fixed: Number(index % 4 === 0) }))
+    asked.push(['week_of', [values[0], values[1], values[2], blocks, made.length, Array.from({ length: 7 }, (_, step) => cronograma.shift(monday, step))]])
     asked.push(['streak', [rules, some(0.6), some(0.1), some(0.1), calendar]])
     const [item] = values[1]
     const changed = item ? [...values[1], { ...item, day: days[1], replaces: item.mark, mark: 'x', starts: 600, ends: pick(random, [600, 700]) }] : values[1]
     asked.push(['date_windows', [changed, cronograma.weekdayOf(days[1]), days.slice(0, 3)]])
   }
-  const names = { date_windows: 'dateWindows' }
+  const names = { date_windows: 'dateWindows', week_of: 'weekOf' }
   const theirs = await pc.run('schedule', ['plan', asked])
   asked.forEach(([name, values], index) => assert.deepEqual(planejador[names[name] ?? name](...values), theirs[index], `${name} ${index}`))
 })
@@ -93,6 +99,9 @@ async function step(name, ...values) {
     case 'no': return cronograma.answerNo(first)
     case 'change': return cronograma.changeDate(itemOf(first), day(rest[0]), ...rest.slice(1))
     case 'undo': return cronograma.undoDate(cronograma.dayItems(day(first)).find((part) => part.changed).item.uid)
+    case 'item': return cronograma.saveItem(rest[0], itemOf(first))
+    case 'choose': return cronograma.choose(cronograma.either(day(0))[0].item.uid, cronograma.either(day(0))[0].days[first], rest[0])
+    case 'late': return cronograma.leaveLate(cronograma.beganToday().at(first).item.uid, rest[0])
     case 'drop': return cronograma.removeItem(itemOf(first))
     case 'block': return cronograma.saveBlock({ ...first, subject_id: uidOf(rest[0]) })
     case 'free_block': return cronograma.freeBlock(block[first % block.length].uid)
@@ -126,7 +135,7 @@ async function step(name, ...values) {
   throw new Error(`Passo desconhecido: ${name}`)
 }
 
-const SAYS = new Set(['items', 'subjects', 'change', 'undo', 'drop', 'block', 'free_block', 'release_block', 'change_block', 'move', 'delay', 'add_date', 'remove_subject', 'subject', 'rebuild', 'routine'])
+const SAYS = new Set(['items', 'item', 'late', 'choose', 'subjects', 'change', 'undo', 'drop', 'block', 'free_block', 'release_block', 'change_block', 'move', 'delay', 'add_date', 'remove_subject', 'subject', 'rebuild', 'routine'])
 
 async function both(name, ...values) {
   const theirs = await pc.run('schedule', [name, ...values])
@@ -153,11 +162,14 @@ function picture() {
   return {
     blocks: cronograma.blocks().map((b) => [mark(b.mark), b.weekday, b.start, b.minutes, b.kind, b.fixed, names.get(b.subject_id) ?? '']),
     agenda: days.map((date) => cronograma.agenda(date).map((s) => [mark(s.mark), cronograma.titleOf(s), s.start, s.minutes, Boolean(s.done_at), s.done_minutes, Boolean(s.skipped_at)])),
+    either: cronograma.either(day(0)).map((one) => [one.item.title, one.days, one.chosen]),
+    weeks: [0, 7, 14].map((offset) => [cronograma.special(day(offset)), cronograma.weekBlocks(day(offset)).map((b) => [mark(b.mark), b.weekday, b.start, b.minutes, b.kind]).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))]),
+    began: cronograma.beganToday().map((item) => item.title),
     routine: days.map((date) => cronograma.dayItems(date).map((item) => [item.title, item.start, item.end, item.first, item.last, item.changed])),
     tasks: dados.list('task').filter((task) => !task.deleted_at)
       .map((t) => [t.title, t.status, iso(t.start_datetime), iso(t.end_datetime), iso(t.due_datetime), t.estimated_minutes]),
     slots: days.slice(4).map((date) => cronograma.freeSlots(date).map((slot) => [iso(slot.start), iso(slot.end), slot.label, slot.light])),
-    streaks: cronograma.streaks({ hidden: true }).map((s) => [s.key, s.title, s.color, s.count, s.best, s.today, s.grace, s.recent, s.rule.weekdays, s.rule.since]),
+    streaks: cronograma.streaks({ hidden: true }).map((s) => [s.key, s.title, s.color, s.count, s.best, s.today, s.grace, s.owed, s.recent, s.rule.weekdays, s.rule.since]),
     summary: cronograma.summary(),
     questions: cronograma.questions().map((item) => item.key),
   }
@@ -180,7 +192,8 @@ async function calmMinute() {
 }
 
 const START = [
-  ['items', [{ kind: 'sleep' }, { kind: 'work' }, { kind: 'lunch', light: 1 }, { kind: 'gym' }, { kind: 'other', title: 'Aula de violão', weekdays: '5', starts: '10:00', ends: '11h30' }]],
+  ['items', [{ kind: 'sleep' }, { kind: 'work' }, { kind: 'lunch', light: 1 }, { kind: 'gym' }, { kind: 'other', title: 'Aula de violão', weekdays: '5', starts: '10:00', ends: '11h30' },
+    { kind: 'sport', weekdays: '2,5', usual: 5, starts: '15:00', ends: '19:00' }, { kind: 'second_job', title: 'Plantão', weekdays: '2,6', starts: '07:00', ends: '21:00', every: 2, since: day(0) }]],
   ['no', 'college'],
   ['subjects', [{ name: 'História', focus: 4 }, { name: 'Física' }, { name: 'Francês', focus: 1, weekdays: '0,2,4' }]],
 ]
@@ -194,6 +207,16 @@ function chance(random) {
     () => ['change', pick(random, ['lunch', 'work', 'gym', 'sleep']), near(), start()],
     () => ['change', pick(random, ['lunch', 'work', 'gym']), near()],
     () => ['undo', near()],
+    () => ['late', 0, start()],
+    () => ['choose', between(random, 0, 1), random() < 0.8],
+    () => ['choose', between(random, 0, 1), true],
+    () => ['item', 'sport', { closes: between(random, 0, 1), usual: pick(random, [2, 5]) }],
+    () => ['item', 'second_job', { every: pick(random, [1, 2, 3]), since: day(near() - 7) }],
+    () => ['item', 'work', { weekdays: '0,1,2,3' }],
+    () => ['item', 'work', { spare: pick(random, [0, 30, 90]) }],
+    () => ['item', pick(random, ['lunch', 'sleep']), { loose: between(random, 0, 1) }],
+    () => ['items', [{ kind: 'sleep', loose: 1, weekdays: '1,2' }]],
+    () => ['items', [{ kind: 'dinner', loose: 1, starts: '20:00', ends: '22:00' }]],
     () => ['block', { weekday: near(), start: start(), minutes: 40, kind: pick(random, ['study', 'cards']) }, name()],
     () => ['free_block', index()],
     () => ['release_block', index()],
@@ -216,7 +239,7 @@ function chance(random) {
     () => ['rebuild', random() < 0.3],
     () => ['routine', { block_minutes: pick(random, [30, 50, 90]), best_time: pick(random, ['any', 'night']) }],
     () => ['routine', { rest_days: pick(random, ['', '6']), days_ahead: pick(random, [0, 1, 5]) }],
-    () => ['streak', pick(random, ['study', 'gym', 'subject:historia']), pick(random, [{ grace: 0 }, { grace: 3 }, { weekdays: [0, 1, 2] }, { follows: true }, { minutes: 30 }, { active: false }])],
+    () => ['streak', pick(random, ['study', 'gym', 'subject:historia']), pick(random, [{ grace: 0 }, { grace: 3 }, { weekdays: [0, 1, 2] }, { follows: true }, { minutes: 30 }, { makeup: 0 }, { makeup: 1 }, { active: false }])],
     () => ['old_rules', 5],
     () => ['refresh'],
   ])()

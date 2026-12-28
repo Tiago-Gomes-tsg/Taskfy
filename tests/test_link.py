@@ -402,7 +402,7 @@ def test_the_schedule_travels_and_makes_each_task_only_once(group):
     pc, other = group("pc"), group("outro")
     add_task(other, "Só para os números das linhas serem outros")
     mine, theirs = pc.schedule_service, other.schedule_service
-    mine.save_items([{"kind": "sleep"}, {"kind": "work"}])
+    mine.save_items([{"kind": "sleep"}, {"kind": "work", "spare": 30}, {"kind": "lunch", "loose": 1}])
     mine.save_subjects([{"name": "História", "focus": 4}, {"name": "Física"}])
     pair(other, pc)
     sync(other, pc)
@@ -416,6 +416,7 @@ def test_the_schedule_travels_and_makes_each_task_only_once(group):
         return [(block.weekday, block.start, block.minutes, names.get(block.subject_id)) for block in schedule.blocks()]
 
     assert seen(mine) == seen(theirs) != []
+    assert {(item.kind, item.spare, item.loose) for item in theirs.items()} == {("sleep", 0, 0), ("work", 30, 0), ("lunch", 0, 1)}
     assert titles(pc) == titles(other)
     today = datetime.now().astimezone().date()
     for days in range(7):

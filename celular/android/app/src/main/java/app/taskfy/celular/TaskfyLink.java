@@ -982,6 +982,27 @@ public class TaskfyLink extends Plugin {
         });
     }
 
+    // Os widgets da tela inicial. Veja Widgets.java.
+
+    @PluginMethod
+    public void widgetsSet(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            JSObject list = call.getObject("list");
+            Widgets.guardar(getContext(), list == null ? new JSObject() : list);
+            return new JSObject();
+        });
+    }
+
+    @PluginMethod
+    public void widgetsState(PluginCall call) {
+        emSegundoPlano(call, () -> Widgets.estado(getContext()));
+    }
+
+    @PluginMethod
+    public void widgetsAdd(PluginCall call) {
+        emSegundoPlano(call, () -> new JSObject().put("done", Widgets.pedir(getContext(), call.getString("kind", ""))));
+    }
+
     @PluginMethod
     public void health(PluginCall call) {
         emSegundoPlano(call, () -> {

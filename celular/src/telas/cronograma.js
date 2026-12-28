@@ -4,12 +4,14 @@ import * as cronograma from '../cronograma.js'
 import * as dados from '../dados.js'
 import * as ia from '../ia.js'
 import { button, card, chips, confirm, count, empty, field, h, icon, iconButton, input, row, safeColor, select, sheet, toast } from '../tela.js'
+import { FREE_NIGHT, inWeek } from '../planejador.js'
 import { prepare } from './conversa.js'
 
 const { DAY, DAY_NAMES, FOCUS, KINDS, LIMITS, TIMES, clock, daysOf, duration } = cronograma
 const VIEWS = [['dia', 'Dia'], ['semana', 'Semana'], ['rotina', 'Rotina'], ['materias', 'Matérias'], ['sequencias', 'Sequências']]
+const WHEN = [[0, 'Hora certa'], [1, 'Em algum momento entre as duas']]
 const YES_NO = [[0, 'Não'], [1, 'Sim']]
-const STATES = { done: 'feito', due: 'falta hoje', free: 'não é dia', saved: 'falta perdoada', missed: 'não fez' }
+const STATES = { done: 'feito', due: 'falta hoje', free: 'não é dia', saved: 'falta perdoada', missed: 'não fez', owed: 'falta compensar', made: 'compensado em outro dia' }
 const INTERVIEW = 'Monte o meu cronograma de estudos no Taskfy. Me entreviste, uma pergunta de cada vez, sobre a minha rotina, '
   + 'o que eu estudo e o que é o foco agora. Depois monte a semana e as minhas sequências.'
 export const [title, tab, still] = ['Cronograma', 'mais', true]
@@ -17,7 +19,7 @@ export const parent = (view = 'dia') => (view === 'dia' ? 'mais' : 'cronograma')
 
 const see = (view) => { location.hash = `#/cronograma/${view}` }
 const capital = (text) => text.replace(/^./, (letter) => letter.toUpperCase())
-const seen = { day: '', today: '' } // O dia aberto vale até virar o dia de verdade.
+const seen = { day: '', today: '', week: 0 } // O dia aberto vale até virar o dia de verdade.
 const later = new Set() // Perguntas deixadas para outra hora.
 
 export function daysText(weekdays) {
@@ -69,7 +71,16 @@ function form(fields) {
   return { parts, values: () => Object.fromEntries(Object.entries(read).map(([key, get]) => [key, get()])) }
 }
 
+/** Uma noite sem hora para dormir nem para acordar. */
+const nightFields = (item = null) => [
+  { key: 'weekdays', label: 'Dias em que acorda sem hora', kind: 'days', value: item?.weekdays ?? '' },
+  { key: 'starts', label: 'Na véspera, estudo só até', kind: 'time', value: item?.starts ?? FREE_NIGHT[0] },
+  { key: 'ends', label: 'No dia, estudo só depois das', kind: 'time', value: item?.ends ?? FREE_NIGHT[1] },
+  { kind: 'note', label: 'Nesses dias, isto vale no lugar do sono de sempre.' },
+]
+
 function itemFields(kind, item = null) {
+  if (kind === 'sleep' && item?.loose) return nightFields(item)
   const usual = KINDS[kind] ?? KINDS.other
   const now = (name) => (item ? item[name] : name === 'weekdays' ? usual.days : usual[name]) ?? 0
   const way = usual.travel || item?.going || item?.coming
@@ -78,9 +89,11 @@ function itemFields(kind, item = null) {
     { key: 'weekdays', label: 'Dias', kind: 'days', value: now('weekdays') },
     { key: 'starts', label: usual.starts_name ?? 'Começa às', kind: 'time', value: now('starts') },
     { key: 'ends', label: usual.ends_name ?? 'Termina às', kind: 'time', value: now('ends') },
+    kind !== 'sleep' && { key: 'loose', label: 'Horário', kind: 'choice', value: item?.loose ?? 0, options: WHEN },
     { key: 'ready', label: usual.ready_name ?? 'Se arrumar antes (min)', kind: 'number', value: now('ready'), max: 240 },
     way && { key: 'going', label: 'Tempo de ida (min)', kind: 'number', value: now('going'), max: 240 },
     (way || kind === 'sleep' || now('coming') > 0) && { key: 'coming', label: usual.coming_name ?? 'Tempo de volta (min)', kind: 'number', value: now('coming'), max: 240 },
+    kind !== 'sleep' && { key: 'spare', label: 'Folga depois (min)', kind: 'number', value: item?.spare ?? 0, max: 240, hint: 'Para hora extra ou atraso.' },
     usual.light && { key: 'light', label: 'Revisar uns cartões aqui', kind: 'choice', value: item?.light ?? 0, options: YES_NO },
     usual.travel && { key: 'travel_light', label: 'Revisar cartões na ida', kind: 'choice', value: item?.travel_light ?? 0, options: YES_NO },
   ].filter(Boolean)
@@ -185,7 +198,30 @@ export function render(place, view = 'dia') {
   }
 
   const kindButtons = (base) => h('div', { class: 'd-flex flex-wrap gap-2' }, cronograma.DATA.kinds.filter((kind) => kind.base === base).map((kind) =>
-    button(kind.name, () => addItem(kind), { icon: kind.icon })))
+    button(kind.name, () => addItem(kind), { icon: kind.icon })), !base && button('Noite sem hora para dormir', addNight, { icon: 'lamp' }),
+    !base && others().length > 0 && button('Folga ou escala', addDayOff, { icon: 'calendar' }))
+
+  const others = (item = null) => cronograma.items().filter((one) => one.starts !== one.ends && one.uid !== item?.uid)
+  const rhythmFields = (item) => [
+    { key: 'every', label: 'A cada quantas semanas', kind: 'number', value: item?.every ?? 1, max: 52, hint: 'Com 1, é toda semana e a data não importa.' },
+    { key: 'since', label: 'Uma data em que acontece', kind: 'date', value: item?.since || cronograma.today() },
+  ]
+  const offFields = (item = null) => [
+    { key: 'title', label: 'Nome', value: item?.title ?? 'Folga' },
+    { key: 'cancels', label: 'Folga de', kind: 'choice', value: item?.cancels ?? others()[0].mark, options: others(item).map((one) => [one.mark, one.title]) },
+    { key: 'weekdays', label: 'Dias', kind: 'days', value: item?.weekdays ?? '' }, ...rhythmFields(item),
+  ]
+  const addDayOff = () => ask('Folga ou escala', offFields(), (values) => cronograma.saveItem({ kind: 'other', starts: 0, ends: 0, ...values }), 'Adicionar')
+  /** O que poucos compromissos precisam, fora do formulário comum. */
+  const editOptions = (item) => ask(`Opções de ${item.title}`, [
+    ...(daysOf(item.weekdays).length > 1 ? [{ key: 'usual', label: 'Acontece', kind: 'choice', value: item.usual,
+      options: [[-1, 'Em todos os dias marcados'], ...daysOf(item.weekdays).map((day) => [day, `Em um só, quase sempre ${DAY_NAMES[day].toLowerCase()}`])] }] : []),
+    ...rhythmFields(item),
+    { key: 'cancels', label: 'No lugar de', kind: 'choice', value: item.cancels, options: [['', 'De nada'], ...others(item).map((one) => [one.mark, one.title])] },
+    ...(item.kind === 'sleep' ? [] : [{ key: 'closes', label: 'Depois dele', kind: 'choice', value: item.closes, options: [[0, 'Pode ter estudo'], [1, 'Sem estudo até o fim do dia']] }]),
+  ], (values) => cronograma.saveItem(values, item.uid))
+
+  const addNight = () => ask('Noite sem hora para dormir', nightFields(), (values) => cronograma.saveItem({ kind: 'sleep', loose: 1, ...values }), 'Adicionar')
 
   const addItem = (kind) => ask(kind.question || kind.name, itemFields(kind.key), (values) => cronograma.saveItem({ kind: kind.key, ...values }), 'Adicionar')
 
@@ -210,13 +246,22 @@ export function render(place, view = 'dia') {
       !cronograma.subjects().length ? card(h('p', {}, 'Falta dizer o que você estuda.'), button('Adicionar matéria', () => editSubject(), { kind: 'primary', icon: 'plus' }))
         : cronograma.questions().length > 0 && card(h('p', {}, 'Ainda há perguntas sobre a sua rotina.'), button('Responder', start, { kind: 'primary' })),
       day >= today && cronograma.paused(day) && h('p', { class: 'text-secondary' }, 'Este dia está em pausa: não há estudo e nenhuma sequência se perde.'),
+      ...eitherCards(cronograma.either(day).filter((one) => one.days.includes(day))),
       h('div', { class: 'linha-do-dia' }, parts),
+      ...cronograma.daysOff(day).map(([name, other]) => h('p', { class: 'text-secondary' }, `${name}: neste dia não tem ${other}.`)),
       ...cronograma.calledOff(day).map((item) => h('div', { class: 'd-flex align-items-center text-secondary' }, h('span', { class: 'flex-fill' }, `${item.title}: neste dia não tem`), button('Desfazer', change(cronograma.undoDate, item.uid)))),
       !sessions.length && h('p', { class: 'vazio' }, 'Nenhum estudo marcado para este dia. Descansar também faz parte.'),
-      h('div', { class: 'acoes' }, day >= today && button('Surgiu um compromisso', addDate, { icon: 'plus' }),
+      h('div', { class: 'acoes' }, day === today && cronograma.beganToday().length > 0 && button('Saí tarde', leaveLate, { icon: 'timer' }), day >= today && button('Surgiu um compromisso', addDate, { icon: 'plus' }),
         day <= today && cronograma.subjects().length > 0 && button('Estudei fora do plano', recordStudy, { icon: 'check' })),
     ]
   }
+
+  /** O que cai em um dia ou outro pergunta qual é, até a semana acabar. */
+  const eitherCards = (found) => found.filter((one) => one.days.at(-1) >= seen.today).map(({ item, days, chosen }) => {
+    const option = (text, on, ...values) => h('button', { type: 'button', class: 'opcao', 'aria-pressed': String(on), onclick: change(cronograma.choose, item.uid, ...values) }, text)
+    return card(h('p', { class: 'mb-2' }, `${item.title} nesta semana:`), h('div', { class: 'um-dia', role: 'group', 'aria-label': `${item.title} nesta semana` },
+      days.map((day) => option(`${DAY_NAMES[cronograma.weekdayOf(day)]} ${day.slice(8)}`, day === chosen, day)), option('Não tem', !chosen, days[0], false)))
+  })
 
   function itemLine(part) {
     const { item } = part
@@ -224,8 +269,11 @@ export function render(place, view = 'dia') {
     if (part.first < 0) when = `até ${clock(part.last)}`
     else if (part.last > DAY) when = `desde ${clock(part.first)}`
     const about = [when]
+    if (item.loose && part.kind === 'sleep') about.push('sem estudo')
+    else if (item.loose) about[0] = `entre ${clock(part.first % DAY)} e ${clock(part.last % DAY)}`
     if (part.first >= 0 && part.start !== part.first) about.push(`${part.kind === 'sleep' ? 'desacelera' : item.ready ? 'começa a se arrumar' : 'sai'} às ${clock(((part.start % DAY) + DAY) % DAY)}`)
     if (item.coming && part.kind !== 'sleep') about.push(`volta às ${clock(part.end % DAY)}`)
+    if (item.spare) about.push(`folga de ${duration(item.spare)}`)
     if (part.changed) about.push('só neste dia')
     return row({ title: part.title, detail: about.join(', '), onclick: seen.day >= seen.today ? () => itemMenu(part) : null })
   }
@@ -242,6 +290,20 @@ export function render(place, view = 'dia') {
       (!item.day || item.replaces) && ['Neste dia não tem', change(cronograma.changeDate, item.uid, seen.day)],
       !item.day && ['Mudar em todas as semanas', () => editItem(item)],
     ])
+  }
+
+  const leaveLate = () => {
+    const began = cronograma.beganToday()
+    const now = new Date()
+    const usual = began[0].last
+    ask('Saí tarde', [
+      { key: 'item', label: 'De onde', kind: 'choice', value: began[0].item.uid, options: began.map((part) => [part.item.uid, part.title]) },
+      { key: 'at', label: 'Que horas acabou', kind: 'time', value: usual < DAY ? Math.max(now.getHours() * 60 + now.getMinutes(), usual) : usual % DAY },
+      { kind: 'note', label: 'Os estudos de hoje vão para depois. O que não couber acha outro dia.' },
+    ], async ({ item, at }) => {
+      const told = await cronograma.leaveLate(item, at)
+      return told.length ? told : 'Nenhum estudo precisou mudar.'
+    })
   }
 
   const addDate = () => ask('Surgiu um compromisso', [
@@ -300,13 +362,47 @@ export function render(place, view = 'dia') {
 
   // A semana
 
+  /** As setas da tela Semana. 0 é o que se repete, 1 é esta semana, 2 é a próxima. */
+  function weekArrows() {
+    const monday = cronograma.shift(seen.today, 7 * (seen.week - 1) - cronograma.weekdayOf(seen.today))
+    const go = (step) => () => { seen.week = Math.max(0, seen.week + step); draw() }
+    const name = ['Toda semana', 'Esta semana'][seen.week] ?? `Semana de ${monday.slice(8)}/${monday.slice(5, 7)}`
+    return [monday, h('div', { class: 'd-flex align-items-center mb-2' }, seen.week > 0 ? iconButton('Semana anterior', 'left', go(-1)) : h('span', { class: 'vaga' }),
+      h('h2', { class: 'flex-fill text-center m-0', 'aria-live': 'polite' }, name), iconButton('Próxima semana', 'right', go(1)))]
+  }
+
+  /** Uma semana do calendário, com o que só existe nela. */
+  function oneWeek(monday, arrows) {
+    const days = DAY_NAMES.map((_, step) => cronograma.shift(monday, step))
+    const agendas = days.map((day) => cronograma.agenda(day).filter((one) => one.kind !== 'gym' && !one.skipped_at))
+    const first = Math.min(6 * 60, ...agendas.flat().map((one) => Math.floor(one.start / 60) * 60))
+    const at = (minute) => ((Math.max(first, minute) - first) * 100) / (DAY - first)
+    const piece = (day, start, end, color) => end > first && h('i', { style: `grid-column:${day + 1} / ${day + 2};top:${at(start)}%;bottom:calc(100% - ${at(Math.min(DAY, end))}%);${color ? `background:${color}` : ''}` })
+    const colorOf = (one) => safeColor(dados.find(one.subject_id)?.color)
+    const different = cronograma.special(monday)
+    const total = agendas.flat().filter((one) => one.kind === 'study').reduce((sum, one) => sum + one.minutes, 0)
+    const open = (day) => () => { seen.day = day; see('dia') }
+    return [
+      arrows, h('p', {}, `${duration(total)} de estudo.${different.length ? ` Esta semana é diferente das outras: ${different.join(', ')}.` : ''}`),
+      ...eitherCards(cronograma.either(monday)),
+      h('div', { class: 'semana-nomes', 'aria-hidden': 'true' }, days.map((day, index) => h('span', {}, `${DAY_NAMES[index].slice(0, 3).toLowerCase()} ${Number(day.slice(8))}`))),
+      h('div', { class: 'semana mb-3', 'aria-hidden': 'true' },
+        days.flatMap((day, index) => cronograma.dayItems(day).map((part) => piece(index, part.kind === 'sleep' ? part.first : part.start, part.end))),
+        agendas.flatMap((mine, index) => mine.map((one) => piece(index, one.start, one.start + one.minutes, colorOf(one))))),
+      h('div', { class: 'lista' }, days.map((day, index) => row({ title: `${DAY_NAMES[index]}, ${day.slice(8)}/${day.slice(5, 7)}`,
+        detail: agendas[index].map((one) => `${clock(one.start)} ${cronograma.titleOf(one)}`).join(', ') || 'sem estudo', onclick: open(day) }))),
+    ]
+  }
+
   function semana() {
+    const [monday, arrows] = weekArrows()
+    if (seen.week) return oneWeek(monday, arrows)
     const names = new Map(cronograma.subjects().map((item) => [item.uid, item]))
     const all = cronograma.blocks()
     const first = Math.min(6 * 60, ...all.map((block) => Math.floor(block.start / 60) * 60))
     const top = (minute) => `${((Math.max(first, minute) - first) * 100) / (DAY - first)}%`
     const piece = (day, start, end, color) => end > first && h('i', { style: `grid-column:${day + 1} / ${day + 2};top:${top(start)};bottom:calc(100% - ${top(end)});${color ? `background:${color}` : ''}` })
-    const busy = cronograma.items().flatMap((item) => daysOf(item.weekdays).flatMap((day) => {
+    const busy = inWeek(cronograma.items()).flatMap((item) => daysOf(item.weekdays).flatMap((day) => {
       const length = (item.ends - item.starts + DAY) % DAY
       const begin = item.kind === 'sleep' ? item.ends - length : item.starts
       const [from, to] = [day * DAY + begin - item.going, day * DAY + begin + length + (item.kind === 'sleep' ? 0 : item.coming)]
@@ -319,7 +415,7 @@ export function render(place, view = 'dia') {
     }))
     const nameOf = (block) => (block.kind === 'free' ? 'Livre' : `${block.kind === 'cards' ? 'Cartões: ' : ''}${names.get(block.subject_id)?.name ?? ''}`)
     return [
-      h('p', {}, cronograma.summary()),
+      arrows, h('p', {}, cronograma.summary()),
       h('div', { class: 'semana-nomes', 'aria-hidden': 'true' }, DAY_NAMES.map((name) => h('span', {}, name.slice(0, 3).toLowerCase()))),
       h('div', { class: 'semana mb-3', 'aria-hidden': 'true' }, busy, all.filter((block) => block.kind !== 'free').map((block) => piece(block.weekday, block.start, block.start + block.minutes, safeColor(names.get(block.subject_id)?.color)))),
       h('div', { class: 'acoes' }, button('Novo horário', () => editBlock(), { icon: 'plus' }), button('Ajustes', editRoutine, { icon: 'settings' }), button('Montar de novo', rebuild, { icon: 'routine' })),
@@ -389,11 +485,15 @@ export function render(place, view = 'dia') {
 
   function itemText(item) {
     const sleep = item.kind === 'sleep'
-    return [`${clock(item.starts)} às ${clock(item.ends)}`, daysText(item.weekdays), item.ready && `${duration(item.ready)} ${sleep ? 'para desacelerar' : 'para se arrumar'}`,
-      item.going && `${duration(item.going)} de ida`, item.coming && `${duration(item.coming)} ${sleep ? 'para começar o dia' : 'de volta'}`, (item.light || item.travel_light) && 'com revisão de cartões'].filter(Boolean).join(', ')
+    if (item.starts === item.ends) return [daysText(item.weekdays), ...cronograma.rhythm(item)].join(', ')
+    const [from, to] = [clock(item.starts), clock(item.ends)]
+    if (sleep && item.loose) return [`sem estudo das ${from} às ${to}`, daysText(item.weekdays), ...cronograma.rhythm(item)].join(', ')
+    return [item.loose ? `entre ${from} e ${to}` : `${from} às ${to}`, daysText(item.weekdays), item.ready && `${duration(item.ready)} ${sleep ? 'para desacelerar' : 'para se arrumar'}`,
+      item.going && `${duration(item.going)} de ida`, item.coming && `${duration(item.coming)} ${sleep ? 'para começar o dia' : 'de volta'}`, item.spare && `${duration(item.spare)} de folga depois`, (item.light || item.travel_light) && 'com revisão de cartões', ...cronograma.rhythm(item)].filter(Boolean).join(', ')
   }
 
-  const editItem = (item) => ask(item.title, itemFields(item.kind, item), (values) => cronograma.saveItem(values, item.uid), 'Salvar',
+  const editItem = (item) => ask(item.title, item.starts === item.ends ? offFields(item) : itemFields(item.kind, item), (values) => cronograma.saveItem(values, item.uid), 'Salvar',
+    (close) => item.starts !== item.ends && button('Escala e outras opções', () => { close(); editOptions(item) }, { icon: 'settings', class: 'btn btn-secondary w-100 mt-2' }),
     (close) => button('Tirar da rotina', async () => {
       if (!await confirm(`Tirar ${item.title}?`, 'O horário volta a ficar livre para o estudo.', 'Tirar')) return
       close()
@@ -457,7 +557,8 @@ export function render(place, view = 'dia') {
   function streakCard(item) {
     const { rule } = item
     const about = [{ done: 'Hoje já conta', due: 'Falta o de hoje', free: 'Hoje não é dia' }[item.today], `recorde de ${count(item.best, 'dia', 'dias')}`, daysText(rule.weekdays),
-      rule.grace > 0 && (item.grace ? `perdoa mais ${item.grace} nesta semana` : 'já usou o perdão desta semana'), rule.minutes > 0 && `mínimo de ${duration(rule.minutes)}`]
+      rule.grace > 0 && (item.grace ? `perdoa mais ${item.grace} nesta semana` : 'já usou o perdão desta semana'), 
+      item.owed > 0 && `falta compensar ${count(item.owed, 'treino', 'treinos')} até domingo`, rule.minutes > 0 && `mínimo de ${duration(rule.minutes)}`]
     return card(h('div', { class: 'd-flex align-items-center' }, h('h2', { class: 'flex-fill m-0' }, item.title), iconButton(`Ajustar a sequência de ${item.title}`, 'settings', () => editStreak(item))),
       flame(item, item.count === 1 ? 'dia seguido' : 'dias seguidos'),
       h('div', { class: 'ultimos', role: 'img', 'aria-label': `${count(item.recent.filter((day) => day.state === 'done').length, 'dia feito', 'dias feitos')} nos últimos ${item.recent.length}` },
@@ -468,6 +569,7 @@ export function render(place, view = 'dia') {
   const editStreak = (item) => ask(`Sequência: ${item.title}`, [
     { key: 'follows', label: 'Dias que contam', kind: 'choice', value: item.rule.follows, options: [[1, `Seguir os dias ${item.key === 'gym' ? 'da academia' : 'do cronograma'}`], [0, 'Escolher aqui']] },
     { key: 'weekdays', label: 'Escolher', kind: 'days', value: item.rule.weekdays }, { key: 'grace', label: 'Faltas perdoadas por semana', kind: 'number', value: item.rule.grace, max: 6 },
+    ...(item.key === 'gym' ? [{ key: 'makeup', label: 'Treino em outro dia cobre a falta', kind: 'choice', value: item.rule.makeup ?? 1, options: YES_NO }] : []),
     { key: 'minutes', label: 'Mínimo no dia (min)', kind: 'number', value: item.rule.minutes, max: 600, hint: '0 aceita qualquer tempo.' },
     { key: 'active', label: 'Mostrar esta sequência', kind: 'choice', value: item.rule.active, options: YES_NO },
   ], ({ follows, weekdays, ...rest }) => {

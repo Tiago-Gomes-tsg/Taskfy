@@ -6,6 +6,7 @@ import pytest
 
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
+from taskfy.core.database.connection import connection_scope
 from taskfy.core.errors import ValidationError
 from taskfy.core.services import schedule_service
 from taskfy.core.services.schedule_service import minutes_of
@@ -384,6 +385,119 @@ def test_the_start_of_a_study_and_the_fire_at_night_are_told_once(services, plan
     assert plan.reminders(at(first.start - 1), at(first.start)) == []
 
 
+def test_overtime_leaves_room_and_a_late_exit_moves_the_study(plan, clock):
+    work = next(item for item in plan.items() if item.kind == "work")
+    plan.save_item({"spare": 60}, work.id)
+    assert all(item.start >= 18 * 60 or item.start < 9 * 60 for item in study(plan, MONDAY))
+    plan.save_item({"spare": 0}, work.id)
+    plan.save_routine(best_time="night")
+    mark = study(plan, MONDAY)[0].mark
+    plan.move(mark, MONDAY, "17:10", 50)
+    with pytest.raises(ValidationError, match="não começou"):
+        plan.leave_late(work.id, "19:30")
+    clock.go(hour=19)  # The hour of the study passed, but the person was still at work.
+    assert plan.began_today()[0].title == "Trabalho"
+    with pytest.raises(ValidationError, match="depois das 17:00"):
+        plan.leave_late(work.id, "16:00")
+    assert plan.leave_late(work.id, "19:30")
+    moved = plan.find(mark)
+    assert moved.day == MONDAY.isoformat() and moved.start >= 19 * 60 + 30
+    # Later still, and there is no room today anymore.
+    clock.go(hour=22)
+    assert plan.leave_late(plan.began_today()[0].item.id, "22:40")
+    assert plan.find(mark).day > MONDAY.isoformat()
+    tuesday = plan.day_items(MONDAY + timedelta(days=1))
+    assert next(item for item in tuesday if item.kind == "work").last == 17 * 60  # Only today changed.
+
+
+def test_a_lunch_that_varies_and_a_night_without_a_time(plan):
+    lunch = next(item for item in plan.items() if item.kind == "lunch")
+    plan.save_item({"loose": 1, "starts": "11:30", "ends": "13:30"}, lunch.id)
+    plan.save_items([{"kind": "sleep", "loose": 1, "weekdays": "2"}])
+    night = next(item for item in plan.items() if item.loose and item.kind == "sleep")
+    assert (night.title, night.starts, night.ends) == ("Noite sem hora", 22 * 60, 10 * 60)
+    free = [(f"{slot.start:%H:%M}", f"{slot.end:%H:%M}") for slot in plan.free_slots(date(2026, 3, 7)) if not slot.light]
+    assert free[0][1] == "11:15" and free[1][0] == "13:30"
+    wednesday = plan.day_items(date(2026, 3, 4))
+    assert [item.title for item in wednesday if item.kind == "sleep"] == ["Noite sem hora", "Dormir"]
+    # An exact time on a date is exact.
+    plan.change_date(lunch.id, MONDAY, "12:00", "12:30")
+    assert next(item for item in plan.day_items(MONDAY) if item.kind == "lunch").item.loose == 0
+
+
+def test_a_training_on_another_day_covers_the_miss(plan, clock):
+    plan.save_items([{"kind": "gym", "weekdays": "0,2", "starts": "18:00", "ends": "19:00"}])
+    plan.record_gym(MONDAY)
+    clock.go(3)  # Thursday, and nothing was done on Wednesday.
+    gym = lambda: next(item for item in plan.streaks() if item.key == "gym")  # noqa: E731
+    assert (gym().count, gym().owed, gym().today) == (1, 1, "free")
+    clock.go(2)
+    plan.record_gym(clock.now.date())
+    assert (gym().count, gym().owed) == (2, 0)
+    plan.set_streak("gym", makeup=0, grace=0)
+    assert gym().rule.makeup == 0
+
+
+def test_one_day_or_another_moves_the_study_to_the_day_that_became_free(plan, clock):
+    plan.save_items([{"kind": "sport", "weekdays": "2,5", "usual": 5, "starts": "17:00", "ends": "21:00", "closes": 1}])
+    plan.save_subjects([{"name": "Música", "weekdays": "2"}])
+    saturday, wednesday = date(2026, 3, 7), date(2026, 3, 4)
+    one = plan.either(MONDAY)[0]
+    assert (one.days, one.chosen) == ([wednesday, saturday], saturday)
+    mine = [item for item in study(plan, wednesday) if plan.title_of(item).endswith("Música")]
+    assert mine
+    plan.save_block({"weekday": 2, "start": "19:00", "minutes": 50, "subject_id": mine[0].subject_id})
+    assert any("amanhã" not in text for text in plan.choose(one.item.id, wednesday))
+    assert plan.either(wednesday)[0].chosen == wednesday
+    assert any(plan.title_of(item).endswith("Música") for item in study(plan, saturday))
+    assert all(item.start < 17 * 60 for item in study(plan, wednesday))
+    plan.choose(one.item.id, wednesday, happens=False)
+    assert plan.either(MONDAY)[0].chosen is None
+    plan.choose(one.item.id, saturday)
+    assert plan.either(MONDAY)[0].chosen == saturday and not plan.called_off(saturday)
+    assert plan.either(date(2026, 3, 14))[0].chosen == date(2026, 3, 14)  # The other weeks are the usual ones.
+    with pytest.raises(ValidationError, match="não cai"):
+        plan.choose(one.item.id, MONDAY)
+    plan.save_item({"weekdays": "3,6"}, one.item.id)  # Only the days changed.
+    assert plan.item(one.item.id).usual == 3
+    with pytest.raises(ValidationError, match="mais comum"):
+        plan.save_item({"usual": 5}, one.item.id)
+
+
+def test_a_shift_changes_only_its_week_and_the_fire_follows(plan, clock):
+    work = next(item for item in plan.items() if item.kind == "work")
+    plan.save_subjects([{"name": "História", "weekdays": "0,1,2,3,4,5,6"}, {"name": "Física", "focus": 0}])
+    usual = [(item.weekday, item.start) for item in plan.blocks()]
+    plan.save_items([
+        {"kind": "work", "title": "Plantão", "weekdays": "5,6", "starts": "07:00", "ends": "23:00", "every": 5, "since": "2026-03-11"},
+        {"kind": "other", "title": "Folga", "weekdays": "2", "starts": 0, "ends": 0, "every": 5, "since": "2026-03-11", "cancels": work.mark},
+    ])  # fmt: skip
+    assert [(item.weekday, item.start) for item in plan.blocks()] == usual
+    assert plan.special(MONDAY) == [] and plan.special(date(2026, 3, 9)) == ["Plantão", "Folga"]
+    assert plan.days_off(date(2026, 3, 11)) == [("Folga", "Trabalho")] and plan.days_off(MONDAY) == []
+    assert not study(plan, date(2026, 3, 14)) and study(plan, date(2026, 3, 7))
+    assert not any(item.kind == "work" for item in plan.day_items(date(2026, 3, 11)))
+    # The Saturday of the shift does not ask for study, also when nobody opened Taskfy in that week.
+    clock.go(14)
+    fire = next(item for item in plan.streaks() if item.key == "study")
+    states = {day["date"]: day["state"] for day in fire.recent}
+    assert states["2026-03-14"] == states["2026-03-15"] == "free" and states["2026-03-07"] != "free"
+    assert "5" in fire.rule.weekdays  # And the usual week is back.
+    # Without the work there is nothing to be off from.
+    plan.remove_item(work.id)
+    assert "Folga" not in [item.title for item in plan.items()]
+
+
+def test_an_older_routine_gets_the_new_columns_with_the_old_behaviour(services, plan):
+    before = [(item.weekday, item.start, item.minutes) for item in plan.blocks()]
+    with connection_scope(services.config.db_path) as database:
+        for table, column in (("routine_items", "spare"), ("routine_items", "loose"), ("routine_items", "every"), ("routine_items", "usual"), ("streak_rules", "makeup")):
+            database.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    again = build_services(services.config).schedule_service
+    assert {(item.spare, item.loose, item.every, item.usual) for item in again.items()} == {(0, 0, 1, -1)}
+    assert [(item.weekday, item.start, item.minutes) for item in again.blocks()] == before
+
+
 def test_the_focus_opens_a_task_even_when_the_schedule_makes_none(services, plan):
     plan.save_routine(make_tasks=0)
     first = study(plan, MONDAY)[0]
@@ -465,5 +579,28 @@ def test_the_agent_changes_a_study_a_day_and_a_streak(services, plan, clock):
     use("configurar_sequencia", sequencia="Física", dias=["terca", "quinta"], perdoa=2, minimo=20)
     rule = next(item.rule for item in plan.streaks() if item.title == "Física")
     assert (rule.weekdays, rule.grace, rule.minutes) == ("1,3", 2, 20)
+    use("guardar_rotina", compromissos=[
+        {"tipo": "jantar", "comeca": "19:00", "termina": "21:00", "horario_varia": True},
+        {"tipo": "dormir", "dias": ["domingo"], "horario_varia": True},
+        {"tipo": "academia", "dias": ["segunda"], "comeca": "18:00", "termina": "19:00", "folga_depois": 20},
+    ])  # fmt: skip
+    shown = use("ver_cronograma")
+    for part in ("em algum momento desse horário", "noite sem hora", "20 min de folga depois"):
+        assert part in shown
+    use("configurar_sequencia", sequencia="Academia", compensa=False)
+    assert next(item for item in plan.streaks(hidden=True) if item.key == "gym").rule.makeup == 0
+    use("guardar_rotina", compromissos=[
+        {"tipo": "esporte ou caminhada", "dias": ["quarta", "sabado"], "um_so_dia": "sabado", "sem_estudo_depois": True},
+        {"tipo": "outra coisa", "folga": True, "no_lugar_de": "Trabalho", "dias": ["quarta"], "a_cada_semanas": 5, "desde": "2026-03-04"},
+    ])  # fmt: skip
+    use("mudar_dia", dia="2026-03-04", compromisso="Esporte ou caminhada", e_neste_dia=True)
+    shown = use("ver_cronograma", dia="2026-03-04", dias=5)
+    for part in ("quase sempre sábado", "sem estudo depois", "a cada 5 semanas, contando da semana de 04/03/2026", "Folga: não tem Trabalho", "diferente das outras: Folga"):
+        assert part in shown
+    assert plan.either(date(2026, 3, 7))[0].chosen == date(2026, 3, 4)
+    use("mudar_dia", dia="2026-03-04", compromisso="Esporte ou caminhada", nao_tem=True)
+    assert plan.either(date(2026, 3, 7))[0].chosen is None
+    use("mudar_dia", dia="2026-03-03", compromisso="Trabalho", termina="18:30")
+    assert next(item for item in plan.day_items(date(2026, 3, 3)) if item.kind == "work").last == 18 * 60 + 30
     use("pausar_cronograma", de="2026-03-09", ate="2026-03-10", motivo="Feriado")
     assert plan.paused(date(2026, 3, 10)) and not plan.paused(date(2026, 3, 11))

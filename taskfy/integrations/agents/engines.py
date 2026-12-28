@@ -64,7 +64,7 @@ ENGINES = {
         install="irm https://x.ai/cli/unified/install.ps1 | iex",
     ),
     "gemini": Engine("gemini", "Gemini", "Usa a opção gratuita do Google, com uma chave sua. O Google pode ler e usar o que é enviado.", ()),
-    "local": Engine("local", "Modelo do PC", "Roda neste computador, de graça e sem internet. Bom para comandos e cronograma, não para conversas longas.", ()),
+    "local": Engine("local", "Modelo do PC", "Roda nos seus computadores, de graça e sem internet. Bom para comandos e cronograma, não para conversas longas.", ()),
 }
 # These only have a chat, and Taskfy itself runs the tools they ask for.
 CHATS = ("gemini", "local")

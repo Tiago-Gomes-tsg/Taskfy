@@ -25,6 +25,7 @@ from taskfy.integrations.agents.events import (
     Started,
     TextBlock,
     TextDelta,
+    TextDropped,
     ToolFinished,
     ToolStarted,
     TurnFinished,
@@ -382,7 +383,10 @@ class AgentRunner(QObject):
                 self._refresh.start()
         elif isinstance(event, TextBlock):
             live.text = event.text
-            self._save_text(thread_id, live)
+            self._save_text(thread_id, live, event.by)
+        elif isinstance(event, TextDropped):
+            live.text = ""
+            self.text_changed.emit(thread_id, "")
         elif isinstance(event, Started):
             self._started(thread_id, live, event)
         elif isinstance(event, ToolStarted):
@@ -481,12 +485,12 @@ class AgentRunner(QObject):
         self.message_added.emit(message)
         return message
 
-    def _save_text(self, thread_id: int, live: Live) -> None:
+    def _save_text(self, thread_id: int, live: Live, by: str = "") -> None:
         text, live.text = live.text.strip(), ""
         self._changed.discard(thread_id)
         self.text_changed.emit(thread_id, "")
         if text:
-            self._add(thread_id, "agent", text)
+            self._add(thread_id, "agent", text, by)
 
     def _show_text(self) -> None:
         started = perf_counter()

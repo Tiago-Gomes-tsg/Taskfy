@@ -18,7 +18,13 @@
 .ultimos { display: flex; gap: 3px; margin: 12px 0; }
 .ultimos span { display: grid; place-items: center; flex: 1; max-width: 22px; height: 22px; }
 .ultimos .done { color: var(--secondary, var(--accent)); }
-.ultimos :is(.missed, .saved, .due)::before { content: ''; width: 10px; height: 10px; border: 2px solid var(--danger); border-radius: 50%; }
-.ultimos .saved::before { border-color: var(--secondary, var(--accent)); }
-.ultimos .due::before { border-color: var(--primary); }
+.ultimos :is(.missed, .saved, .made, .due, .owed)::before { content: ''; width: 10px; height: 10px; border: 2px solid var(--danger); border-radius: 50%; }
+.ultimos :is(.saved, .made)::before { border-color: var(--secondary, var(--accent)); }
+.ultimos :is(.due, .owed)::before { border-color: var(--primary); }
 .ultimos .free::before { content: ''; width: 4px; height: 4px; background: var(--muted); border-radius: 50%; }
+
+.um-dia {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
+  gap: .5rem;
+}

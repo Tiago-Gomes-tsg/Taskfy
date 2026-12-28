@@ -50,6 +50,7 @@ export async function startBridge() {
     folder,
     linked: bridge.linked,
     reminders: bridge.reminders,
+    widgets: bridge.widgets,
     stop() {
       globalThis.fetch = original
       server.closeAllConnections()

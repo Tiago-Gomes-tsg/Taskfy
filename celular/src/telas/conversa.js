@@ -296,7 +296,7 @@ export async function render(place, device, id, chosenProject, chosenAgent) {
 
 function messageView({ role, text, detail }) {
   if (role === 'user') return h('div', { class: 'fala voce' }, text)
-  if (role === 'agent') return h('div', { class: 'fala agente' }, ...marcacao(text))
+  if (role === 'agent') return h('div', { class: 'fala agente' }, ...marcacao(text), detail && h('p', { class: 'text-secondary small mb-0' }, `Respondido por ${detail}`))
   if (role === 'tool') {
     return h('details', { class: 'passo' }, h('summary', {}, icon('right', 18), h('span', {}, text)), detail && h('pre', { tabindex: 0 }, detail))
   }

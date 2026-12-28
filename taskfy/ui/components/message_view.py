@@ -107,7 +107,7 @@ class UserMessage(QFrame):
 
 
 class AgentText(QWidget):
-    def __init__(self, author: str, text: str, parent=None):
+    def __init__(self, author: str, text: str, by: str = "", parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 2, 14, 4)
@@ -115,6 +115,8 @@ class AgentText(QWidget):
         layout.addWidget(label(author, "GroupTitle", wrap=False))
         self.body = MarkdownText(text)
         layout.addWidget(self.body)
+        if by:
+            layout.addWidget(label(f"Respondido por {by}", "Muted"))
 
 
 class ToolStep(QWidget):

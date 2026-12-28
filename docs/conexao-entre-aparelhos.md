@@ -114,6 +114,8 @@ O agente trabalha no computador, e os outros aparelhos usam os endereços de `ta
 - As conversas têm `light`: verdadeiro nas leves, sem skills, plugins e servidores MCP. Em `GET /agente`, `light` diz como começa uma conversa fora de um projeto. O campo também vale em `POST /agente/mensagem` e em `POST /agente/conversa/<id>`. Um computador antigo não manda esse campo.
 - `POST /agente/preparar` com os mesmos campos de uma conversa nova, ou `{"thread": 1}`: abre o Claude antes da mensagem. Nada é enviado a ele.
 - `POST /agente/reserva` com `{"thread": 1}` passa a última pergunta para a IA de reserva e devolve a conversa nova em `thread`. Em `GET /agente/conversa/<id>`, `reserve` traz o nome dessa IA quando o Claude não pôde responder.
+- `POST /agente/modelo` com `{"place": "id"}` escolhe o computador que responde com o modelo gratuito: vazio é o automático, e `aqui`, o próprio. Em `GET /agente`, `local` traz a escolha e os computadores. Uma mensagem dele traz em `detail` quem respondeu.
+- `GET /modelo`: se este computador empresta o modelo agora (`ready`, `note`), qual é, a placa e a velocidade. `POST /modelo/conversa` com `messages` e `tools` devolve as linhas do llama.cpp. Não depende da liberação do agente, porque só escreve texto e não usa ferramentas. Só aparelhos do grupo, como em todos os endereços.
 - `POST /agente/resposta`: `{"thread": 1, "request": "id", "option": "allow"}`. `POST /agente/parar`: `{"thread": 1}`.
 - `POST` e `DELETE /agente/conversa/<id>`, `POST /agente/projeto`, `DELETE /agente/projeto/<id>`, `GET /agente/skills/<ia>`.
 - `POST /agente/conversa/<id>` muda `title`, `mode`, `model`, `project_id` e `agent`. `POST /agente/copia` com `{"thread": 1}` cria uma cópia.

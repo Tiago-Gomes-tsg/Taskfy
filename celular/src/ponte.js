@@ -55,6 +55,10 @@ export const ponte = {
   remindersSet: (list, ask) => call('remindersSet', { list, ask }),
   remindersState: () => call('remindersState'),
   remindersTest: () => call('remindersTest'),
+  // Os widgets da tela inicial. `kind`: dia ou foguinho. Veja src/widgets.js.
+  widgetsSet: (list) => call('widgetsSet', { list }),
+  widgetsState: () => call('widgetsState'),
+  widgetsAdd: async (kind) => (await call('widgetsAdd', { kind })).done,
   onOpen: (listener) => native?.addListener('open', listener),
   // A música continua com a tela apagada, com os botões do sistema. No navegador não há o que fazer.
   playing: (state) => native?.playing(state).catch(() => {}),

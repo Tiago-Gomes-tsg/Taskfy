@@ -218,6 +218,7 @@ def build_services(config: AppConfig | None = None) -> Services:
         notes=shared_notes,
         person=profile_service.owner,
     )
+    agent_service.places.connect(link)
     tools_service = ToolsService(settings_service)
     tools_service.connect(link)
     workshop_service = WorkshopService(config.data_dir / "programs", settings_service)

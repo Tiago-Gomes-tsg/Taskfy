@@ -61,6 +61,30 @@
             android:name=".AvisosReceiver"
             android:exported="false" />
 
+        <!-- Os widgets da tela inicial. Só o Android e o próprio Taskfy chamam. -->
+        <receiver
+            android:name=".WidgetDia"
+            android:exported="false"
+            android:label="@string/widget_dia">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_dia" />
+        </receiver>
+        <receiver
+            android:name=".WidgetFoguinho"
+            android:exported="false"
+            android:label="@string/widget_foguinho">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_foguinho" />
+        </receiver>
+
         <!-- Lê o que está copiado. Só o próprio Taskfy abre. -->
         <activity
             android:name=".CopiarActivity"

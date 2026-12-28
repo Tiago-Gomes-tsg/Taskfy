@@ -31,8 +31,8 @@ HOUR = "Hora, como 07:30"
 INTERVIEW = (
     "Para montar o cronograma com a pessoa, comece por aqui: a resposta diz o que ela ainda não contou. Pergunte uma coisa "
     "de cada vez, com palavras simples, e nunca invente horários: sono, trabalho, faculdade, almoço, jantar, academia, lazer, "
-    "quanto leva para se arrumar, ir e voltar, o que mais existe na semana, o que ela estuda e qual é o foco agora. Guarde "
-    "com guardar_rotina e guardar_materias, que já montam a semana, mostre como ficou e pergunte o que mudar."
+    "quanto leva para se arrumar, ir e voltar, se alguma hora varia ou costuma atrasar, o que cai em um dia ou outro, escala e folga, o que mais existe na semana, o que ela "
+    "estuda e qual é o foco agora. Guarde com guardar_rotina e guardar_materias, que já montam a semana, mostre como ficou e pergunte o que mudar."
 )
 
 
@@ -59,6 +59,16 @@ TOOLS = [
              termina=text(f"{HOUR}. No sono, a de acordar"),
              se_arrumar=number("Minutos para se arrumar antes. No sono, para desacelerar"), ida=number("Minutos de ida"),
              volta=number("Minutos de volta. No sono, da hora de acordar até estar pronto"),
+             horario_varia=flag("Acontece em algum momento entre comeca e termina, como um almoço das 11:30 às 13:00. No tipo dormir, é "
+                                "a noite sem hora: nenhum estudo depois de comeca nem antes de termina, só nos dias em que acorda assim, "
+                                "e o sono normal continua em outro compromisso"),
+             folga_depois=number("Minutos sem estudo depois, para quem costuma sair mais tarde"),
+             um_so_dia=text("Acontece em um só dos dias marcados, e este é o mais comum. Confirme a semana com mudar_dia", *DAYS),
+             sem_estudo_depois=flag("Nenhum estudo depois dele, até o fim do dia"),
+             a_cada_semanas=number("De quantas em quantas semanas, para escala. 1 é toda semana"),
+             desde=text("Uma data em que acontece, AAAA-MM-DD, para contar a_cada_semanas"),
+             no_lugar_de=text("Nome do compromisso da rotina que não acontece nos dias deste. Guarde o outro antes"),
+             folga=flag("É uma folga: não ocupa horário, só tira o que está em no_lugar_de"),
              revisar_cartoes=flag("Uns cartões leves durante, como no almoço. Só se a pessoa quiser")),
          nao_tem={"type": "array", "maxItems": MOST, "items": {"type": "string", "enum": list(KINDS)},
                   "description": "Tipos que a pessoa disse não ter, para ninguém perguntar de novo"},
@@ -87,9 +97,10 @@ TOOLS = [
          minutos=number("Quanto atrasar, ou quanto foi estudado de verdade"), dia=text("Novo dia, AAAA-MM-DD, para passar"),
          comeca=text(f"{HOUR}, para passar. Vazio acha um lugar livre")),
     tool("mudar_dia", "Muda a rotina em uma data só, como o almoço mais tarde, um dia sem trabalho ou um dentista. Os estudos que "
-         "ficarem no caminho acham outro lugar.", False, ("dia", "compromisso"), dia=text("Dia, AAAA-MM-DD"),
+         "ficarem no caminho acham outro lugar. Se a pessoa saiu mais tarde hoje, mande só termina.", False, ("dia", "compromisso"), dia=text("Dia, AAAA-MM-DD"),
          compromisso=text("Nome do que muda, como em ver_cronograma, ou o nome de algo que só acontece nesse dia"),
-         comeca=text(HOUR), termina=text(HOUR), nao_tem=flag("Nesse dia não acontece"), voltar=flag("Volta ao horário de sempre")),
+         comeca=text(HOUR), termina=text(HOUR), nao_tem=flag("Nesse dia não acontece"),
+         e_neste_dia=flag("Para o que cai em um dia ou outro: nesta semana é, ou foi, neste dia"), voltar=flag("Volta ao horário de sempre")),
     tool("registrar_estudo", "Anota algo que a pessoa estudou fora do plano, ou que ela treinou. Conta para as sequências.", False, (),
          materia=text("Nome da matéria. Vazio para o treino"), minutos=number("Quanto tempo estudou"), dia=text(DAY),
          treino=flag("Foi um treino na academia")),
@@ -98,7 +109,8 @@ TOOLS = [
     tool("configurar_sequencia", "Ajusta uma sequência de dias seguidos, o foguinho. Dia que ela não pede nunca a quebra.", False,
          ("sequencia",), sequencia=text("Estudo, Academia ou o nome da matéria"), dias=_days("Dias que ela pede"),
          seguir_cronograma=flag("Volta a pedir os dias do cronograma"), perdoa=number("Faltas perdoadas por semana, de 0 a 6"),
-         minimo=number("Minutos para o dia contar. 0 aceita qualquer tempo"), mostrar=flag("Se ela aparece")),
+         minimo=number("Minutos para o dia contar. 0 aceita qualquer tempo"), mostrar=flag("Se ela aparece"),
+         compensa=flag("Só na academia: treinar em outro dia da mesma semana cobre uma falta")),
     tool("pausar_cronograma", "Pausa os estudos em férias, doença ou feriado, sem perder nenhuma sequência.", False, ("de", "ate"),
          de=text("Primeiro dia, AAAA-MM-DD"), ate=text("Último dia, AAAA-MM-DD"), motivo=text("Motivo"),
          cancelar=flag("Verdadeiro desfaz as pausas desses dias")),
@@ -162,7 +174,9 @@ class ScheduleTools:
             lines.append(f"Ainda falta perguntar: {', '.join(missing)}.")
         lines.append("Rotina:")
         for item in schedule.items():
-            way = [f"{value} min {name}" for name, value in (("antes", item.ready), ("de ida", item.going), ("de volta", item.coming)) if value]
+            way = [f"{value} min {name}" for name, value in (("antes", item.ready), ("de ida", item.going), ("de volta", item.coming), ("de folga depois", item.spare)) if value]
+            way += ["noite sem hora" if item.kind == "sleep" else "em algum momento desse horário"] if item.loose else []
+            way += schedule.rhythm(item)
             lines.append(f"- [{item.id}] {item.title} ({by_key.get(item.kind, item.kind)}): {clock(item.starts)} a {clock(item.ends)}, "
                          f"{_names(item.weekdays)}" + "".join(f", {part}" for part in way))  # fmt: skip
         values = [f"{name} {getattr(routine, key)}" for name, key in ADJUSTMENTS.items()]
@@ -179,11 +193,18 @@ class ScheduleTools:
         for step in range(max(1, min(14, int(dias)))):
             day = first + timedelta(days=step)
             lines.append(f"{format_day(day).capitalize()} ({day.isoformat()}){', em pausa' if schedule.paused(day) else ''}:")
+            if (step == 0 or not day.weekday()) and (special := schedule.special(day)):
+                lines.append(f"- esta semana é diferente das outras: {', '.join(special)}")
+            lines += [f"- {title}: não tem {other}" for title, other in schedule.days_off(day)]
+            for one in schedule.either(day):
+                if day in one.days:
+                    chosen = format_day(one.chosen) if one.chosen else "não tem"
+                    lines.append(f"- {one.item.title}, um dia ou outro, nesta semana: {chosen}")
             for item in schedule.agenda(day):
                 state = " [feito]" if item.done_at else " [pulado]" if item.skipped_at else ""
                 lines.append(f"- [{item.mark}] {clock(item.start)}, {item.minutes} min: {schedule.title_of(item)}{state}")
         lines.append("Sequências:")
-        lines += [f"- {item.title}: {item.count} dias, recorde {item.best}, {STATES[item.today]}, pede {_names(item.rule.weekdays)}, perdoa {item.rule.grace} por semana" for item in schedule.streaks()]
+        lines += [f"- {item.title}: {item.count} dias, recorde {item.best}, {STATES[item.today]}, pede {_names(item.rule.weekdays)}, perdoa {item.rule.grace} por semana" + (f", falta compensar {item.owed} até domingo" if item.owed else "") for item in schedule.streaks()]
         return "\n".join(lines)
 
     def guardar_rotina(
@@ -191,6 +212,7 @@ class ScheduleTools:
     ) -> str:
         schedule = self.services.schedule_service
         names = {"nome": "title", "comeca": "starts", "termina": "ends", "se_arrumar": "ready", "ida": "going", "volta": "coming"}
+        names |= {"folga_depois": "spare", "horario_varia": "loose", "sem_estudo_depois": "closes", "a_cada_semanas": "every", "desde": "since"}
         fresh, changed = [], []
         for item in (compromissos or [])[:MOST]:
             values = {"kind": _kind(item.get("tipo", ""))} | {names[key]: value for key, value in item.items() if key in names}
@@ -198,6 +220,13 @@ class ScheduleTools:
                 values["weekdays"] = _weekdays(item["dias"])
             if "revisar_cartoes" in item:
                 values["light"] = item["revisar_cartoes"]
+            if "um_so_dia" in item:
+                values["usual"] = int(_weekdays([item["um_so_dia"]])) if item["um_so_dia"] else -1
+            if "no_lugar_de" in item:
+                other = item["no_lugar_de"] and _one(schedule.items(), item["no_lugar_de"], "O compromisso", lambda one: one.title)
+                values["cancels"] = other.mark if other else ""
+            if item.get("folga"):
+                values = {"title": "Folga"} | values | {"starts": 0, "ends": 0}
             if item.get("id"):
                 changed.append((values, schedule.item(int(item["id"])).id))
             else:
@@ -305,7 +334,7 @@ class ScheduleTools:
         return f"{title}: {'pulado' if acao == 'pular' else 'de volta ao cronograma'}."
 
     def mudar_dia(
-        self, dia: str, compromisso: str, comeca: str = "", termina: str = "", nao_tem: bool = False, voltar: bool = False
+        self, dia: str, compromisso: str, comeca: str = "", termina: str = "", nao_tem: bool = False, voltar: bool = False, e_neste_dia: bool = False
     ) -> str:
         schedule, day = self.services.schedule_service, _day(dia)
         here = [part.item for part in schedule.day_items(day)] + schedule.called_off(day) + schedule.items()
@@ -315,12 +344,22 @@ class ScheduleTools:
             if not changed:
                 raise ValidationError(f"Nada mudou em “{compromisso}” nesse dia.")
             return _told(schedule.undo_date(changed.id), f"{changed.title}: como sempre.")
+        one = next((one for one in schedule.either(day) if item and one.item.mark in (item.mark, item.replaces) and day in one.days), None)
+        if e_neste_dia and not one:
+            raise ValidationError(f"“{compromisso}” não cai em um dia ou outro, ou não nesse dia.")
+        if one and (e_neste_dia or nao_tem):
+            said = f"é {format_day(day)}" if e_neste_dia else "não tem"
+            return _told(schedule.choose(one.item.id, day, e_neste_dia), f"{one.item.title}: nesta semana {said}.")
         if nao_tem:
             if not item:
                 raise ValidationError(f"“{compromisso}” não está na rotina. Confira com ver_cronograma.")
             if item.day and not item.replaces:
                 return _told(schedule.undo_date(item.id), f"{item.title}: não está mais nesse dia.")
             return _told(schedule.change_date(item.id, day), f"{item.title}: nesse dia não tem.")
+        if item and termina and not comeca:
+            if day == local_today() and any(one.item.id == item.id for one in schedule.began_today()):
+                return _told(schedule.leave_late(item.id, termina), f"{item.title}: até {termina} hoje.")
+            comeca = clock(item.starts)
         if not comeca:
             raise ValidationError("Diga a que horas começa.")
         if item and (not item.day or item.replaces):
@@ -349,12 +388,12 @@ class ScheduleTools:
 
     def configurar_sequencia(
         self, sequencia: str, dias: list[str] | None = None, seguir_cronograma: bool = False, perdoa: int | None = None,
-        minimo: int | None = None, mostrar: bool | None = None,
+        minimo: int | None = None, mostrar: bool | None = None, compensa: bool | None = None,
     ) -> str:  # fmt: skip
         schedule = self.services.schedule_service
         item = _one(schedule.streaks(hidden=True), sequencia, "A sequência", lambda one: one.title)
         schedule.set_streak(
-            item.key, weekdays=_weekdays(dias) if dias else None, follows=seguir_cronograma, grace=perdoa, minutes=minimo, active=mostrar
+            item.key, weekdays=_weekdays(dias) if dias else None, follows=seguir_cronograma, grace=perdoa, minutes=minimo, active=mostrar, makeup=compensa
         )
         now = next(one for one in schedule.streaks(hidden=True) if one.key == item.key)
         return f"{now.title}: {now.count} dias, pede {_names(now.rule.weekdays)}, perdoa {now.rule.grace} por semana."
