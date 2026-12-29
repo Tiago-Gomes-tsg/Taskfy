@@ -7,6 +7,7 @@ Esta é a lista completa. O resumo e a instalação estão no [README](../README
 **Tarefas**
 - Criação em uma linha: `Pagar luz amanhã 18h #casa !alta todo mês` já preenche prazo, categoria, prioridade e repetição.
 - Lista, Kanban com arrastar e soltar, Tabela e Calendário mensal.
+- Listas na ordem da hora de fazer, no computador e no celular. Dá para trocar a ordem, filtrar por situação, categoria e prioridade e buscar também nas anotações. No celular, as tarefas abertas vêm separadas por dia: atrasadas, hoje, amanhã, próximos dias, mais adiante e sem prazo.
 - Subtarefas, notas, imagens, modelos, repetição e lixeira. Concluir, arquivar e mover para a lixeira podem ser desfeitos.
 - Avisos de prazo, no computador e no celular. No celular eles chegam com o aplicativo fechado, sem internet e com o computador desligado, e avisam também o começo de cada estudo, o foguinho que falta e o fim do foco. A antecedência é sua em cada aparelho, e um botão testa se o Android está deixando avisar.
 - Dois widgets para a tela inicial do celular: **Meu dia**, com o que vem agora e as tarefas de hoje, e **Foguinhos**, com os dias seguidos e se falta o de hoje. Um toque abre a tela certa. Em **Mais**, **Widgets**, um botão põe cada um.

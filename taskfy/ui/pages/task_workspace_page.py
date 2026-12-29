@@ -20,9 +20,10 @@ from taskfy.ui.pages.table_page import TableView
 
 MODES = [("list", "Lista", "list"), ("kanban", "Kanban", "kanban"), ("table", "Tabela", "table")]
 OPEN = "open"
+SORT_SETTING = "tasks.sort"
 SORTS = [
+    ("due", "Horário"),
     ("priority_smart", "Prioridade inteligente"),
-    ("due", "Prazo"),
     ("priority", "Nível de prioridade"),
     ("title", "Ordem alfabética"),
     ("created", "Criação recente"),
@@ -65,8 +66,13 @@ class TaskWorkspacePage(QWidget):
         self.category_filter = QComboBox()
         self.category_filter.setMaximumWidth(190)
         self.sort_filter = QComboBox()
+        self.sort_filter.setAccessibleName("Ordem")
         for value, text in SORTS:
             self.sort_filter.addItem(text, value)
+        self.sort_filter.setCurrentIndex(max(0, self.sort_filter.findData(self.services.settings_service.get(SORT_SETTING))))
+        self.sort_filter.activated.connect(
+            lambda _index: self.services.settings_service.set(SORT_SETTING, self.sort_filter.currentData())
+        )
         for combo in (self.status_filter, self.category_filter, self.sort_filter):
             combo.currentIndexChanged.connect(lambda _index: self._show_tasks())
         filters = row(self.search_input, self.status_filter, self.category_filter, self.sort_filter)

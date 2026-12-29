@@ -8,7 +8,7 @@ import * as financas from './financas.js'
 import * as conta from './google.js'
 import * as persona from './persona.js'
 import * as regras from './regras.js'
-import { addDays, dayKey, daysBetween } from './tempo.js'
+import { addDays, dayKey, daysBetween, whenOf } from './tempo.js'
 import trilha from './trilha.json' with { type: 'json' }
 
 const HOUR = 3600_000
@@ -82,9 +82,10 @@ function tasksLine(now) {
   const today = open.filter(([, due]) => due >= now && daysBetween(now, due) === 0)
   if (!late.length && !today.length) return 'Nenhuma tarefa vence hoje.'
   if (!today.length) return `Nada vence hoje, mas você tem ${count(late.length, 'tarefa atrasada', 'tarefas atrasadas')}. Comece por ${quoted(late[0][0].title)}.`
-  const [first, due] = today[0]
+  const [first] = today.find(([task]) => whenOf(task) >= now) ?? today[0]
+  const due = whenOf(first)
   const wholeDay = due.getHours() === 23 && due.getMinutes() === 59
-  const which = today.length === 1 && !late.length ? 'É' : 'A primeira de hoje é'
+  const which = today.length === 1 && !late.length ? 'É' : first === today[0][0] ? 'A primeira de hoje é' : 'A próxima é'
   return `Você tem ${count(today.length, 'tarefa', 'tarefas')} para hoje${late.length ? ` e ${count(late.length, 'atrasada', 'atrasadas')}` : ''}. `
     + `${which} ${quoted(first.title)}${wholeDay ? '' : `, às ${two(due.getHours())}:${two(due.getMinutes())}`}.`
 }

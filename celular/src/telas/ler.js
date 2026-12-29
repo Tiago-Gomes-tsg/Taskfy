@@ -5,7 +5,8 @@ import { completeUrl, secret, setSecret } from '../internet.js'
 import { byName } from '../ordem.js'
 import { ponte } from '../ponte.js'
 import ready from '../sugestoes.json'
-import { button, confirm, count, cover, empty, field, h, iconButton, input, row, sheet, toast } from '../tela.js'
+import { button, confirm, count, cover, empty, field, h, icon, iconButton, input, row, sheet, toast } from '../tela.js'
+import { show as showFiles } from './arquivos.js'
 
 export const [tab, still] = ['mais', true]
 // As páginas abertas de cada repositório. O endereço da tela leva só o número delas.
@@ -43,6 +44,8 @@ async function renderHome(place) {
     place.append(h('h2', { class: 'secao' }, 'Continuar lendo'), h('div', { class: 'lista' }, going.map((item) =>
       row({ name: 'book', title: item.title, detail: item.detail, onclick: () => { location.hash = `#/leitor/${item.key}` } }))))
   }
+  const mine = [...files.values()].filter((item) => item.kind === 'book').length
+  if (mine) place.append(h('div', { class: 'lista' }, row({ name: 'book', title: 'Meus livros', detail: count(mine, 'livro', 'livros'), end: icon('right', 20), onclick: () => showFiles('book') })))
   const all = dados.list('repository').sort((a, b) => byName(a.name, b.name))
   const present = new Set(all.map((item) => item.url))
   if (all.length) {

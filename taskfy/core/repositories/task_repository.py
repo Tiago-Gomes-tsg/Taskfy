@@ -29,6 +29,15 @@ LEFT JOIN books b ON b.id = tbl.book_id
 """
 
 
+_DUE = "COALESCE(t.due_datetime, t.end_datetime)"
+# When a task is to be done, the same rule as when_of in time_utils.py: a task for the whole day (23:59) that has a time to
+# begin on that day is at that time.
+WHEN = (
+    f"datetime(CASE WHEN strftime('%H:%M', {_DUE}, 'localtime') = '23:59' "
+    f"AND date(t.start_datetime, 'localtime') = date({_DUE}, 'localtime') THEN t.start_datetime ELSE {_DUE} END)"
+)
+
+
 class TaskRepository(BaseRepository):
     def list_tasks(
         self,
@@ -73,20 +82,20 @@ class TaskRepository(BaseRepository):
                 "WHEN 'done' THEN 3 "
                 "ELSE 4 END ASC, "
                 "COALESCE(p.weight, -1) DESC, "
-                "COALESCE(t.due_datetime, t.end_datetime) IS NULL ASC, "
-                "datetime(COALESCE(t.due_datetime, t.end_datetime)) ASC, "
+                f"{WHEN} IS NULL ASC, "
+                f"{WHEN} ASC, "
                 "t.created_at ASC"
             ),
             "priority": (
                 "COALESCE(p.weight, -1) DESC, "
-                "COALESCE(t.due_datetime, t.end_datetime) IS NULL ASC, "
-                "datetime(COALESCE(t.due_datetime, t.end_datetime)) ASC, "
+                f"{WHEN} IS NULL ASC, "
+                f"{WHEN} ASC, "
                 "t.created_at ASC"
             ),
             "due": (
-                "COALESCE(t.due_datetime, t.end_datetime) IS NULL ASC, "
-                "datetime(COALESCE(t.due_datetime, t.end_datetime)) ASC, "
-                "COALESCE(p.weight, -1) DESC"
+                f"{WHEN} IS NULL ASC, "
+                f"{WHEN} ASC, "
+                "COALESCE(p.weight, -1) DESC, t.created_at DESC"
             ),
             "created": "t.created_at DESC",
             "created_oldest": "t.created_at ASC",
@@ -247,10 +256,9 @@ class TaskRepository(BaseRepository):
         with self.scope() as connection:
             rows = connection.execute(
                 TASK_SELECT
-                + """
+                + f"""
                 WHERE t.deleted_at IS NULL AND t.status NOT IN ('done', 'archived')
-                ORDER BY COALESCE(t.due_datetime, t.end_datetime) IS NULL ASC,
-                    datetime(COALESCE(t.due_datetime, t.end_datetime)) ASC,
+                ORDER BY {WHEN} IS NULL ASC, {WHEN} ASC,
                     COALESCE(p.weight, -1) DESC, t.id ASC
                 LIMIT ?
                 """,

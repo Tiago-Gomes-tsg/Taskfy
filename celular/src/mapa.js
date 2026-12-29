@@ -115,17 +115,11 @@ const rgb = (color) => [1, 3, 5].map((at) => parseInt(color.slice(at, at + 2), 1
 const mixed = (one, other, part) => one.map((value, index) => Math.round(value + (other[index] - value) * part))
 const paint = (color, alpha = 1) => `rgb(${color.join(' ')} / ${alpha})`
 
-/** As cores do tema. O fundo clareia nos temas escuros, para o mapa se destacar sem cansar a vista. */
+/** As cores do tema. O fundo é o da própria página. */
 function look() {
   const style = getComputedStyle(document.documentElement)
-  const [text, muted, primary, accent, surface, back, line] = ['text', 'muted', 'primary', 'accent', 'surface-3', 'surface-2', 'line'].map((name) => rgb(style.getPropertyValue(`--${name}`).trim()))
-  const light = ([r, g, b]) => 0.299 * r + 0.587 * g + 0.114 * b
-  const ground = (least) => {
-    let color = surface
-    for (let part = 1; part < 13 && light(text) > 128 && light(color) < least; part += 1) color = mixed(surface, text, part * 0.03)
-    return color
-  }
-  return { text, primary, accent, back, line, links: mixed(text, muted, 0.4), near: ground(82), far: ground(62) }
+  const [text, muted, primary, accent, back, line] = ['text', 'muted', 'primary', 'accent', 'surface-2', 'line'].map((name) => rgb(style.getPropertyValue(`--${name}`).trim()))
+  return { text, primary, accent, back, line, links: mixed(text, muted, 0.4) }
 }
 
 // Onde a pessoa deixou a vista. Fica aqui porque a tela pode ser desenhada de novo a qualquer mudança.
@@ -278,11 +272,7 @@ export function show(canvas, drawing, state, { special, name, choose, save }) {
 
   function drawGround() {
     const [x, y] = middle()
-    const light = pen.createRadialGradient(x, y, 0, x, y, Math.max(wide, high) * 0.62)
-    light.addColorStop(0, paint(colors.near))
-    light.addColorStop(1, paint(colors.far))
-    pen.fillStyle = light
-    pen.fillRect(0, 0, wide, high)
+    pen.clearRect(0, 0, wide, high)
     if (!state.deep) {
       let gap = 42 * view.zoom
       while (gap < 30) gap *= 2

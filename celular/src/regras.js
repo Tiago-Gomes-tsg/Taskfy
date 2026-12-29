@@ -1,28 +1,57 @@
 // O que acontece com tarefas e cartões. Segue task_service.py, flashcard_service.py e study.py.
 import * as dados from './dados.js'
-import { newest } from './ordem.js'
+import { byName, newest } from './ordem.js'
 import { fold } from './adicionar.js'
-import { addDays, dayKey, endOfDay, localIso, nextOccurrence, parse } from './tempo.js'
+import { addDays, dayKey, daysBetween, endOfDay, localIso, nextOccurrence, parse, whenOf } from './tempo.js'
 
 export const visible = (task) => !task.deleted_at && task.status !== 'archived'
 export const dueOf = (task) => parse(task.due_datetime || task.end_datetime)
 
-export function tasks({ search = '', done = false } = {}) {
+export const isOpen = (task) => !['done', 'archived'].includes(task.status)
+const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+const URGENCY = ['in_progress', 'todo', 'paused', 'done', 'archived']
+/** As mesmas ordens de task_repository.py. */
+export const SORTS = {
+  due: 'Horário', priority_smart: 'Prioridade inteligente', priority: 'Nível de prioridade', title: 'Ordem alfabética',
+  created: 'Criação recente', created_oldest: 'Criação antiga', updated: 'Atualização',
+}
+
+/** As tarefas que não estão na lixeira. status é uma situação, "all" para todas ou vazio para as abertas (ou as feitas, com done). */
+export function tasks({ search = '', done = false, status = '', category = '', priority = '', sort = 'due' } = {}) {
   const weights = new Map(dados.list('priority').map((item) => [item.uid, item.weight]))
+  const weight = (task) => weights.get(task.priority_id) ?? -1
   const words = fold(search).split(/\s+/).filter(Boolean)
-  return dados
-    .list('task')
-    .filter((task) => visible(task) && (task.status === 'done') === done)
-    .filter((task) => !words.length || words.every((word) => fold(`${task.title} ${task.description ?? ''}`).includes(word)))
-    .map((task) => [task, done ? 0 : (dueOf(task)?.getTime() ?? Infinity)])
-    .sort(([a, dueA], [b, dueB]) =>
-      done
-        ? newest(a.completed_at, b.completed_at)
-        : (dueA === dueB ? 0 : dueA - dueB) ||
-          (weights.get(b.priority_id) ?? 0) - (weights.get(a.priority_id) ?? 0) ||
-          newest(b.created_at, a.created_at),
-    )
-    .map(([task]) => task)
+  const wanted = (task) => (status === 'all' ? !task.deleted_at : status ? !task.deleted_at && task.status === status : visible(task) && (task.status === 'done') === done)
+  const found = dados.list('task')
+    .filter((task) => wanted(task) && (!category || task.category_id === category) && (!priority || task.priority_id === priority))
+    .filter((task) => !words.length || words.every((word) => fold(`${task.title} ${task.description ?? ''} ${task.notes ?? ''}`).includes(word)))
+  if ((done || status === 'done') && sort === 'due') return found.sort((a, b) => newest(a.completed_at, b.completed_at))
+  const moments = new Map(found.map((task) => [task, whenOf(task)?.getTime() ?? Infinity]))
+  const time = (a, b) => (moments.get(a) === moments.get(b) ? 0 : moments.get(a) - moments.get(b))
+  const heavy = (a, b) => weight(b) - weight(a)
+  const older = (a, b) => byText(a.created_at, b.created_at)
+  return found.sort({
+    due: (a, b) => time(a, b) || heavy(a, b) || older(b, a),
+    priority_smart: (a, b) => URGENCY.indexOf(a.status) - URGENCY.indexOf(b.status) || heavy(a, b) || time(a, b) || older(a, b),
+    priority: (a, b) => heavy(a, b) || time(a, b) || older(a, b),
+    title: (a, b) => byName(a.title, b.title),
+    created: (a, b) => older(b, a),
+    created_oldest: older,
+    updated: (a, b) => byText(b.updated_at, a.updated_at),
+  }[sort] ?? ((a, b) => time(a, b)))
+}
+
+/** Separa por dia o que já está em ordem de horário. */
+export function byDay(list, now = new Date()) {
+  const names = ['Atrasadas', 'Hoje', 'Amanhã', 'Próximos 7 dias', 'Mais adiante', 'Sem prazo']
+  const groups = Map.groupBy(list, (task) => {
+    const due = dueOf(task)
+    if (!due) return 'Sem prazo'
+    if (due < now) return 'Atrasadas'
+    const days = daysBetween(now, due)
+    return names[days < 2 ? days + 1 : days < 8 ? 3 : 4]
+  })
+  return names.filter((name) => groups.has(name)).map((name) => [name, groups.get(name)])
 }
 
 export const EMPTY_TASK = {
@@ -36,7 +65,7 @@ export const newTask = (fields) => dados.save(null, 'task', { ...EMPTY_TASK, ...
 /** Conclui a tarefa. Se ela se repete, cria a próxima, e a repetição passa para ela. */
 export async function complete(uid, now = new Date()) {
   const { uid: _uid, ...task } = dados.find(uid)
-  const changes = [[uid, 'task', { status: 'done', completed_at: dados.utcNow() }]]
+  const changes = [[uid, 'task', { status: 'done', completed_at: dados.utcNow(), archived_at: null }]]
   const due = dueOf(task)
   const next = task.recurrence_rule ? nextOccurrence(due ?? endOfDay(now), task.recurrence_rule, now) : null
   if (next) {
@@ -44,7 +73,7 @@ export async function complete(uid, now = new Date()) {
     const start = parse(task.start_datetime)
     const stamp = dados.utcNow()
     changes.push([null, 'task', {
-      ...task, created_at: stamp, updated_at: stamp, status: 'todo', actual_minutes: 0, completed_at: null,
+      ...task, created_at: stamp, updated_at: stamp, status: 'todo', actual_minutes: 0, completed_at: null, archived_at: null,
       due_type: 'datetime', due_datetime: localIso(next), end_datetime: null,
       start_datetime: start && due ? localIso(new Date(next - (due - start))) : null,
       subtasks: (task.subtasks ?? []).map(([title]) => [title, 0]),
@@ -53,8 +82,8 @@ export async function complete(uid, now = new Date()) {
   const saved = await dados.saveAll(changes)
   return async () => {
     if (saved[1]) await dados.erase(saved[1])
-    const { status, completed_at, recurrence_rule } = task
-    await dados.save(uid, 'task', { status, completed_at, recurrence_rule })
+    const { status, completed_at, archived_at = null, recurrence_rule } = task
+    await dados.save(uid, 'task', { status, completed_at, archived_at, recurrence_rule })
   }
 }
 
@@ -96,8 +125,8 @@ export const removeDeck = (uid) => dados.erase(...dados.list('card').filter((ite
 
 // Estudo
 
-export const cards = (deck = null) =>
-  dados.list('card').filter((card) => !card.archived_at && (!deck || card.deck_id === deck) && dados.has(card.deck_id))
+export const cards = (deck = null, archived = false) =>
+  dados.list('card').filter((card) => Boolean(card.archived_at) === archived && (!deck || card.deck_id === deck) && dados.has(card.deck_id))
 
 export const dueOnly = (list, now = new Date()) => list.filter((card) => !card.due_at || parse(card.due_at) <= now)
 export const dueCards = (deck = null, now = new Date()) => dueOnly(cards(deck), now)

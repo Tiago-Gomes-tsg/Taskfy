@@ -6,6 +6,8 @@ import { button, card, chips, empty, h, iconButton, input, longList, toast } fro
 export const [title, tab, parent, still] = ['Papel de parede', 'mais', 'mais', true]
 let search = ''
 let monitor = 0
+let kind = ''
+const KINDS = [['', 'Todos'], ['scene', 'Cenas'], ['video', 'Vídeos'], ['web', 'Páginas']]
 
 export function render(place) {
   const root = h('div', {})
@@ -15,6 +17,7 @@ export function render(place) {
     let state = first
     const list = h('div', {})
     const top = h('div', {})
+    const kinds = h('div', {})
     const act = async (action, done, id) => {
       const answer = await ask('POST', 'papeis', { action, id, monitor })
       show(answer)
@@ -38,13 +41,14 @@ export function render(place) {
       draw()
     }
     const draw = () => {
-      const found = state.wallpapers.filter((item) => fold(item.title).includes(fold(search)))
+      const found = state.wallpapers.filter((item) => (!kind || item.kind === kind) && fold(item.title).includes(fold(search)))
+      kinds.replaceChildren(chips('Tipo', KINDS, kind, (key) => { kind = key; draw() }))
       found.sort((a, b) => (b.id === state.used) - (a.id === state.used))
       list.replaceChildren(found.length
         ? longList(found, (item) => tile(item, state, () => act('use', `Em uso: ${item.title}`, item.id)), 'mosaico')
         : empty('image', 'Nada encontrado', search ? 'Nenhum papel de parede tem esse nome.' : 'Os papéis de parede do Wallpaper Engine aparecem aqui.'))
     }
-    root.replaceChildren(top, h('div', { class: 'mb-3' }, input({ type: 'search', placeholder: 'Procurar papel de parede', 'aria-label': 'Procurar papel de parede', value: search, oninput: (event) => { search = event.target.value; draw() } })), list)
+    root.replaceChildren(top, h('div', { class: 'mb-2' }, input({ type: 'search', placeholder: 'Procurar papel de parede', 'aria-label': 'Procurar papel de parede', value: search, oninput: (event) => { search = event.target.value; draw() } })), kinds, list)
     show(first)
   })
 }

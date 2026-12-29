@@ -40,7 +40,8 @@ class Source {
   }
 }
 
-export function parseTask(text, { categories = [], priorities = [], now = new Date() } = {}) {
+/** usual é o dia de quem não disse nenhum, como o escolhido no Calendário. */
+export function parseTask(text, { categories = [], priorities = [], now = new Date(), usual = null } = {}) {
   const source = new Source(text)
   const category = takeNamed(source, '#', categories)
   const priority = takeNamed(source, '!', priorities)
@@ -56,6 +57,7 @@ export function parseTask(text, { categories = [], priorities = [], now = new Da
 
   let day = takeDay(source, now)
   if (!day && ruleDay !== null) day = nextWeekday(now, ruleDay, true)
+  day ??= usual
   const time = takeTime(source)
   const minutes = takeDuration(source)
   let due = null

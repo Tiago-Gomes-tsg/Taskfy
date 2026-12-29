@@ -335,7 +335,7 @@ class ToolBox(MoreTools, GoogleTools, NoteTools, StudyTools, CareTools, Schedule
         return f"Velocidade {tone.speed}%, tom {tone.pitch}, robô {tone.robot}."
 
     def listar_tarefas(self, busca: str = "", situacao: str = "abertas") -> str:
-        tasks = self.services.task_service.list_tasks(search=busca or None, sort_by="priority_smart")
+        tasks = self.services.task_service.list_tasks(search=busca or None, sort_by="due")
         closed = {"done", "archived"}
         if situacao != "todas":
             tasks = [task for task in tasks if (task.status in closed) == (situacao == "concluidas")]

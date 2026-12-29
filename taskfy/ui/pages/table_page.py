@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from taskfy.core.enums import TaskStatus
-from taskfy.core.time_utils import format_absolute, format_duration
+from taskfy.core.time_utils import format_absolute, format_duration, when_of
 from taskfy.ui.components.widgets import button, label, row, run_busy
 
 HEADERS = ["Título", "Status", "Prioridade", "Categoria", "Prazo", "Estimado", "Foco", "Criada em", "Concluída em"]
@@ -82,7 +82,7 @@ class TableView(QWidget):
         self.table.setRowCount(len(tasks))
         order = [status.value for status in TaskStatus]
         for index, task in enumerate(tasks):
-            due = task.due_datetime or task.end_datetime or ""
+            due = when_of(task) or ""
             minutes, focus = task.estimated_minutes or 0, task.actual_minutes or 0
             cells = [
                 (task.title, task.title.casefold()),

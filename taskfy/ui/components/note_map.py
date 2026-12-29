@@ -142,16 +142,6 @@ def mixed(one: str, other: str, part: float) -> QColor:
     return QColor(*(round(x + (y - x) * part) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3], strict=True)))
 
 
-def ground(least: int) -> QColor:
-    """The surface of the theme, lighter in the dark ones until it has this much light, from 0 to 255."""
-    color = mixed("surface_3", "surface_3", 0)
-    for part in range(1, 13):
-        if theme.is_light() or 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue() >= least:
-            break
-        color = mixed("surface_3", "text", part * 0.03)
-    return color
-
-
 class NoteMap(QWidget):
     note_chosen = Signal(str)
     arranged = Signal()  # The person moved a point, or chose the plane or the globe.
@@ -408,16 +398,12 @@ class NoteMap(QWidget):
         return strength * (0.3 if faded else 1.0)
 
     def _paint_ground(self, painter: QPainter) -> None:
-        """Lighter than the page, so that the map stands out without tiring the eyes."""
+        """The edge and the grid. The color behind them is the one of the page."""
         middle = QPointF(*self._middle())
-        light = QRadialGradient(middle, max(self.width(), self.height()) * 0.62)
-        light.setColorAt(0, ground(82))
-        light.setColorAt(1, ground(62))
-        painter.setBrush(light)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(QColor(theme.color("line")), 1))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
         grid = QColor(theme.color("text"))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
         if self.deep:
             self._paint_globe(painter, middle, grid)
             return
@@ -520,7 +506,7 @@ class NoteMap(QWidget):
             names[index] = metrics.elidedText(self.notes[index].name, Qt.TextElideMode.ElideRight, 190)
             wanted.append((index, *seen[index, :2].tolist(), float(sizes[index]), metrics.horizontalAdvance(names[index]) + 10.0))
         places = place_names(wanted, np.column_stack([seen[:, :2], sizes]), self._sides, metrics.height() + 2, (self.width(), self.height()), (bright or set()) | current)
-        back, text = mixed("surface_3", "surface_2", 1.0), QColor(theme.color("text"))
+        back, text = QColor(theme.color("surface_2")), QColor(theme.color("text"))
         for index, (left, top) in places.items():
             strength = 1.0 if bright else self._strength(seen[index, 2], False)
             box = QRectF(left, top, next(item[4] for item in wanted if item[0] == index), metrics.height() + 2)

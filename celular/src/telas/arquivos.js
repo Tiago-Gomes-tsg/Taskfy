@@ -14,7 +14,15 @@ export const actions = () => [
 ]
 const KINDS = { book: ['Livros', 'book'], music: ['Músicas', 'music'], video: ['Vídeos', 'play'], image: ['Imagens', 'image'], document: ['Documentos', 'copy'], other: ['Outros', 'folder'] }
 let kind = 'all'
+let device = ''
+let order = 'name'
 let search = ''
+const ORDERS = { name: 'Nome', large: 'Maior primeiro', small: 'Menor primeiro' }
+/** Abre a lista já em um tipo, como os livros a partir de Leitura. */
+export function show(wanted) {
+  kind = wanted
+  location.hash = '#/arquivos'
+}
 
 /** Escolhe o que fica sempre copiado aqui, para abrir com os outros aparelhos desligados. */
 function keep() {
@@ -74,14 +82,16 @@ export async function render(place) {
   const list = h('div', {})
   const draw = () => {
     const words = fold(search).split(/\s+/).filter(Boolean)
-    const found = items.filter((item) => (kind === 'all' || (kind === 'here' ? conexao.isHere(item) : item.kind === kind)) && words.every((word) => fold(item.title).includes(word)))
+    const found = items.filter((item) => (kind === 'all' || item.kind === kind) && (!device || item.copies.some((copy) => copy.device === device)) && words.every((word) => fold(item.title).includes(word)))
+    if (order !== 'name') found.sort((a, b) => (order === 'large' ? b.size - a.size : a.size - b.size))
     list.replaceChildren(found.length
       ? longList(found, (item) => row({
         name: KINDS[item.kind]?.[1] ?? 'folder', title: item.title, detail: `${conexao.places(item).join(' e ')} · ${formatSize(item.size)}`, onclick: () => details(item, items) }))
       : empty('search', 'Nada encontrado', 'Tente outras palavras ou outro tipo de arquivo.'))
   }
   const present = new Set(items.map((item) => item.kind))
-  const choices = [['all', 'Todos'], ['here', 'Neste celular'], ...Object.entries(KINDS).filter(([key]) => present.has(key)).map(([key, [name]]) => [key, name])]
+  if (kind !== 'all' && !present.has(kind)) kind = 'all'
+  const choices = [['all', 'Todos'], ...Object.entries(KINDS).filter(([key]) => present.has(key)).map(([key, [name]]) => [key, name])]
   const pick = (key) => {
     kind = key
     const next = chips('Tipo de arquivo', choices, kind, pick)
@@ -90,7 +100,16 @@ export async function render(place) {
     draw()
   }
   let bar = chips('Tipo de arquivo', choices, kind, pick)
-  place.append(h('div', { class: 'mb-2' }, input({ type: 'search', placeholder: 'Procurar arquivo', 'aria-label': 'Procurar arquivo', value: search, oninput: (event) => { search = event.target.value; draw() } })), bar, list)
+  const where = [['', 'Todos os aparelhos'], ['here', 'Neste celular'], ...conexao.peers().map((peer) => [peer.id, peer.name])]
+  if (!where.some(([key]) => key === device)) device = ''
+  const places = select(where, device)
+  const orders = select(Object.entries(ORDERS), order)
+  places.setAttribute('aria-label', 'Aparelho')
+  orders.setAttribute('aria-label', 'Ordem')
+  places.addEventListener('change', () => { device = places.value; draw() })
+  orders.addEventListener('change', () => { order = orders.value; draw() })
+  place.append(h('div', { class: 'mb-2' }, input({ type: 'search', placeholder: 'Procurar arquivo', 'aria-label': 'Procurar arquivo', value: search, oninput: (event) => { search = event.target.value; draw() } })), bar,
+    h('div', { class: 'd-flex gap-2 mb-3' }, places, orders), list)
   draw()
 }
 

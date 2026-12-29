@@ -422,3 +422,9 @@ th .base-celula { font-weight: 600; }
 .base-filtro { display: grid; gap: 8px; }
 .base-coluna { display: flex; align-items: center; min-height: 48px; padding-inline: 12px 4px; }
 .base-coluna label { display: flex; flex: 1; gap: 12px; align-items: center; min-height: 48px; }
+
+/* O filtro em uso, com o X, e o gráfico de muitos dias. */
+.opcao:has(.icone) { display: inline-flex; flex: none; align-items: center; gap: 8px; }
+.semana.longa { gap: 2px; }
+.semana.longa div { position: relative; padding-bottom: 20px; min-width: 0; }
+.semana.longa span { position: absolute; bottom: 0; font-size: .75rem; }

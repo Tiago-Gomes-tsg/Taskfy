@@ -1,7 +1,7 @@
 import * as regras from '../regras.js'
 import { empty, h, iconButton } from '../tela.js'
 import { addDays, dayKey, formatDay } from '../tempo.js'
-import { taskList } from './tarefas.js'
+import { quickAdd, taskList } from './tarefas.js'
 
 export const [title, tab, parent] = ['Calendário', 'mais', 'mais']
 // Pronto uma vez só: montar o formato de novo para cada dia deixava o mês lento.
@@ -10,7 +10,7 @@ let chosen = new Date()
 let month = new Date()
 
 export function render(place) {
-  const byDay = Map.groupBy(regras.tasks().concat(regras.tasks({ done: true })).filter(regras.dueOf), (task) => dayKey(regras.dueOf(task)))
+  const byDay = Map.groupBy(regras.tasks({ status: 'all' }).filter((task) => task.status !== 'archived' && regras.dueOf(task)), (task) => dayKey(regras.dueOf(task)))
   const draw = () => {
     const first = new Date(month.getFullYear(), month.getMonth(), 1)
     const start = addDays(first, -((first.getDay() + 6) % 7))
@@ -31,6 +31,7 @@ export function render(place) {
       h('div', { class: 'd-flex align-items-center' }, iconButton('Mês anterior', 'left', move(-1)), h('h2', { class: 'flex-fill text-center m-0', 'aria-live': 'polite' }, name), iconButton('Próximo mês', 'right', move(1))),
       h('div', { class: 'mes mb-3' }, ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'].map((text) => h('span', {}, text)), days),
       h('h2', { class: 'secao' }, formatDay(chosen).replace(/^./, (letter) => letter.toUpperCase())),
+      quickAdd(chosen),
       tasks.length ? taskList(tasks) : empty('calendar', 'Dia livre', 'Nenhuma tarefa tem prazo neste dia.'))
   }
   draw()

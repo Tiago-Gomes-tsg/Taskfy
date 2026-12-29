@@ -6,40 +6,75 @@ import { RECURRENCE, dayKey, endOfDay, formatDue, formatMoment, localIso } from 
 
 export const title = 'Tarefas'
 export const STATUS = { todo: 'A fazer', in_progress: 'Em andamento', paused: 'Pausada', done: 'Concluída', archived: 'Arquivada' }
-const FILTERS = [['open', 'Abertas'], ['in_progress', 'Em andamento'], ['late', 'Atrasadas'], ['done', 'Concluídas']]
+const FILTERS = [['open', 'Abertas'], ['today', 'Hoje'], ['late', 'Atrasadas'], ['in_progress', 'Em andamento'], ['paused', 'Pausadas'], ['done', 'Concluídas'], ['archived', 'Arquivadas'], ['all', 'Todas']]
 let filter = 'open'
 let search = ''
+const only = { category: '', priority: '' }
+const KINDS = { category: 'Todas as categorias', priority: 'Todas as prioridades' }
+const sortNow = () => { const sort = dados.get('tasksSort'); return Object.hasOwn(regras.SORTS, sort) ? sort : 'due' }
 
 export function render(place) {
   const list = h('div', {})
+  const chosen = h('div', {})
   const draw = () => {
     const now = new Date()
-    let found = regras.tasks({ search, done: filter === 'done' })
+    for (const kind of Object.keys(KINDS)) if (!dados.has(only[kind])) only[kind] = ''
+    const sort = sortNow()
+    let found = regras.tasks({ search, sort, ...only, status: ['open', 'today', 'late'].includes(filter) ? '' : filter })
     if (filter === 'late') found = found.filter((task) => regras.dueOf(task) && regras.dueOf(task) < now)
-    if (filter === 'in_progress') found = found.filter((task) => task.status === 'in_progress')
-    list.replaceChildren(found.length ? taskList(found) : empty('tasks', 'Nada por aqui',
-      search ? 'Nenhuma tarefa tem essas palavras.' : 'As tarefas deste filtro aparecem aqui.'))
+    if (filter === 'today') found = found.filter((task) => regras.dueOf(task) && dayKey(regras.dueOf(task)) === dayKey(now))
+    const parts = sort === 'due' && filter === 'open' ? regras.byDay(found, now) : [['', found]]
+    list.replaceChildren(...(found.length
+      ? parts.flatMap(([name, tasks]) => [name && h('h2', { class: 'secao' }, `${name} `, h('span', { class: 'text-secondary fw-normal' }, String(tasks.length))), taskList(tasks)]).filter(Boolean)
+      : [empty('tasks', 'Nada por aqui', search || only.category || only.priority ? 'Mude a busca ou os filtros para ver outras tarefas.' : 'As tarefas deste filtro aparecem aqui.')]))
+    showChosen(sort)
+  }
+  /** O que está filtrando fica à vista, e um toque tira. */
+  const showChosen = (sort) => {
+    const off = (text, label, run) => h('button', { type: 'button', class: 'opcao filtro', 'aria-label': label, onclick: async () => { await run(); draw() } }, text, icon('close', 16))
+    const items = [
+      ...Object.keys(only).filter((kind) => only[kind]).map((kind) => off(dados.find(only[kind]).name, `Tirar o filtro ${dados.find(only[kind]).name}`, () => { only[kind] = '' })),
+      sort !== 'due' && off(regras.SORTS[sort], 'Voltar para a ordem de horário', () => dados.set('tasksSort', 'due')),
+    ].filter(Boolean)
+    chosen.replaceChildren(...(items.length ? [h('div', { class: 'opcoes', role: 'group', 'aria-label': 'Filtros em uso' }, items)] : []))
+  }
+  const refine = () => {
+    const order = select(Object.entries(regras.SORTS), sortNow())
+    const controls = Object.fromEntries(Object.entries(KINDS).map(([kind, all]) => [kind, select([['', all], ...labels(kind)], only[kind])]))
+    const apply = async () => {
+      for (const kind of Object.keys(only)) only[kind] = controls[kind].value
+      await dados.set('tasksSort', order.value)
+      panel.close()
+      draw()
+    }
+    const panel = sheet('Filtrar e ordenar', h('form', { onsubmit: apply }, field('Ordem', order, 'Horário mostra primeiro o que vem antes, separado por dia.'),
+      field('Categoria', controls.category), field('Prioridade', controls.priority),
+      h('div', { class: 'acoes' }, button('Limpar', () => { order.value = 'due'; controls.category.value = controls.priority.value = ''; return apply() }), h('button', { class: 'btn btn-primary' }, 'Ver tarefas'))))
   }
   const pick = (key) => {
     filter = key
     const next = options()
+    const { scrollLeft } = bar
     bar.replaceWith(next)
+    next.scrollLeft = scrollLeft
     bar = next
     draw()
   }
   const options = () => chips('Filtrar tarefas', FILTERS, filter, pick)
   let bar = options()
-  const searching = input({ type: 'search', placeholder: 'Procurar tarefa', 'aria-label': 'Procurar tarefa', value: search,
+  const searching = input({ type: 'search', placeholder: 'Título, descrição ou anotações', 'aria-label': 'Procurar tarefa', value: search,
     oninput: (event) => { search = event.target.value; draw() } })
   draw()
-  place.append(quickAdd(), h('div', { class: 'mb-2' }, searching), bar, list)
+  place.append(quickAdd(), h('div', { class: 'rapida mb-2' }, searching, iconButton('Filtrar e ordenar', 'filter', refine)), bar, chosen, list)
 }
 
-/** Campo que entende "Pagar luz amanhã 18h #casa !alta". */
-export function quickAdd() {
-  const read = () => parseTask(text.value, { categories: dados.list('category'), priorities: dados.list('priority') })
+const labels = (kind) => dados.list(kind).sort((a, b) => (a.position ?? 0) - (b.position ?? 0)).map((item) => [item.uid, item.name])
+
+/** Campo que entende "Pagar luz amanhã 18h #casa !alta". Com um dia escolhido, o que não disser outro dia fica nele. */
+export function quickAdd(day = null) {
+  const read = () => parseTask(text.value, { categories: dados.list('category'), priorities: dados.list('priority'), usual: day })
   const hint = h('p', { class: 'dica', 'aria-live': 'polite' })
-  const text = input({ placeholder: 'Pagar luz amanhã 18h', 'aria-label': 'Nova tarefa', maxlength: 200, enterkeyhint: 'done', autocomplete: 'off',
+  const text = input({ placeholder: day ? 'Dentista 15h' : 'Pagar luz amanhã 18h', 'aria-label': 'Nova tarefa', maxlength: 200, enterkeyhint: 'done', autocomplete: 'off',
     oninput: () => {
       const task = read()
       hint.textContent = text.value.trim() ? [task.due && formatMoment(task.due), RECURRENCE[task.rule], task.minutes && `${task.minutes} min`, task.category?.name, task.priority?.name].filter(Boolean).join(' · ') : ''
@@ -65,14 +100,15 @@ export const taskList = (tasks) => longList(tasks, taskRow)
 function taskRow(task) {
   const done = task.status === 'done'
   const due = regras.dueOf(task)
-  const late = !done && due && due < new Date()
+  const late = regras.isOpen(task) && due && due < new Date()
   const steps = task.subtasks ?? []
   const details = [
     due && h('span', { class: late ? 'atrasada' : '' }, `${late ? 'Atrasada, ' : ''}${formatDue(task)}`),
     task.recurrence_rule && RECURRENCE[task.recurrence_rule],
     steps.length > 0 && `${steps.filter(([, finished]) => finished).length} de ${steps.length} etapas`,
     dados.find(task.category_id)?.name,
-    task.status === 'in_progress' && STATUS.in_progress,
+    dados.find(task.priority_id)?.name,
+    ['in_progress', 'paused', 'archived'].includes(task.status) && STATUS[task.status],
   ].filter(Boolean).flatMap((item, index) => (index ? [' · ', item] : [item]))
   return h('div', { class: `tarefa${done ? ' feita' : ''}` },
     h('button', { type: 'button', class: 'marcar', role: 'checkbox', 'aria-checked': String(done), 'aria-label': `Concluir ${task.title}`,
@@ -96,7 +132,7 @@ export function edit(uid) {
   if (!task) return
   const due = regras.dueOf(task)
   const wholeDay = due && due.getHours() === 23 && due.getMinutes() === 59
-  const named = (kind, none) => [['', none], ...dados.list(kind).map((item) => [item.uid, item.name])]
+  const named = (kind, none) => [['', none], ...labels(kind)]
   const controls = {
     title: input({ value: task.title, maxlength: 120, required: true }),
     description: textarea({ value: task.description ?? '', maxlength: 2000 }),

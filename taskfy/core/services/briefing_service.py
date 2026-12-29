@@ -15,7 +15,7 @@ from taskfy.core.cyber.lessons import LESSONS
 from taskfy.core.errors import IntegrationUnavailableError, TaskfyError
 from taskfy.core.persona import NAME_SETTING, clean_name
 from taskfy.core.text import fold
-from taskfy.core.time_utils import WEEKDAYS, is_whole_day, local_now, to_local
+from taskfy.core.time_utils import WEEKDAYS, is_whole_day, local_now, to_local, when_of
 from taskfy.integrations.forecast import Forecast
 
 if TYPE_CHECKING:
@@ -187,7 +187,7 @@ class BriefingService:
             if due < now:
                 late.append(task)
             elif due.date() == now.date():
-                today.append((task, due))
+                today.append((task, to_local(when_of(task))))
         if not late and not today:
             return Line("tasks", "Nenhuma tarefa vence hoje.")
         behind = _count(len(late), "atrasada", "atrasadas")
@@ -195,9 +195,9 @@ class BriefingService:
             total = _count(len(late), "tarefa atrasada", "tarefas atrasadas")
             return Line("tasks", f"Nada vence hoje, mas você tem {total}. Comece por {_name(late[0].title)}.")
         text = f"Você tem {_count(len(today), 'tarefa', 'tarefas')} para hoje" + (f" e {behind}" if late else "")
-        first, due = today[0]
+        first, due = next((item for item in today if item[1] >= now), today[0])
         hour = "" if is_whole_day(due) else f", às {due:%H:%M}"
-        which = "É" if len(today) == 1 and not late else "A primeira de hoje é"
+        which = "É" if len(today) == 1 and not late else "A primeira de hoje é" if first is today[0][0] else "A próxima é"
         return Line("tasks", f"{text}. {which} {_name(first.title)}{hour}.")
 
     def _agenda(self, google: GoogleDay | None, now: datetime) -> Line | None:

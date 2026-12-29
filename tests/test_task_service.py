@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import os
+from datetime import datetime, timedelta
+
+import pytest
+
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
 from taskfy.core.errors import ValidationError
+from taskfy.core.time_utils import format_due, local_today
 
 
 def test_task_crud_lifecycle(tmp_path):
@@ -103,3 +109,50 @@ def test_task_priority_sort_and_file_extension_guard(tmp_path):
         assert "Foto de perfil" in str(exc)
     else:
         raise AssertionError("Foto com extensão inválida deveria ser recusada.")
+
+def test_tasks_are_in_the_order_of_the_time_they_show(tmp_path):
+    """The same tasks as in celular/testes/tarefas.test.js."""
+    services = build_services(AppConfig.for_testing(tmp_path))
+    day = local_today() + timedelta(days=3)
+
+    def at(hour, minute=0, ahead=0):
+        return datetime(day.year, day.month, day.day, hour, minute).astimezone() + timedelta(days=ahead)
+
+    def add(title, due=None, start=None, priority=None):
+        fields = {"title": title, "priority_id": priority}
+        if due:
+            fields |= {"due_type": "datetime", "due_datetime": due.isoformat(timespec="seconds")}
+        if start:
+            fields["start_datetime"] = start.isoformat(timespec="seconds")
+        services.task_service.create_task(fields)
+
+    heavy = services.priority_service.list_priorities()[0].id
+    add("Estudo da noite", at(23, 59), at(20))
+    add("Entregar", at(15))
+    add("Estudo da manhã", at(23, 59), at(8))
+    add("Dia inteiro", at(23, 59), priority=heavy)
+    add("Sem prazo")
+    add("Amanhã", at(7, ahead=1))
+    add("Almoço", at(12), priority=heavy)
+    order = ["Estudo da manhã", "Almoço", "Entregar", "Estudo da noite", "Dia inteiro", "Amanhã", "Sem prazo"]
+    found = services.task_service.list_tasks(sort_by="due")
+    assert [task.title for task in found] == order
+    assert format_due(found[0]).endswith("08:00")
+    assert [task.title for task in services.task_service.upcoming(10)] == order
+
+
+def test_task_page_starts_in_the_order_of_time_and_keeps_the_choice(tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PySide6.QtWidgets")
+    from taskfy.ui.pages.task_workspace_page import TaskWorkspacePage
+    from taskfy.ui.task_actions import TaskActions
+
+    _app = widgets.QApplication.instance() or widgets.QApplication([])
+    services = build_services(AppConfig.for_testing(tmp_path))
+    window = widgets.QWidget()
+    actions = TaskActions(services, window)
+    page = TaskWorkspacePage(services, actions, window)
+    assert page.sort_filter.currentData() == "due"
+    page.sort_filter.setCurrentIndex(page.sort_filter.findData("title"))
+    page.sort_filter.activated.emit(page.sort_filter.currentIndex())
+    assert TaskWorkspacePage(services, actions, window).sort_filter.currentData() == "title"

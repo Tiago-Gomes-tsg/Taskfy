@@ -52,7 +52,8 @@ const FORA = {
   notas: 'WIKI LINK TAG splitFront outsideCode isAddress toggleTask nameOf folderOf about all one follow backlinks edges daily FOLDER memoryOn memories',
   patrimonio: 'heldText',
   persona: 'DEFAULT LONGEST heard',
-  regras: 'reopen dueOnly nextInterval reviewsToday sameAnswer choicesFor',
+  // A ordem e os grupos são de quem olha a lista.
+  regras: 'reopen dueOnly nextInterval reviewsToday sameAnswer choicesFor SORTS byDay isOpen',
   resumo: 'home speech',
   taxas: 'stale',
 }

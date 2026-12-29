@@ -86,13 +86,19 @@ def format_moment(value: str | None, *, fallback: str = "", now: datetime | None
     return text if is_whole_day(moment) else f"{text}, {moment:%H:%M}"
 
 
-def format_due(task) -> str:
-    """The date of a task as people see it. One for the whole day that has a time to begin shows that time."""
+def when_of(task) -> str | None:
+    """When a task is to be done. One for the whole day that has a time to begin is at that time.
+
+    The lists show this moment and are in its order: WHEN in task_repository.py is the same rule."""
     due = to_local(task.due_datetime or task.end_datetime)
     begin = to_local(task.start_datetime)
     if due and begin and is_whole_day(due) and begin.date() == due.date():
-        return format_moment(task.start_datetime)
-    return format_moment(task.due_datetime or task.end_datetime)
+        return task.start_datetime
+    return task.due_datetime or task.end_datetime
+
+
+def format_due(task) -> str:
+    return format_moment(when_of(task))
 
 
 def format_absolute(value: str | None) -> str:

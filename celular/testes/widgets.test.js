@@ -60,7 +60,7 @@ test('o Android só recebe quando o que aparece muda', async () => {
 
 test('com escala e com um dia ou outro, cada data mostra a semana dela', async () => {
   const [, monday] = Array.from({ length: 14 }, (_, step) => cronograma.shift(today, step)).filter((day) => cronograma.weekdayOf(day) === 0)
-  const early = new Date(`${today}T00:01`)
+  const early = new Date(`${cronograma.shift(monday, -7)}T00:01`) // Os 14 dias do plano alcançam as duas semanas em qualquer dia do ano.
   const days = async () => new Set((await widgets.plan(early)).items.filter((item) => item.kind === 'study').map((item) => localIso(new Date(item.at)).slice(0, 10)))
   const wednesday = cronograma.shift(monday, 2)
   const thursday = cronograma.shift(monday, 3)

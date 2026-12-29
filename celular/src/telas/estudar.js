@@ -3,16 +3,21 @@ import * as dados from '../dados.js'
 import * as notas from '../notas.js'
 import { byName } from '../ordem.js'
 import * as regras from '../regras.js'
-import { button, card, confirm, count, empty, field, h, iconButton, input, longList, row, sheet, textarea, toast } from '../tela.js'
+import { button, card, chips, confirm, count, empty, field, h, iconButton, input, longList, row, sheet, textarea, toast } from '../tela.js'
 import { formatMoment, parse } from '../tempo.js'
 
-export const title = (uid) => dados.find(uid)?.name ?? 'Estudar'
-export const parent = (uid) => dados.find(uid) && 'estudar'
+const ALL = 'cartoes'
+export const title = (uid) => (uid === ALL ? 'Todos os cartões' : dados.find(uid)?.name ?? 'Estudar')
+export const parent = (uid) => (uid === ALL || dados.find(uid)) && 'estudar'
 export const actions = (uid) => {
   const deck = dados.find(uid)
+  if (uid === ALL) return null
   return deck ? iconButton('Editar baralho', 'edit', () => editDeck(deck)) : iconButton('Novo baralho', 'plus', () => editDeck())
 }
 
+let query = ''
+let shelved = false
+let seen = ''
 const go = (deck, mode) => { location.hash = `#/revisar/${deck}/${mode}` }
 
 export function render(place, uid) {
@@ -29,7 +34,7 @@ export function render(place, uid) {
         button('Escolher a resposta', () => go(target, 'escolher'), { disabled: cards.length < 2 }),
         button('Digitar a resposta', () => go(target, 'digitar')))))
   }
-  if (deck) return renderDeck(place, deck, cards)
+  if (deck || uid === ALL) return renderDeck(place, deck)
   const notebooks = dados.list('notebook').length
   const notes = notas.all().length
   place.append(h('div', { class: 'lista' }, row({
@@ -42,7 +47,7 @@ export function render(place, uid) {
     return void place.append(empty('copy', 'Nenhum baralho', 'Um baralho junta cartões de pergunta e resposta sobre um assunto.', button('Criar baralho', () => editDeck(), { kind: 'primary', icon: 'plus' })))
   }
   const all = Map.groupBy(cards, (item) => item.deck_id)
-  place.append(h('h2', { class: 'secao' }, 'Baralhos'), h('div', { class: 'lista' }, decks.map((item) => {
+  place.append(h('h2', { class: 'secao' }, 'Baralhos'), h('div', { class: 'lista' }, row({ name: 'search', title: 'Todos os cartões', detail: 'Procurar em todos os baralhos', onclick: () => { location.hash = `#/estudar/${ALL}` } }), decks.map((item) => {
     const inside = all.get(item.uid) ?? []
     const waiting = regras.dueOnly(inside).length
     const detail = [count(inside.length, 'cartão', 'cartões'), waiting && `${waiting} para revisar`].filter(Boolean).join(' · ')
@@ -50,12 +55,27 @@ export function render(place, uid) {
   })))
 }
 
-function renderDeck(place, deck, cards) {
-  place.append(button('Novo cartão', () => editCard(deck), { icon: 'plus', class: 'btn btn-secondary w-100 mb-3' }))
-  if (!cards.length) return void place.append(empty('copy', 'Baralho vazio', 'Crie o primeiro cartão com uma pergunta e uma resposta.'))
-  cards.sort((a, b) => byName(a.front, b.front))
-  place.append(longList(cards, (item) =>
-    row({ title: item.front, detail: `${item.back}${parse(item.due_at) > new Date() ? ` · revisar ${formatMoment(item.due_at)}` : ''}`, onclick: () => editCard(deck, item) })))
+/** Os cartões de um baralho, ou de todos, com busca e os arquivados, como deck_panel.py. */
+function renderDeck(place, deck) {
+  if (seen !== (deck?.uid ?? ALL)) [seen, query, shelved] = [deck?.uid ?? ALL, '', false]
+  if (deck) place.append(button('Novo cartão', () => editCard(deck), { icon: 'plus', class: 'btn btn-secondary w-100 mb-3' }))
+  const list = h('div', {})
+  const bar = h('div', {})
+  const draw = () => {
+    const words = fold(query).split(/\s+/).filter(Boolean)
+    const found = regras.cards(deck?.uid, shelved).filter((item) => { const text = fold(`${item.front} ${item.back}`); return words.every((word) => text.includes(word)) })
+    found.sort((a, b) => byName(a.front, b.front))
+    bar.replaceChildren(chips('Quais cartões', [['', 'Em uso'], ['shelved', 'Arquivados']], shelved ? 'shelved' : '', (key) => { shelved = key === 'shelved'; draw() }))
+    if (!found.length) {
+      return list.replaceChildren(words.length ? empty('search', 'Nenhum cartão encontrado', 'Mude a busca.')
+        : shelved ? empty('archive', 'Nada arquivado', 'Os cartões arquivados ficam aqui, fora das revisões.')
+          : empty('copy', deck ? 'Baralho vazio' : 'Nenhum cartão', 'Crie o primeiro cartão com uma pergunta e uma resposta.'))
+    }
+    list.replaceChildren(longList(found, (item) => row({ title: item.front, detail: [item.back, !deck && dados.find(item.deck_id)?.name, !shelved && parse(item.due_at) > new Date() && `revisar ${formatMoment(item.due_at)}`].filter(Boolean).join(' · '),
+      onclick: () => editCard(dados.find(item.deck_id), item) })))
+  }
+  place.append(h('div', { class: 'mb-2' }, input({ type: 'search', value: query, placeholder: 'Procurar nas perguntas e respostas', 'aria-label': 'Procurar cartão', oninput: (event) => { query = event.target.value; draw() } })), bar, list)
+  draw()
 }
 
 function editDeck(deck) {
@@ -101,6 +121,11 @@ function editCard(deck, item) {
     await dados.erase(item.uid)
     panel.close()
   }
+  const shelve = async () => {
+    await dados.save(item.uid, 'card', { archived_at: item.archived_at ? null : dados.utcNow() })
+    panel.close()
+    toast(item.archived_at ? 'O cartão voltou para as revisões.' : 'Cartão arquivado, fora das revisões.')
+  }
   const panel = sheet(item ? 'Cartão' : 'Novo cartão', h('form', { onsubmit: save }, field('Pergunta', front), field('Resposta', back),
-    h('div', { class: 'acoes' }, item && button('Excluir', remove, { kind: 'danger', icon: 'delete' }), h('button', { class: 'btn btn-primary' }, 'Salvar'))))
+    h('div', { class: 'acoes' }, item && button('Excluir', remove, { kind: 'danger', icon: 'delete' }), item && button(item.archived_at ? 'Desarquivar' : 'Arquivar', shelve, { icon: 'archive' }), h('button', { class: 'btn btn-primary' }, 'Salvar'))))
 }

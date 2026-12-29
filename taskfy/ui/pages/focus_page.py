@@ -81,7 +81,7 @@ class FocusPage(QWidget):
         root.addLayout(body, 1)
 
     def refresh(self) -> None:
-        tasks = self.services.task_service.list_tasks(sort_by="priority_smart")
+        tasks = self.services.task_service.list_tasks(sort_by="due")
         titles = {task.id: task.title for task in tasks}
         selected = self.task_combo.currentData()
         self.task_combo.blockSignals(True)
