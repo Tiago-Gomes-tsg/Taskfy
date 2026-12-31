@@ -1,42 +1,59 @@
 from __future__ import annotations
 
 import logging
+import os
 import posixpath
 import re
 import shutil
 import time
 import zipfile
 import zlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from uuid import uuid4
 from xml.etree import ElementTree
 
 from taskfy.core.errors import NotFoundError, ValidationError
 from taskfy.core.file_validation import (
     ALLOWED_BOOK_EXTENSIONS,
-    COMIC_PAGE_EXTENSIONS,
+    COMIC_ARCHIVES,
+    is_far,
     validate_existing_file,
 )
 from taskfy.core.models.entities import Book
 from taskfy.core.repositories.activity_repository import ActivityRepository
 from taskfy.core.repositories.book_repository import BookRepository
+from taskfy.core.services import comic_archive
+from taskfy.core.shelf import CATEGORIES, MANGA, MAX_COLLECTION_LENGTH, category_of
+from taskfy.core.text import fold
 
 # Kinds read as page images. "online" has no file: its path is the address of the pages.
 logger = logging.getLogger(__name__)
 PAGE_KINDS = ("cbz", "online")
-MAX_PAGE_BYTES = 60 * 1024 * 1024
+MAX_PAGE_BYTES = comic_archive.MAX_PAGE_BYTES
 MAX_PART_BYTES = 50 * 1024 * 1024
 MAX_BOOK_BYTES = 400 * 1024 * 1024
 MAX_PDF_PAGES = 5000
 MAX_PDF_SECONDS = 60
+COPY_MARK = re.compile(r"-[0-9a-f]{32}$")
 # Everything that a broken or malicious file makes the readers of the library raise.
 BROKEN = (
     OSError, zipfile.BadZipFile, zlib.error, ElementTree.ParseError, RuntimeError, NotImplementedError, EOFError, KeyError,
     ValueError, LookupError, TypeError,
 )  # fmt: skip
+
+
+@dataclass
+class Imported:
+    """What became of the files of an import."""
+
+    added: list[Book] = field(default_factory=list)
+    already: int = 0
+    failed: list[tuple[str, str]] = field(default_factory=list)  # The name of the file, and why.
+    stopped: bool = False
 
 
 def _read_part(archive: zipfile.ZipFile, name: str) -> bytes:
@@ -65,36 +82,126 @@ class BookService:
         self.pdf_dir = books_dir / "pdfs"
         self.comics_dir = books_dir / "comics"
         self.extracted_dir = books_dir / "extracted"
-        for path in (self.books_dir, self.epub_dir, self.pdf_dir, self.comics_dir, self.extracted_dir):
+        self.arriving_dir = books_dir / "arriving"
+        for path in (self.books_dir, self.epub_dir, self.pdf_dir, self.comics_dir, self.extracted_dir, self.arriving_dir):
             path.mkdir(parents=True, exist_ok=True)
+        for path in self.arriving_dir.iterdir():  # Taskfy was closed in the middle of an import.
+            with suppress(OSError):
+                path.unlink()
         self.sync_library()
 
-    def import_book(self, source: Path, *, copy_file: bool = True) -> Book:
+    def import_book(self, source: Path, *, copy_file: bool = False, collection: str = "") -> Book:
+        """Put a file on the shelf. It is read from where it is, unless a copy is asked for."""
+        # A stored path to another computer is never followed (see is_far), so what comes from one is copied.
         source = validate_existing_file(source, ALLOWED_BOOK_EXTENSIONS, "Livro")
         kind = self._kind(source)
         if kind == "cbz":
-            self.comic_pages(source)
-        target = self._copy_book(source, kind) if copy_file else source
-        existing = self.books.get_by_file_path(str(target))
-        if existing:
+            pages = self.comic_pages(source)
+            if comic_archive.is_packed(source):
+                comic_archive.check(source, pages)
+        inside = self._is_relative_to(source, self._folder(kind).resolve())
+        copied = (copy_file or is_far(source)) and not inside
+        if not copied and (existing := self.books.get_by_file_path(str(source))):
             return existing
+        if not copied and (moved := self._moved(source, self._collection(collection))):
+            return moved
+        name = self._plain_name(source)
+        target = (self._folder(kind) / f"{name}-{uuid4().hex}{source.suffix.lower()}").resolve() if copied else source
+        # It is made apart: a scan of the library must not find a file that is still arriving.
+        arriving = self.arriving_dir / f"{uuid4().hex}.{kind}"
         try:
-            metadata = self._metadata(target, kind)
-        except Exception:
-            if copy_file and target != source:
-                target.unlink(missing_ok=True)
-            raise
-        book = self.books.create(
-            {
-                "title": metadata.get("title") or source.stem,
-                "author": metadata.get("author") or "",
-                "kind": kind,
-                "file_path": str(target),
-                "internal_copy": copy_file,
-            }
-        )
+            if copied:
+                with source.open("rb") as source_file, arriving.open("xb") as target_file:
+                    shutil.copyfileobj(source_file, target_file, 1 << 20)
+            metadata = self._metadata(source, kind)
+            book = self.books.create(
+                {
+                    "title": metadata.get("title") or name,
+                    "author": metadata.get("author") or "",
+                    "kind": kind,
+                    "file_path": str(target),
+                    "internal_copy": copied or inside,
+                    "category": metadata.get("category", ""),
+                    "collection": self._collection(collection),
+                }
+            )
+            if copied:
+                try:
+                    arriving.replace(target)
+                except OSError:
+                    self.books.delete(book.id)
+                    raise
+        finally:
+            arriving.unlink(missing_ok=True)
         self.activity.record("book_imported", "book", book.id, book.title)
         return book
+
+    def _moved(self, source: Path, collection: str) -> Book | None:
+        """The book whose file went from its place to this one. It goes on with its page and its folder."""
+        for book in self.books.list_books():
+            same = fold(Path(book.file_path).name) == fold(source.name) and fold(book.collection) == fold(collection)
+            if same and self.is_missing(book):
+                return self.books.move(book.id, str(source))
+        return None
+
+    @staticmethod
+    def is_missing(book: Book) -> bool:
+        """Whether the file is not where it was: erased, moved, or in a disk that is off."""
+        if book.kind == "online":
+            return False
+        path = Path(book.file_path)  # Only a name when it came in a backup of another computer.
+        return is_far(path) or not path.is_absolute() or not path.is_file()
+
+    def file_of(self, book: Book) -> Path:
+        """The file to read. Everything that opens a book asks for it here."""
+        if self.is_missing(book):
+            path = Path(book.file_path)
+            raise ValidationError(
+                f"Não encontrei {path.name}{f' no disco {path.drive}' if re.fullmatch('[A-Za-z]:', path.drive) else ''}. Se ele fica em outro disco, ligue o disco e abra de novo. "
+                "Se ele mudou de lugar, importe de novo, e a leitura continua de onde parou."
+            )
+        return Path(book.file_path)
+
+    def importable(self, folder: Path) -> list[tuple[Path, str]]:
+        """The books inside a folder, each with the name of the folder where it is."""
+        found = []
+        for place, folders, names in os.walk(folder):  # It does not follow links.
+            folders[:] = sorted((name for name in folders if not name.startswith(".")), key=_natural_order)
+            for name in sorted(names, key=_natural_order):
+                if Path(name).suffix.lower() in ALLOWED_BOOK_EXTENSIONS and not name.startswith((".", "~$")):
+                    found.append((Path(place, name), Path(place).name))
+        return found
+
+    def import_many(
+        self,
+        files: list[tuple[Path, str]],
+        tell: Callable[[int, int], object] = lambda _done, _all: None,
+        stopped: Callable[[], bool] = lambda: False,
+    ) -> Imported:
+        """Import files with the collection of each. One that fails does not stop the others, and none comes twice."""
+        here = {
+            (fold(COPY_MARK.sub("", Path(book.file_path).stem)), fold(book.collection))
+            for book in self.books.list_books() if book.kind != "online" and not self.is_missing(book)
+        }  # fmt: skip
+        result, waiting = Imported(), []
+        for path, collection in files:
+            key = (fold(self._plain_name(path)), fold(self._collection(collection)))
+            if key in here:
+                result.already += 1
+            else:
+                here.add(key)
+                waiting.append((path, collection))
+        for number, (path, collection) in enumerate(waiting):
+            tell(number, len(waiting))
+            try:
+                if stopped():
+                    result.stopped = True
+                    break
+                result.added.append(self.import_book(path, collection=collection))
+            except (*BROKEN, ValidationError) as exc:
+                logger.warning("O arquivo %s não entrou na Estante.", path.name, exc_info=True)
+                result.failed.append((path.name, str(exc) if isinstance(exc, ValidationError) else "não foi possível ler"))
+        return result
 
     def add_file(self, temporary: Path, kind: str, title: str, author: str) -> Book:
         """Move a downloaded file into the library. The file must already be complete."""
@@ -109,6 +216,7 @@ class BookService:
                 "kind": kind,
                 "file_path": str(target),
                 "internal_copy": True,
+                "category": metadata.get("category", ""),
             }
         )
         try:
@@ -133,24 +241,25 @@ class BookService:
         return book
 
     def comic_pages(self, path: Path) -> list[str]:
-        """Names of the page images inside a CBZ, in reading order."""
+        """Names of the page images inside a comic, in reading order."""
         try:
-            with zipfile.ZipFile(path) as archive:
-                names = [
-                    name
-                    for name in archive.namelist()
-                    if PurePosixPath(name).suffix.lower() in COMIC_PAGE_EXTENSIONS
-                    and not name.startswith("__MACOSX/")
-                ]
+            if comic_archive.is_packed(path):
+                names = comic_archive.names(path)
+            else:
+                with zipfile.ZipFile(path) as archive:
+                    names = archive.namelist()
         except (OSError, zipfile.BadZipFile) as exc:
             raise ValidationError("Não foi possível ler este arquivo de quadrinhos.") from exc
-        if not names:
+        pages = [name for name in names if comic_archive.is_page(name)]
+        if not pages:
             raise ValidationError("Este arquivo não tem páginas de imagem.")
-        return sorted(names, key=_natural_order)
+        return sorted(pages, key=_natural_order)
 
     def comic_page(self, path: Path, index: int) -> bytes:
         name = self.comic_pages(path)[index]
         try:
+            if comic_archive.is_packed(path):
+                return comic_archive.read(path, name)
             with zipfile.ZipFile(path) as archive:
                 if archive.getinfo(name).file_size > MAX_PAGE_BYTES:
                     raise ValidationError("Esta página é grande demais.")
@@ -167,6 +276,11 @@ class BookService:
         reading = [book for book in self.books.list_books() if 0 < book.progress_percent < 100]
         return max(reading, key=lambda book: book.updated_at, default=None)
 
+    def files_elsewhere(self) -> list[Path]:
+        """The files of the shelf that are read from where the person keeps them."""
+        paths = [Path(book.file_path) for book in self.books.list_books() if not book.internal_copy and book.kind != "online"]
+        return [path for path in paths if path.is_absolute() and not is_far(path)]
+
     def titles_by_path(self) -> dict[str, str]:
         return {book.file_path: book.title for book in self.books.list_books()}
 
@@ -176,7 +290,7 @@ class BookService:
         for path in self._library_files():
             if str(path) in known:
                 continue
-            kind = path.suffix.lower().removeprefix(".")
+            kind = self._kind(path)
             try:
                 metadata = self._metadata(path, kind)
             except Exception:  # One bad file must not keep Taskfy from opening.
@@ -189,6 +303,7 @@ class BookService:
                     "kind": kind,
                     "file_path": str(path),
                     "internal_copy": True,
+                    "category": metadata.get("category", ""),
                 }
             )
             self.activity.record("book_indexed", "book", book.id, book.title)
@@ -218,6 +333,38 @@ class BookService:
         self.activity.record("book_updated", "book", book.id, book.title)
         return book
 
+    def place(self, book_ids: list[int], *, category: str | None = None, collection: str | None = None) -> None:
+        """Move books to a category, to a collection inside it, or both. An empty category goes back to the automatic one."""
+        if category and category not in CATEGORIES:
+            raise ValidationError(f"Categorias da Estante: {', '.join(CATEGORIES.values())}.")
+        changes = {}
+        if category is not None:
+            changes["category"] = category
+        if collection is not None:
+            changes["collection"] = self._collection(collection)
+        if changes:
+            self.books.place([self.get(book_id).id for book_id in book_ids], changes)
+
+    def folders(self) -> dict[str, list[Book]]:
+        """Every book of the shelf by category. The categories without books come too."""
+        found = {category: [] for category in CATEGORIES}
+        for book in self.list_books():
+            found[category_of(book)].append(book)
+        return found
+
+    @staticmethod
+    def in_order(books: Iterable[Book]) -> list[Book]:
+        """By name, with number 2 before number 10."""
+        return sorted(books, key=lambda book: _natural_order(book.title))
+
+    @staticmethod
+    def collections(books: Iterable[Book]) -> dict[str, list[Book]]:
+        """The books by collection, in order of name. Those without one stay under an empty name, in the end."""
+        found: dict[str, list[Book]] = {}
+        for book in books:
+            found.setdefault(book.collection, []).append(book)
+        return {name: found[name] for name in sorted(found, key=lambda name: (not name, _natural_order(name)))}
+
     def toggle_favorite(self, book_id: int) -> Book:
         book = self.books.toggle_favorite(book_id)
         if not book:
@@ -243,9 +390,7 @@ class BookService:
 
     def read_text(self, book_id: int, limit: int | None = 250_000, *, force_refresh: bool = False) -> str:
         book = self.get(book_id)
-        path = Path(book.file_path)
-        if not path.exists():
-            raise ValidationError("Arquivo do livro não encontrado.")
+        path = self.file_of(book)
         cache_path = self._cache_path(book_id, limit)
         cached = self._read_cache(cache_path, path, limit) if not force_refresh else ""
         if cached:
@@ -260,21 +405,22 @@ class BookService:
         self._write_cache(cache_path, text)
         return text[:limit] if limit else text
 
-    def _copy_book(self, source: Path, kind: str) -> Path:
-        folder = self._folder(kind)
-        if self._is_relative_to(source.resolve(), folder.resolve()):
-            return source.resolve()
-        target = folder / f"{source.stem}-{uuid4().hex}.{kind}"
-        with source.open("rb") as source_file, target.open("xb") as target_file:
-            shutil.copyfileobj(source_file, target_file)
-        return target
-
     def _folder(self, kind: str) -> Path:
         return {"epub": self.epub_dir, "pdf": self.pdf_dir, "cbz": self.comics_dir}[kind]
 
     def _kind(self, path: Path) -> str:
-        kind = path.suffix.lower().removeprefix(".")
-        return "cbz" if kind == "zip" else kind
+        extension = path.suffix.lower()
+        return "cbz" if extension in COMIC_ARCHIVES else extension.removeprefix(".")
+
+    @staticmethod
+    def _collection(name: str) -> str:
+        return " ".join(name.split())[:MAX_COLLECTION_LENGTH]
+
+    @staticmethod
+    def _plain_name(path: Path) -> str:
+        """The name of the file without its ending, which may be double, as in "Edição 1.cbr.zip"."""
+        inner = Path(path.stem)
+        return inner.stem if inner.suffix.lower() in COMIC_ARCHIVES and inner.stem else path.stem
 
     def _check_content(self, path: Path, kind: str) -> None:
         """A server may answer with a web page instead of the book, so look at the file itself."""
@@ -287,19 +433,36 @@ class BookService:
             raise ValidationError(f"O repositório não entregou um {kind.upper()} válido.")
 
     def _library_files(self) -> Iterable[Path]:
-        for folder, extension in (
-            (self.epub_dir, ".epub"),
-            (self.pdf_dir, ".pdf"),
-            (self.comics_dir, ".cbz"),
-        ):
-            yield from sorted(path.resolve() for path in folder.glob(f"*{extension}") if path.is_file())
+        for folder, extensions in ((self.epub_dir, {".epub"}), (self.pdf_dir, {".pdf"}), (self.comics_dir, COMIC_ARCHIVES)):
+            yield from sorted(path.resolve() for path in folder.iterdir() if path.suffix.lower() in extensions and path.is_file())
 
     def _metadata(self, path: Path, kind: str) -> dict[str, str]:
         if kind == "epub":
             return self._epub_metadata(path)
         if kind == "pdf":
             return self._pdf_metadata(path)
-        return {}
+        return self._comic_metadata(path)
+
+    def _comic_metadata(self, path: Path) -> dict[str, str]:
+        """Only whether it is a manga, as the ComicInfo.xml of many comics says."""
+        def told(names: Iterable[str]) -> str:
+            return next((name for name in names if name.lower().endswith(comic_archive.INFO)), "")
+
+        try:
+            if comic_archive.is_packed(path):
+                if not (name := told(comic_archive.names(path))):
+                    return {}
+                content = comic_archive.read(path, name, comic_archive.MAX_INFO_BYTES)
+            else:
+                with zipfile.ZipFile(path) as archive:
+                    name = told(archive.namelist())
+                    if not name or archive.getinfo(name).file_size > comic_archive.MAX_INFO_BYTES:
+                        return {}
+                    content = archive.read(name)
+            root = ElementTree.fromstring(content)
+        except (*BROKEN, ValidationError):
+            return {}
+        return {"category": MANGA} if (root.findtext("Manga") or "").strip().lower().startswith("yes") else {}
 
     def epub_parts(self, path: Path) -> list[str]:
         """The text of each file of the book, in reading order."""

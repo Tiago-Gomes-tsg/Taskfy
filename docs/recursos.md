@@ -14,7 +14,7 @@ Esta é a lista completa. O resumo e a instalação estão no [README](../README
 
 **Foco e estudo**
 - Cronômetro de foco que sobrevive ao fechamento do app.
-- Estante de EPUB, PDF e quadrinhos em CBZ ou ZIP. Trechos do texto viram tarefas ou flashcards.
+- Estante de EPUB, PDF e quadrinhos em CBZ, CBR ou ZIP, separada em pastas: Livros, Mangás e Quadrinhos. Trechos do texto viram tarefas ou flashcards.
 - Repositórios de livros e mangás: navegue, busque, leia online ou baixe para a estante.
 - Estudar: baralhos com revisão espaçada, múltipla escolha e resposta escrita, tudo também pelo teclado.
 - Cadernos: junte PDF, EPUB, Word, texto, livros da Estante e suas notas por assunto. Quando uma nota muda, o Caderno usa o texto novo. A busca mostra o trecho e a página de origem. Com uma IA ligada, também responde perguntas, resume e cria cartões.
@@ -204,6 +204,20 @@ Em Anime, Colar link, cole o endereço e o Taskfy monta a lista de episódios, a
 - **Seu servidor Jellyfin**: cole o endereço com usuário e senha. A senha não é guardada. O acesso fica criptografado no computador.
 
 Outros sites não são aceitos.
+
+## Estante
+
+A Estante separa tudo em três pastas: **Livros**, **Mangás** e **Quadrinhos**. O Taskfy escolhe pelo tipo do arquivo e pelo nome. Quando ele erra, como em um PDF que é um quadrinho, use **Mudar de pasta**. Dentro de cada pasta você cria coleções, como uma por série.
+
+- **Importar arquivo** aceita vários arquivos de uma vez: EPUB, PDF, CBZ, CBR, CB7, ZIP, RAR e 7z.
+- **Importar pasta** traz uma pasta inteira. Cada subpasta vira uma coleção. Antes de começar, ele mostra quantos arquivos são e quanto espaço ocupam.
+- O Taskfy lê cada arquivo de onde ele está, sem copiar. Uma coleção em outro disco não ocupa espaço no disco do Taskfy. Só o que vem de uma pasta de rede (`\\\\servidor`) é copiado.
+- Excluir um livro da Estante não apaga o seu arquivo.
+- Se o arquivo sumir, a Estante avisa. Com o disco desligado, ligue o disco. Se ele mudou de lugar, importe de novo: a leitura continua de onde parou.
+- Como não são copiados, esses arquivos também não entram no backup do Taskfy. Ao restaurar em outro computador, importe a pasta de novo, e cada um volta para a página em que estava.
+- Um arquivo com senha não abre.
+
+No celular, os livros do computador aparecem em **Arquivos**, **Livros**, com as mesmas pastas. Para ler sem baixar, deixe o Taskfy aberto no computador e os dois conectados. Um CBZ carrega uma página de cada vez, e um CBR carrega inteiro ao abrir. CB7 e 7z abrem só no computador. Para ler longe do computador, use **Baixar para o celular**.
 
 ## Repositórios de leitura
 

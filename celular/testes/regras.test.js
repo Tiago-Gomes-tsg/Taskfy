@@ -5,7 +5,7 @@ import * as dados from '../src/dados.js'
 import * as regras from '../src/regras.js'
 import JSZip from 'jszip'
 import { blocks } from '../src/blocos.js'
-import { unpack } from '../src/livro.js'
+import { unpack } from '../src/quadrinho.js'
 import { nextOccurrence, localIso, parse } from '../src/tempo.js'
 
 let number = 0

@@ -136,7 +136,7 @@ class NotebookService:
         return self._add(notebook_id, title, kind, passages, minimum=1, for_ai=for_ai, material=material)
 
     def add_book(self, notebook_id: int, book: Book) -> NotebookSource:
-        return self._add(notebook_id, book.title, book.kind, self._read(Path(book.file_path), book.kind))
+        return self._add(notebook_id, book.title, book.kind, self._read(self.books.file_of(book), book.kind))
 
     def add_text(self, notebook_id: int, title: str, text: str) -> NotebookSource:
         title = title.strip() or " ".join(text.split())[:60]

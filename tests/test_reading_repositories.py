@@ -276,6 +276,10 @@ def test_comic_import_and_backup(services, tmp_path):
     services.backup_service.restore_backup(backup)
     restored = services.book_service.list_books(kinds=("cbz", "online"))
     assert [item.title for item in restored] == ["Meu mangá"]
+    # A backup may come from anyone, so a path that this computer no longer had is not followed. Importing brings it back.
+    assert services.book_service.is_missing(restored[0])
+    assert services.book_service.import_book(source).id == restored[0].id
+    restored = services.book_service.list_books()
     assert services.reading_service.pages(restored[0]).page_index == 1
 
     empty = tmp_path / "fotos.zip"

@@ -7,7 +7,8 @@ from taskfy.core.errors import ValidationError
 ALLOWED_PROFILE_PHOTO_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_TASK_IMAGE_EXTENSIONS = ALLOWED_PROFILE_PHOTO_EXTENSIONS | {".bmp"}
 ALLOWED_AUDIO_EXTENSIONS = {".mp3", ".mp4", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".wma"}
-ALLOWED_BOOK_EXTENSIONS = {".epub", ".pdf", ".cbz", ".zip"}
+COMIC_ARCHIVES = {".cbz", ".cbr", ".cb7", ".zip", ".rar", ".7z"}
+ALLOWED_BOOK_EXTENSIONS = {".epub", ".pdf"} | COMIC_ARCHIVES
 VIDEO_EXTENSIONS = {".mkv", ".mp4", ".m4v", ".avi", ".webm", ".mov", ".ts", ".m2ts", ".wmv", ".ogv"}
 COMIC_PAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
 

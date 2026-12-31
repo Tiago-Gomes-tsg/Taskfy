@@ -144,7 +144,7 @@ KINDS = (
     Kind("study_pause", "study_pauses", key="mark"),
 )
 READING = "reading"
-READING_COLUMNS = ("title", "author", "favorite", "progress_percent")
+READING_COLUMNS = ("title", "author", "favorite", "progress_percent", "category", "collection")
 # A title read straight from the site of a repository, without a file.
 ONLINE = "online"
 ONLINE_COLUMNS = ("repository", "entry_id", "page_index", "page_count", "created_at", "updated_at")
@@ -815,7 +815,8 @@ class _Session:
         book_id = int(self.ids[uid][1]) if uid in self.ids else None
         if book_id is None and (repository is None or not data["entry_id"]):
             return False  # It waits for its repository.
-        values = {name: _book_value(name, data[name]) for name in (*READING_COLUMNS, "updated_at")}
+        # An older version of the app sends no folders.
+        values = {name: _book_value(name, data[name]) for name in (*READING_COLUMNS, "updated_at") if name in data}
         values["file_path"] = str(data["pages"])
         if book_id is None:
             values |= {"kind": ONLINE, "internal_copy": 0, "created_at": _book_value("created_at", data["created_at"])}

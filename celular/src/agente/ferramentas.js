@@ -10,6 +10,7 @@ import * as corpo from '../corpo.js'
 import * as dados from '../dados.js'
 import * as descanso from '../descanso.js'
 import { parseCents } from '../extrato.js'
+import * as estante from '../estante.js'
 import * as estudos from '../estudos.js'
 import * as bloqueio from '../bloqueio.js'
 import * as financas from '../financas.js'
@@ -935,8 +936,11 @@ tool('foco', ({ acao }) => (acao === 'ver' ? 'read' : 'change'), 'Começa ou enc
   })
 
 tool('buscar_arquivos', 'read', 'Procura arquivos em todos os aparelhos da pessoa e diz onde cada um está.', { busca: text('Palavras do nome') }, [],
-  async ({ busca }) => lines(estudos.openToAi(await conexao.library()).filter((item) => matches(item.title, busca)).slice(0, 80)
-    .map((item) => `${item.sha256.slice(0, 8)}. ${item.name}: ${conexao.places(item).join(' e ')}`), 'Nenhum arquivo encontrado.'))
+  async ({ busca }) => {
+    const found = estudos.openToAi(await conexao.library()).filter((item) => matches(item.title, busca)).slice(0, 80)
+    const books = new Map(estante.placed(found).map((item) => [item.sha256, ` [${[estante.CATEGORIES[item.category], item.collection].filter(Boolean).join(' › ')}]`]))
+    return lines(found.map((item) => `${item.sha256.slice(0, 8)}. ${item.name}${books.get(item.sha256) ?? ''}: ${conexao.places(item).join(' e ')}`), 'Nenhum arquivo encontrado.')
+  })
 
 tool('ler_arquivo', 'read', 'Lê o texto de um PDF, EPUB, Word ou texto da pessoa, em partes. Um arquivo de um aparelho desligado não abre.',
   { id: id('buscar_arquivos'), inicio: number('Posição em que a leitura começa, dita no fim da parte anterior') }, ['id'],

@@ -7,6 +7,7 @@ import * as cadernos from '../cadernos.js'
 import * as conexao from '../conexao.js'
 import * as conquistas from '../conquistas.js'
 import * as dados from '../dados.js'
+import * as estante from '../estante.js'
 import * as estudos from '../estudos.js'
 import { parseCents, readStatement } from '../extrato.js'
 import * as financas from '../financas.js'
@@ -211,10 +212,18 @@ export function addTools(tool, text, number, { named, short }) {
       return `${added} lançamentos novos de ${lines.length} no arquivo.`
     })
 
-  tool('mover_arquivo', 'change', 'Baixa um arquivo para este celular, envia para um computador da pessoa, ou tira o que foi baixado daqui.',
-    { ...FILE, acao: text('O que fazer. tirar apaga só a cópia deste celular', 'baixar', 'enviar', 'tirar'), aparelho: text('Nome do computador, para enviar') }, ['id', 'acao'],
-    async ({ id, acao, aparelho = '' }) => {
+  tool('mover_arquivo', 'change', 'Baixa um arquivo para este celular, envia para um computador da pessoa, tira o que foi baixado daqui, ou muda a pasta de um livro ou HQ na Estante.',
+    { ...FILE, acao: text('O que fazer. tirar apaga só a cópia deste celular', 'baixar', 'enviar', 'tirar', 'organizar'), aparelho: text('Nome do computador, para enviar'),
+      estante: text('Para organizar: a pasta', ...Object.values(estante.CATEGORIES)), colecao: text('Para organizar: a coleção dentro da pasta, como o nome de uma série. Vazio tira') }, ['id', 'acao'],
+    async ({ id, acao, aparelho = '', estante: shelf, colecao }) => {
       const item = await fileOf(id)
+      if (acao === 'organizar') {
+        if (item.kind !== 'book') throw new Error(`${item.name} não é um livro nem uma HQ.`)
+        if (shelf === undefined && colecao === undefined) throw new Error('Diga a pasta ou a coleção.')
+        await estante.place(item, { category: shelf && (Object.keys(estante.CATEGORIES).find((key) => fold(estante.CATEGORIES[key]) === fold(shelf)) ?? shelf), collection: colecao })
+        const [now] = estante.placed([item])
+        return `${item.title} está em ${[estante.CATEGORIES[now.category], now.collection].filter(Boolean).join(' › ')}.`
+      }
       if (acao === 'baixar') {
         await conexao.download(item)
         return `${item.name} está neste celular.`

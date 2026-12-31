@@ -17,6 +17,8 @@ class BookRepository(BaseRepository):
             "internal_copy": int(bool(data.get("internal_copy", True))),
             "favorite": int(bool(data.get("favorite", False))),
             "progress_percent": int(data.get("progress_percent", 0)),
+            "category": data.get("category", ""),
+            "collection": data.get("collection", ""),
             "created_at": now,
             "updated_at": now,
         }
@@ -49,9 +51,9 @@ class BookRepository(BaseRepository):
         clauses = ["archived_at IS NULL"]
         params: list[object] = []
         if search:
-            clauses.append("(fold(title) LIKE ? OR fold(author) LIKE ?)")
+            clauses.append("(fold(title) LIKE ? OR fold(author) LIKE ? OR fold(collection) LIKE ?)")
             term = f"%{fold(search)}%"
-            params.extend([term, term])
+            params.extend([term, term, term])
         if kinds:
             clauses.append(f"kind IN ({', '.join('?' for _ in kinds)})")
             params.extend(kinds)
@@ -77,6 +79,21 @@ class BookRepository(BaseRepository):
                 (title, author, utc_now_iso(), book_id),
             )
         return self.get(book_id)
+
+    def move(self, book_id: int, file_path: str) -> Book | None:
+        """The same book, with its file in another place."""
+        with self.scope() as connection:
+            connection.execute("UPDATE books SET file_path = ?, internal_copy = 0 WHERE id = ?", (file_path, book_id))
+        return self.get(book_id)
+
+    def place(self, book_ids: list[int], changes: dict[str, str]) -> None:
+        """Put books in a folder: `changes` has the category, the collection or both."""
+        sets = ", ".join(f"{column} = ?" for column in changes)
+        with self.scope() as connection:
+            connection.executemany(
+                f"UPDATE books SET {sets}, updated_at = ? WHERE id = ?",
+                [(*changes.values(), utc_now_iso(), book_id) for book_id in book_ids],
+            )
 
     def toggle_favorite(self, book_id: int) -> Book | None:
         book = self.get(book_id)

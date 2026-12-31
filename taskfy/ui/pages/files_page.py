@@ -312,7 +312,7 @@ class FilesPage(QWidget):
         """Books go to the shelf and songs to the music queue, which have their own folders."""
         try:
             if item.kind == "book":
-                self.services.book_service.import_book(path)
+                self.services.book_service.import_book(path, copy_file=True)
                 path.unlink()
                 return f"{item.title} está na Estante."
             if item.kind == "music":

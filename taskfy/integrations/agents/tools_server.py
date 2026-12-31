@@ -19,6 +19,7 @@ from taskfy.core.errors import TaskfyError, ValidationError
 from taskfy.core.quick_add import parse_quick_task
 from taskfy.core.services.money_lock import AI_REFUSED
 from taskfy.core.services.world_service import LAYERS
+from taskfy.core.shelf import CATEGORIES, category_of
 from taskfy.core.text import fold
 from taskfy.core.time_utils import format_due
 from taskfy.core.tools import health
@@ -149,7 +150,8 @@ TOOLS = [
             },
         },
     ),
-    tool("listar_livros", "Lista os livros da Estante, com id e progresso.", True, busca=text("Título ou autor")),
+    tool("listar_livros", "Lista os livros da Estante, com id, pasta, coleção e progresso.", True, busca=text("Título, autor ou coleção"),
+         estante=text("Só os desta pasta", *CATEGORIES.values())),
     tool(
         "ler_livro",
         "Lê o texto de um livro da Estante, em partes.",
@@ -419,12 +421,16 @@ class ToolBox(MoreTools, GoogleTools, NoteTools, StudyTools, CareTools, Schedule
         deck, added = self.services.flashcard_service.import_cards(baralho.strip(), pairs)
         return f"{added} cartões adicionados ao baralho {deck.name}."
 
-    def listar_livros(self, busca: str = "") -> str:
+    def listar_livros(self, busca: str = "", estante: str = "") -> str:
         books = self.services.book_service.list_books(search=busca or None)
+        if estante:
+            books = [book for book in books if CATEGORIES[category_of(book)] == estante]
         lines = [
-            f"{book.id}. {book.title}" + (f", de {book.author}" if book.author else "") + f" ({book.progress_percent}%)"
+            f"{book.id}. {book.title}" + (f", de {book.author}" if book.author else "") + f" ({' › '.join(filter(None, (CATEGORIES[category_of(book)], book.collection)))}, {book.progress_percent}%)"
             for book in books[:100]
         ]
+        if len(books) > 100:
+            lines.append(f"e mais {len(books) - 100}. Use a busca.")
         return "\n".join(lines) or "Nenhum livro encontrado."
 
     def ler_livro(self, id: int, inicio: int = 0) -> str:  # noqa: A002

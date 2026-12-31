@@ -31,8 +31,9 @@ A LGPL garante esse direito. O Qt, o PySide6 e o FFmpeg são usados sem nenhuma 
 | Vosk 0.3.75, da Alpha Cephei, que percebe a chamada por voz | Apache 2.0 | [vosk-api](https://github.com/alphacep/vosk-api) |
 | JNA 5.18.1 | Apache 2.0 ou LGPL 2.1, usado aqui pela Apache 2.0 | [jna](https://github.com/java-native-access/jna) |
 | Desenhos dos exercícios da Academia, de Bryl Lim e do Everkinetic, reduzidos e com duas das três poses | CC BY-SA 4.0, separada da licença do código | [workout-guide](https://github.com/bryllim/workout-guide), [everkinetic](https://github.com/everkinetic/data) e [o que mudou](../taskfy/resources/exercicios/LICENCA.txt) |
+| node-unrar-js 2.0.2, que abre quadrinhos em CBR, com o código do UnRAR, de Alexander Roshal | MIT, e a licença do UnRAR: uso livre para ler RAR, proibido para recriar a compressão do RAR | [node-unrar.js](https://github.com/YuJianrong/node-unrar.js) e [o texto e o que mudou](../celular/ferramentas/licenca-rar.txt) |
 
-O aplicativo leva o texto da licença Apache 2.0 em `META-INF/AL2.0`.
+O aplicativo leva o texto da licença Apache 2.0 em `META-INF/AL2.0` e o das licenças do leitor de RAR em `licenca-rar.txt`.
 
 ## Baixado só quando você liga
 

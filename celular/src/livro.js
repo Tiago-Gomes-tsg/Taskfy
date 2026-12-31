@@ -1,28 +1,13 @@
-// Abre livros dentro do celular: EPUB, PDF, CBZ e texto.
+// Abre livros dentro do celular: EPUB, PDF, CBZ, CBR e texto.
 import JSZip from 'jszip'
+import { MOST_PICTURE, PICTURES, comicByParts, comicPages, unpack } from './quadrinho.js'
 
-const IMAGES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', bmp: 'image/bmp' }
+const IMAGES = { ...PICTURES, svg: 'image/svg+xml' }
 const extension = (name) => name.split('.').pop().toLowerCase()
 
 // Um arquivo pequeno pode virar gigabytes ao abrir. São os mesmos limites do computador.
 const MOST_TEXT = 50_000_000
-const MOST_PICTURE = 60_000_000
 
-/** Um arquivo de dentro do ZIP. O tamanho que ele diz ter não é confiável, então a conta é feita enquanto ele abre. */
-export function unpack(file, limit) {
-  return new Promise((resolve, reject) => {
-    const pieces = []
-    let size = 0
-    const stream = file.internalStream('uint8array')
-    stream.on('data', (piece) => {
-      size += piece.length
-      if (size <= limit) return pieces.push(piece)
-      stream.pause()
-      pieces.length = 0
-      return reject(new Error('Grande demais.'))
-    }).on('error', reject).on('end', () => resolve(new Blob(pieces))).resume()
-  })
-}
 const unpackText = async (file) => (await unpack(file, MOST_TEXT)).text()
 
 /** O texto do livro em partes: [texto, lugar]. Serve para as fontes dos cadernos. */
@@ -96,10 +81,10 @@ export function openOnline(count, urlOf) {
 }
 
 /** Devolve quantas partes o livro tem, se são páginas prontas e como mostrar cada uma. */
-export async function openBook(name, data) {
-  const open = { epub: openEpub, pdf: openPdf, cbz: openComic }[extension(name)] ?? openText
+export async function openBook(name, data, size) {
+  const open = { epub: openEpub, pdf: openPdf, cbz: openComic, cbr: openComic }[extension(name)] ?? openText
   try {
-    return await open(data)
+    return await open(data, size)
   } catch (error) {
     throw new Error('Este livro está danificado ou protegido.', { cause: error })
   }
@@ -128,22 +113,43 @@ function urls() {
   }
 }
 
-async function openComic(data) {
-  const zip = await JSZip.loadAsync(data)
-  const names = Object.keys(zip.files).filter((name) => IMAGES[extension(name)] && !zip.files[name].dir && !name.startsWith('__MACOSX'))
-  names.sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }))
-  if (!names.length) throw new Error('Sem páginas.')
-  const kept = urls()
+const decoder = async () => {
+  const { default: address } = await import('node-unrar-js/esm/js/unrar.wasm?url')
+  return (await fetch(address)).arrayBuffer()
+}
+
+/** `size`: `data` é um endereço, e cada página é pedida na hora em que é lida. */
+async function openComic(data, size) {
+  const { count, page } = size ? await comicByParts(data, size) : await comicPages(data, decoder)
+  const made = new Map()
+  const drop = (index) => {
+    made.get(index).then(({ src }) => URL.revokeObjectURL(src), () => {})
+    made.delete(index)
+  }
+  const load = async (index) => {
+    const image = new Image()
+    image.src = URL.createObjectURL(await page(index))
+    image.alt = `Página ${index + 1}`
+    await image.decode()
+    return image
+  }
+  const get = (index) => {
+    if (!made.has(index)) made.set(index, load(index))
+    return made.get(index)
+  }
   return {
-    count: names.length, pages: true, close: kept.clear,
+    count, pages: true, close: () => [...made.keys()].forEach(drop),
     async show(index) {
-      const blob = new Blob([await unpack(zip.file(names[index]), MOST_PICTURE)], { type: IMAGES[extension(names[index])] })
-      kept.clear()
-      const image = new Image()
-      image.src = kept.make(blob)
-      image.alt = `Página ${index + 1}`
-      await image.decode()
-      return image
+      for (const other of [...made.keys()]) if (Math.abs(other - index) > 1) drop(other)
+      try {
+        const image = await get(index)
+        // A próxima já fica pronta, para virar a página sem esperar.
+        if (index + 1 < count) setTimeout(() => made.has(index) && get(index + 1).catch(() => made.delete(index + 1)), 50)
+        return image
+      } catch (error) {
+        made.delete(index)
+        throw new Error(size ? 'A página não abriu. Confira se o Taskfy está aberto no computador e tente de novo.' : 'Esta página está danificada.', { cause: error })
+      }
     },
   }
 }

@@ -88,6 +88,18 @@ def pick_book_file(parent: QWidget) -> Path | None:
     return Path(path) if path else None
 
 
+def pick_book_files(parent: QWidget) -> list[Path]:
+    paths, _selected = QFileDialog.getOpenFileNames(
+        parent, "Importar livros ou quadrinhos", str(Path.home()), _filter("Livros e quadrinhos", ALLOWED_BOOK_EXTENSIONS)
+    )
+    return [Path(path) for path in paths]
+
+
+def pick_book_folder(parent: QWidget) -> Path | None:
+    path = QFileDialog.getExistingDirectory(parent, "Importar uma pasta de livros ou quadrinhos", str(Path.home()))
+    return Path(path) if path else None
+
+
 def pick_google_oauth_client(parent: QWidget) -> Path | None:
     path, _selected = QFileDialog.getOpenFileName(
         parent,

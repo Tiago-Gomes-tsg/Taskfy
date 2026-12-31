@@ -21,7 +21,7 @@ function used(files) {
 }
 const exported = (name) => new Set([...read(`${name}.js`).matchAll(/^export (?:async )?(?:function\*?|const|let) (\[[^\]]+\]|\w+)/gm)].flatMap(([, names]) => names.match(/\w+/g)))
 
-const MODULES = ['academia', 'anime', 'bases', 'bloqueio', 'cadernos', 'cardio', 'catalogo', 'conexao', 'conquistas', 'corpo', 'cronograma', 'estudos', 'financas', 'foco', 'github', 'google', 'notas', 'patrimonio', 'persona', 'planejar', 'regras', 'resumo', 'taxas']
+const MODULES = ['academia', 'anime', 'bases', 'bloqueio', 'cadernos', 'cardio', 'catalogo', 'conexao', 'conquistas', 'corpo', 'cronograma', 'estante', 'estudos', 'financas', 'foco', 'github', 'google', 'notas', 'patrimonio', 'persona', 'planejar', 'regras', 'resumo', 'taxas']
 // O que fica com a pessoa, ou só mostra algo na tela.
 const FORA = {
   // A Academia tem um trabalho próprio em andamento.
@@ -45,6 +45,7 @@ const FORA = {
   corpo: 'PARTS SIZES MAX_NOTE sizeOf dayText history notes days sheetOf calculated changes gainText massIndex sizeText remove removeDay',
   // guardar_materias usa outra função.
   cronograma: 'EVERY_DAY weekdayOf minutesOf crossing saveSubject taskFor',
+  estante: 'MAX_COLLECTION',
   // setForAi e setSourceForAi são a marca Só para mim.
   estudos: 'MINUTES courseOf nextOf byKey keepPlace setForAi setSourceForAi momentText momentOf usualTime',
   financas: 'CATEGORIES APART GOALS goalText',

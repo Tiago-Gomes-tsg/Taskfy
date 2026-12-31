@@ -13,6 +13,7 @@ from taskfy.core.errors import NotFoundError, TaskfyError, ValidationError
 from taskfy.core.recurrence import RECURRENCE_LABELS
 from taskfy.core.services.money_service import categories, money_text
 from taskfy.core.services.worth_service import kinds as worth_kinds
+from taskfy.core.shelf import CATEGORIES
 from taskfy.core.statement import parse_cents, read_statement
 from taskfy.core.text import fold
 from taskfy.core.time_utils import end_of_day, format_moment
@@ -31,7 +32,8 @@ TOOLS = [
          False, ("tipo", "nome"), tipo=text("O que é", *EDITABLE), nome=text("Nome de agora"), novo_nome=text("Novo nome ou título"),
          cor=text("De categoria ou prioridade, em hexadecimal, como #FF79A8"), importancia=number("De uma prioridade. A maior vem primeiro"),
          descricao=text("De uma prioridade ou baralho"), posicao=number("De categoria ou prioridade: lugar na lista, a partir de 1"),
-         autor=text("De um livro"), favorito=flag("De um livro"), arquivado=flag("De um livro: verdadeiro tira da Estante, sem apagar"),
+         autor=text("De um livro"), favorito=flag("De um livro"), estante=text("De um livro: a pasta dele", *CATEGORIES.values()),
+         colecao=text("De um livro: a coleção dentro da pasta, como o nome de uma série. Vazio tira"), arquivado=flag("De um livro: verdadeiro tira da Estante, sem apagar"),
          episodios=number("De um anime de serviço oficial: quantos episódios tem"),
          conquistada=flag("De uma conquista marcada à mão: a pessoa conseguiu")),
     tool("editar_financas", "Corrige algo já anotado em Finanças ou no Patrimônio. Só o que vier muda. Não move dinheiro.", False, ("tipo", "nome"),
@@ -49,8 +51,9 @@ TOOLS = [
          False, ("arquivo",), arquivo=text(SHARED), inverter=flag("Verdadeiro se no arquivo os gastos são positivos")),
     tool("buscar_no_catalogo", "Procura livros, mangás e HQs nos catálogos livres da Estante. Sem catalogo, lista os catálogos.", True, online=True,
          catalogo=text("Nome do catálogo"), busca=text("Título ou autor. Vazio mostra o começo dele")),
-    tool("adicionar_a_estante", "Põe um livro na Estante: um arquivo das pastas compartilhadas, ou um título achado por buscar_no_catalogo, que é baixado.",
-         False, online=True, arquivo=text(SHARED), catalogo=text("Nome do catálogo"), titulo=text("Título completo, como em buscar_no_catalogo")),
+    tool("adicionar_a_estante", "Põe um livro ou HQ na Estante: um arquivo EPUB, PDF, CBZ ou CBR das pastas compartilhadas, ou um título achado por buscar_no_catalogo, que é baixado.",
+         False, online=True, arquivo=text(SHARED), catalogo=text("Nome do catálogo"), titulo=text("Título completo, como em buscar_no_catalogo"),
+         colecao=text("De um arquivo: a coleção em que ele entra, como o nome de uma série")),
     tool("adicionar_catalogo", "Adiciona à Estante um catálogo OPDS aberto, sem cadastro.", False, ("endereco",), online=True,
          endereco=text("Endereço do catálogo"), nome=text("Nome. Vazio usa o dele")),
     tool("adicionar_anime", "Adiciona um anime: playlist ou vídeo do YouTube, página de um serviço oficial ou pasta deste computador. "
@@ -105,6 +108,13 @@ def task_changes(prazo: str | None, repete: str | None) -> dict:
     return changes
 
 
+def _category(name: str) -> str:
+    found = next((key for key, title in CATEGORIES.items() if fold(title) == fold(name.strip())), None)
+    if not found:
+        raise ValidationError(f"Pastas da Estante: {', '.join(CATEGORIES.values())}.")
+    return found
+
+
 def _by_id(items: list, wanted: int | None, what: str):
     found = next((item for item in items if item.id == int(wanted or 0)), None)
     if not found:
@@ -122,7 +132,7 @@ class ManageTools:
     def editar_item(self, tipo: str, nome: str, **fields) -> str:
         allowed = {
             "categoria": {"cor", "posicao"}, "prioridade": {"cor", "importancia", "descricao", "posicao"}, "caderno": set(),
-            "baralho": {"descricao"}, "livro": {"autor", "favorito", "arquivado"}, "anime": {"episodios"},
+            "baralho": {"descricao"}, "livro": {"autor", "favorito", "estante", "colecao", "arquivado"}, "anime": {"episodios"},
             "conquista": {"conquistada"},
         }  # fmt: skip
         if tipo not in allowed:
@@ -177,6 +187,9 @@ class ManageTools:
             item = service.update_metadata(item.id, fields.get("novo_nome", item.title), fields.get("autor", item.author))
         if "favorito" in fields and bool(fields["favorito"]) != bool(item.favorite):
             service.toggle_favorite(item.id)
+        if "estante" in fields or "colecao" in fields:
+            category = _category(fields["estante"]) if "estante" in fields else None
+            service.place([item.id], category=category, collection=fields.get("colecao"))
         if fields.get("arquivado"):
             service.archive(item.id)
         return item.title
@@ -337,9 +350,9 @@ class ManageTools:
         lines = [f"{item.title}" + (f", de {item.author}" if item.author else "") for item in found]
         return _short(lines, "Nada encontrado neste catálogo.")
 
-    def adicionar_a_estante(self, arquivo: str = "", catalogo: str = "", titulo: str = "") -> str:
+    def adicionar_a_estante(self, arquivo: str = "", catalogo: str = "", titulo: str = "", colecao: str = "") -> str:
         if arquivo.strip():
-            return f"Na Estante: {self.services.book_service.import_book(self._shared_file(arquivo)).title}"
+            return f"Na Estante: {self.services.book_service.import_book(self._shared_file(arquivo), collection=colecao).title}"
         if not (catalogo.strip() and titulo.strip()):
             raise ValidationError("Diga o arquivo, ou o catálogo e o título.")
         service, catalog = self.services.reading_service, self._catalog(catalogo)

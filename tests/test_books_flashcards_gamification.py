@@ -26,9 +26,8 @@ def test_epub_import_and_preview(tmp_path):
     assert updated.title == "Algebra Linear"
     assert updated.author == "Taskfy"
 
-    stored_path = services.config.books_dir / "epubs"
-    assert any(stored_path.iterdir())
     services.book_service.delete(book.id)
+    assert epub.exists()
     assert services.book_service.list_books() == []
     assert not (services.config.books_dir / "extracted" / f"book-{book.id}-preview-12000.txt").exists()
 

@@ -35,6 +35,7 @@ from taskfy.core.services.github_service import read_alerts, read_projects, read
 from taskfy.core.services.money_service import goal_text, next_due, plan_text  # noqa: E402
 from taskfy.core.services.rates_service import read as read_rate  # noqa: E402
 from taskfy.core.services.worth_service import held_text  # noqa: E402
+from taskfy.core.shelf import category_of, guess  # noqa: E402
 from taskfy.core.statement import parse_cents, read_statement, typed_amount  # noqa: E402
 from taskfy.core.text import fold  # noqa: E402
 from taskfy.core.time_utils import local_now  # noqa: E402
@@ -752,6 +753,23 @@ def answer_accounts(services, value) -> object:
     return [found["level"], found["xp"], found["xp_into_level"], max(found["streaks"].values())]
 
 
+def shelf_command(services, root: Path, action: str, *value) -> object:
+    """The comics of the shelf: rules, a new one from a file, moving it, and where it is now."""
+    shelf = services.book_service
+    if action == "guess":
+        return [guess(kind, *names) for kind, *names in value]
+    if action == "add":
+        name, data, collection = value
+        path = root / name
+        path.write_bytes(bytes.fromhex(data))
+        shelf.import_many([(path, collection)])
+        services.link.scan_library()
+    if action == "move":
+        shelf.place([book.id for book in shelf.list_books() if book.title == value[0]], category=value[1], collection=value[2])
+        services.link.refresh_soon()
+    return [[book.title, category_of(book), book.collection, book.progress_percent] for book in shelf.list_books()]
+
+
 def main() -> None:
     discovery.own_addresses = lambda: ["127.0.0.1"]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
@@ -825,6 +843,8 @@ def main() -> None:
                     "for_ai": [item.text for n in services.notebook_service.list_notebooks() for item in services.notebook_service.passages(n.id, for_ai=True)],
                     "homework": [[item.title, item.status] for item in services.homework_service.items()],
                 }
+            if command == "shelf":
+                return shelf_command(services, root, *value)
             if command == "split_note":
                 return [[item.text, item.place] for item in split_note(value)]
             if command == "split":

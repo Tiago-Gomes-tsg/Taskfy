@@ -37,6 +37,8 @@ HEADER_HEIGHT = 36
 class ElidedLabel(QLabel):
     """One-line label that ends in '…' when it does not fit. The full text goes to the tooltip."""
 
+    elide = Qt.TextElideMode.ElideRight
+
     def __init__(self, text: str = "", name: str = "", parent=None):
         super().__init__(parent)
         self.setObjectName(name)
@@ -58,7 +60,7 @@ class ElidedLabel(QLabel):
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setPen(self.palette().color(self.foregroundRole()))
-        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
+        text = self.fontMetrics().elidedText(self.text(), self.elide, self.width())
         painter.drawText(self.rect(), self.alignment() | Qt.AlignmentFlag.AlignVCenter, text)
 
 
@@ -271,9 +273,9 @@ def open_modal(source: QWidget, content: QWidget) -> ModalOverlay:
 
 
 def confirm(
-    source: QWidget, title: str, message: str, confirm_text: str, callback: Callable[[], object]
+    source: QWidget, title: str, message: str, confirm_text: str, callback: Callable[[], object], *, destructive: bool = True
 ) -> ModalOverlay:
-    dialog = ConfirmDialog(title, message, confirm_text=confirm_text, destructive=True)
+    dialog = ConfirmDialog(title, message, confirm_text=confirm_text, destructive=destructive)
     overlay = open_modal(source, dialog)
     dialog.cancelled.connect(overlay.close)
 

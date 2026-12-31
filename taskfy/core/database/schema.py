@@ -898,6 +898,8 @@ NEW_COLUMNS = (
     ("agent_threads", "light", "INTEGER NOT NULL DEFAULT 0"),
     ("notebook_sources", "for_ai", "INTEGER NOT NULL DEFAULT 1"),
     ("notebook_sources", "material", "TEXT NOT NULL DEFAULT ''"),
+    ("books", "category", "TEXT NOT NULL DEFAULT ''"),  # Empty while nobody chose: core/shelf.py tells it.
+    ("books", "collection", "TEXT NOT NULL DEFAULT ''"),
     ("money_goals", "due", "TEXT NOT NULL DEFAULT ''"),
     ("money_savings", "note", "TEXT NOT NULL DEFAULT ''"),
     ("money_savings", "place_id", "INTEGER REFERENCES money_places(id) ON DELETE SET NULL"),

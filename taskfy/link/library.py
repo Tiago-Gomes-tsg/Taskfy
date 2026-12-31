@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from taskfy.core.file_validation import ALLOWED_AUDIO_EXTENSIONS, ALLOWED_BOOK_EXTENSIONS
+from taskfy.core.file_validation import ALLOWED_AUDIO_EXTENSIONS
 from taskfy.link.errors import LinkError
 from taskfy.link.store import LinkStore
 
@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 VIDEO = {".mkv", ".webm", ".avi", ".mov", ".m4v"}
 IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
 DOCUMENTS = {".doc", ".docx", ".odt", ".txt", ".md", ".xls", ".xlsx", ".ppt", ".pptx", ".csv"}
+COMICS = {".zip": ".cbz", ".rar": ".cbr"}  # On the shelf, these are comics, and the phone goes by the name.
+BOOKS = {".epub", ".pdf", ".cbz", ".cbr"}  # What the phone also opens.
 KINDS = ("book", "music", "video", "image", "document", "other")
 UNFINISHED = {".part", ".crdownload", ".tmp", ".partial"}
 FILE_ID = re.compile(r"[0-9a-f]{32}")
@@ -31,7 +33,7 @@ MAX_FILES = 50_000
 
 @dataclass(frozen=True)
 class SharedFolder:
-    path: Path
+    path: Path  # It may also be a single file, such as a book that is read from where it is.
     label: str
 
 
@@ -58,7 +60,7 @@ class LibraryItem:
 
 def kind_of(path: Path) -> str:
     extension = path.suffix.lower()
-    if extension in ALLOWED_BOOK_EXTENSIONS - {".zip"}:
+    if extension in BOOKS:
         return "book"
     if extension in ALLOWED_AUDIO_EXTENSIONS - {".mp4"}:
         return "music"
@@ -73,6 +75,7 @@ def content_type(name: str) -> str:
     extra = {
         ".epub": "application/epub+zip",
         ".cbz": "application/vnd.comicbook+zip",
+        ".cbr": "application/vnd.comicbook-rar",
         ".opus": "audio/ogg",
     }
     guessed = extra.get(Path(name).suffix.lower()) or mimetypes.guess_type(name)[0]
@@ -107,6 +110,8 @@ class Library:
             titles = self.titles()
             found, changed = set(), False
             for folder in self.folders():
+                if (single := str(folder.path)) in known and not folder.path.exists():
+                    found.add(single)  # Its disk may be off. It is still a book of the shelf, with its reading.
                 for path in walk(folder.path):
                     if stopped() or len(found) >= MAX_FILES:
                         break
@@ -116,11 +121,15 @@ class Library:
                     try:
                         stat = path.stat()
                         title = titles.get(key) or COPY_SUFFIX.sub("", path.stem) or path.stem
+                        suffix = path.suffix.lower()
+                        name = title + (COMICS.get(suffix, suffix) if key in titles else suffix)
                         row = known.get(key)
                         same = (
                             row and row["size"] == stat.st_size and row["modified"] == stat.st_mtime
                         )
-                        if same and row["title"] == title and row["folder"] == folder.label:
+                        # A newer version of the app may know the kind of a file that is already in the list.
+                        kept = same and row["title"] == title and row["folder"] == folder.label
+                        if kept and row["kind"] == kind_of(Path(name)):
                             found.add(key)
                             continue
                         sha256 = row["sha256"] if same else hash_file(path, stopped)
@@ -141,9 +150,9 @@ class Library:
                                 self.device_id,
                                 row["file_id"] if same else uuid4().hex,
                                 sha256,
-                                title + path.suffix.lower(),
+                                name,
                                 title,
-                                kind_of(path),
+                                kind_of(Path(name)),
                                 folder.label,
                                 stat.st_size,
                                 stat.st_mtime,
@@ -258,6 +267,8 @@ class Library:
         return Path(row["path"]), row["name"]
 
     def _still_shared(self, path: Path) -> bool:
+        if any(path == folder.path for folder in self.folders()):
+            return True
         resolved = path.resolve()
         return any(resolved.is_relative_to(folder.path.resolve()) for folder in self.folders())
 
@@ -284,6 +295,9 @@ def hash_file(path: Path, stopped: Callable[[], bool] = lambda: False) -> str:
 
 
 def walk(root: Path):
+    if root.is_file():
+        yield root
+        return
     try:
         entries = sorted(root.iterdir())
     except OSError:

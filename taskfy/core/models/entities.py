@@ -208,6 +208,8 @@ class Book:
     progress_percent: int
     created_at: str
     updated_at: str
+    category: str = ""  # Empty while nobody chose it: see core/shelf.py.
+    collection: str = ""  # A folder inside the category, such as a series of comics.
 
     @classmethod
     def from_row(cls, row: Row) -> Book:

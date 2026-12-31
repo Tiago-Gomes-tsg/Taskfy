@@ -34,7 +34,7 @@ const zoom = (by) => {
   dados.set('letters', size)
   document.querySelector('.texto')?.style.setProperty('--letra', size)
 }
-export const actions = (sha256) => !online(sha256) && !/\.(pdf|cbz)$/i.test(fileOf(sha256)?.name) && [iconButton('Letra menor', 'zoom_out', () => zoom(-0.1)), iconButton('Letra maior', 'zoom_in', () => zoom(0.1))].map((control, index) => {
+export const actions = (sha256) => !online(sha256) && !/\.(pdf|cbz|cbr)$/i.test(fileOf(sha256)?.name) && [iconButton('Letra menor', 'zoom_out', () => zoom(-0.1)), iconButton('Letra maior', 'zoom_in', () => zoom(0.1))].map((control, index) => {
   control.replaceChildren(h('span', { class: index ? 'fs-4' : 'fs-6', 'aria-hidden': 'true' }, 'A'))
   return control
 })
@@ -129,10 +129,14 @@ export async function render(place, sha256) {
 
 async function fromFile(item) {
   const url = await conexao.urlOf(item)
+  if (/\.cbz$/i.test(item.name)) {
+    const book = await openBook(item.name, url, item.size).catch(() => null)
+    if (book) return book // Senão, tenta com o arquivo inteiro, como um que tem o nome trocado.
+  }
   if (item.size > BIG && /\.pdf$/i.test(item.name)) return openBook(item.name, url)
   if (item.size > MOST) throw new Error('Este arquivo é grande demais para abrir no celular. Abra no computador.')
   const response = await fetch(url)
-  if (!response.ok) throw new Error('Não consegui abrir o arquivo. Tente de novo.')
+  if (!response.ok) throw new Error('Não consegui abrir o arquivo. Veja se ele ainda está no computador e se o disco dele está ligado.')
   return openBook(item.name, await response.arrayBuffer())
 }
 

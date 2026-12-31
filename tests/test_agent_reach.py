@@ -159,7 +159,8 @@ NOT_ASKED = {
     "achievement_service": "fresh",
     "anime_service": "add_folder cover save_position servers session source_page target",  # `add` takes a folder too.
     "body_service": "before calculated changes days history notes remove remove_day sheet",  # ver_relatorio and anotar_corpo.
-    "book_service": "add_file extract_preview last_read sync_library",
+    # A whole folder takes minutes and shows how it goes. The agent adds one file at a time, and listar_livros says the folders.
+    "book_service": "add_file collections extract_preview file_of files_elsewhere folders import_many importable in_order is_missing last_read sync_library",
     "briefing_service": "greeting text",
     "care_service": "change history volumes warn_limit watch",
     "flashcard_service": "create_card create_deck get_or_create_deck next_interval review_summary",

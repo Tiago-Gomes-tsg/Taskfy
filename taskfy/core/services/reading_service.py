@@ -213,7 +213,7 @@ class ReadingService:
         if source and source.page_count:
             return True
         try:
-            return not pdf_pages.has_text(Path(book.file_path))
+            return not pdf_pages.has_text(self.book_service.file_of(book))
         except ValidationError:  # left to the text reader
             return False
 
@@ -226,17 +226,17 @@ class ReadingService:
         """Where the reader stopped, and how many pages there are."""
         source = self.store.source(book.id) or BookSource(book.id, None, "", 0, 0)
         if book.kind == "cbz":
-            source.page_count = len(self.book_service.comic_pages(Path(book.file_path)))
+            source.page_count = len(self.book_service.comic_pages(self.book_service.file_of(book)))
         elif book.kind == "pdf":
-            source.page_count = pdf_pages.count(Path(book.file_path))
+            source.page_count = pdf_pages.count(self.book_service.file_of(book))
         source.page_index = max(0, min(source.page_index, source.page_count - 1))
         return source
 
     def page(self, book: Book, index: int) -> bytes:
         if book.kind == "cbz":
-            return self.book_service.comic_page(Path(book.file_path), index)
+            return self.book_service.comic_page(self.book_service.file_of(book), index)
         if book.kind == "pdf":
-            return pdf_pages.render(Path(book.file_path), index)
+            return pdf_pages.render(self.book_service.file_of(book), index)
         self._check_online()
         source = self.store.source(book.id)
         repository = self.store.get(source.repository_id) if source and source.repository_id else None

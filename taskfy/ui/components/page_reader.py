@@ -39,6 +39,7 @@ class PageReader(QWidget):
 
     def _build(self) -> None:
         self.page_label = QLabel()
+        self.page_label.setWordWrap(True)
         self.page_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)

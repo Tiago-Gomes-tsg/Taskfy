@@ -226,6 +226,7 @@ def build_services(config: AppConfig | None = None) -> Services:
             SharedFolder(config.books_dir / "pdfs", "Estante"),
             SharedFolder(config.books_dir / "comics", "Estante"),
             SharedFolder(config.music_dir, "Músicas"),
+            *(SharedFolder(path, "Estante") for path in book_service.files_elsewhere()),
         ],
         book_service.titles_by_path,
         notes=shared_notes,
