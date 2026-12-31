@@ -23,7 +23,7 @@ from taskfy.core.services.achievement_service import (
     number_text,
 )
 from taskfy.core.text import fold
-from taskfy.core.time_utils import local_day, local_today, utc_now_iso
+from taskfy.core.time_utils import local_day, local_today, to_local, utc_now_iso
 
 # The phone reads the same file.
 READY = project_root() / "taskfy" / "resources" / "academia.json"
@@ -61,6 +61,8 @@ MAX_REPS = {"weight": 1000, "reps": 1000, "time": 6 * 3600}
 STEP = 2.5  # The usual next load, in kilos.
 MOST = {"cardio": 300, "minutes": 600, "calories": 5000}  # Of what a workout plans.
 MAX_REST = 900  # Seconds.
+MAX_OPTIONS = 5  # For each exercise of a workout.
+CARDIO = "Cardio"
 MAX_TEXT = 500  # Letters in the notes of an exercise and in what a workout is about.
 MAX_PHOTO = 300_000  # Bytes. The screens make it smaller than this.
 TRAINED = (1, 10, 25, 50, 100, 200, 300, 500, 1000)  # Days.
@@ -113,6 +115,16 @@ class Week:
     sets: int
     volume: float
     muscles: list[tuple[str, int]]
+
+
+def is_cardio(exercise: GymExercise) -> bool:
+    return exercise.muscle == CARDIO and exercise.kind == "time"
+
+
+def as_option(item: GymItem, planned: GymExercise, option: GymExercise) -> GymItem:
+    """The plan for an option: as many sets, and the same repetitions unless one of them is measured by time."""
+    same = (planned.kind == "time") == (option.kind == "time")
+    return replace(item, exercise_id=option.id, reps=item.reps if same else 0, reps_max=item.reps_max if same else 0)
 
 
 class GymService:
@@ -219,6 +231,9 @@ class GymService:
                 for item in self.gym.items(workout.id):
                     if item.exercise_id == exercise_id:
                         self.gym.delete_item(item.id)
+            for option in self.gym.options():
+                if option.exercise_id == exercise_id:
+                    self.gym.delete_option(option.id)
             self.gym.save_exercise(exercise_id, archived_at=utc_now_iso())
         else:
             self.gym.delete_exercise(exercise_id)
@@ -280,6 +295,8 @@ class GymService:
         items = self.gym.items(workout_id)
         if any(item.exercise_id == exercise_id for item in items):
             raise ValidationError("Este exercício já está no treino.")
+        if exercise_id in self.places(workout_id):
+            raise ValidationError("Este exercício já é uma opção de outro neste treino. Tire de lá antes.")
         position = max((item.position for item in items), default=-1) + 1
         return self.gym.save_item(
             None, workout_id=workout_id, exercise_id=exercise_id, position=position, **_plan(sets, reps, reps_max)
@@ -308,6 +325,73 @@ class GymService:
 
     def remove_item(self, item_id: int) -> None:
         self.gym.delete_item(item_id)
+
+    # Options: what can be done in the place of an exercise. The sets of any of them count as the ones of the planned exercise.
+
+    def options(self, workout_id: int) -> dict[int, list[GymExercise]]:
+        """By planned exercise, in the order to try them."""
+        exercises = {item.id: item for item in self.exercises()}
+        planned = {item.id: item.exercise_id for item in self.gym.items(workout_id)}
+        seen, found = set(planned.values()), {}
+        for option in self.gym.options():
+            # Two devices may have put the same exercise in two places: the first one stays.
+            if option.item_id in planned and option.exercise_id in exercises and option.exercise_id not in seen:
+                seen.add(option.exercise_id)
+                found.setdefault(planned[option.item_id], []).append(exercises[option.exercise_id])
+        return found
+
+    def places(self, workout_id: int) -> dict[int, int]:
+        """Each option with the planned exercise that it can replace."""
+        return {option.id: planned for planned, options in self.options(workout_id).items() for option in options}
+
+    def set_options(self, item_id: int, exercises: list[int]) -> None:
+        """These options, in this order, and no other."""
+        wanted = list(dict.fromkeys(exercises))
+        workout = next((item.workout_id for one in self.workouts() for item in self.gym.items(one.id) if item.id == item_id), None)
+        if workout is None:
+            raise NotFoundError("Este exercício não está mais no treino.")
+        if len(wanted) > MAX_OPTIONS:
+            raise ValidationError(f"Cada exercício tem até {MAX_OPTIONS} opções.")
+        planned = {item.exercise_id: item.id for item in self.gym.items(workout)}
+        places = self.places(workout)
+        for exercise_id in wanted:
+            name = self.exercise(exercise_id).name
+            if exercise_id in planned:
+                raise ValidationError(f"{name} já está neste treino.")
+            if exercise_id in places and planned[places[exercise_id]] != item_id:
+                raise ValidationError(f"{name} já é opção de {self.exercise(places[exercise_id]).name} neste treino.")
+        before = {}
+        for option in self.gym.options():
+            if option.item_id != item_id:
+                continue
+            if option.exercise_id in wanted and option.exercise_id not in before:
+                before[option.exercise_id] = option
+            else:
+                self.gym.delete_option(option.id)
+        for position, exercise_id in enumerate(wanted):
+            now = before.get(exercise_id)
+            if not now:
+                self.gym.save_option(None, item_id=item_id, exercise_id=exercise_id, position=position)
+            elif now.position != position:
+                self.gym.save_option(now.id, position=position)
+
+    def done_in(self, workout_id: int | None, done: dict[int, list[GymSet]]) -> dict[int, list[GymSet]]:
+        """Sets by exercise, with the ones of an option under the planned exercise."""
+        places, found = self.places(workout_id) if workout_id else {}, {}
+        for exercise_id, sets in done.items():
+            found.setdefault(places.get(exercise_id, exercise_id), []).extend(sets)
+        return {key: sorted(sets, key=lambda item: (item.done_at, item.id)) for key, sets in found.items()}
+
+    def cardio_on(self, day: date) -> int:
+        """Seconds of cardio on a date."""
+        cardio = {item.id for item in self.gym.exercises() if is_cardio(item)}
+        return sum(item.reps for key, sets in self.sets_on(day).items() if key in cardio for item in sets)
+
+    def minutes(self, sets: list[GymSet]) -> int:
+        """From the start of the first set to the end of the last one, in one date. Only a timed one tells when it started."""
+        timed = {item.id for item in self.gym.exercises() if item.kind == "time"}
+        starts = [to_local(item.done_at) - timedelta(seconds=item.reps if item.exercise_id in timed else 0) for item in sets]
+        return int((max(to_local(item.done_at) for item in sets) - min(starts)).total_seconds() // 60)
 
     def usual_workout(self, day: date) -> GymWorkout | None:
         """The one of the weekday, without looking at what changed on the date."""
@@ -399,7 +483,7 @@ class GymService:
     def suggestion(self, item: GymItem) -> float | None:
         """A greater load, or less help, when all that was planned was done the last time. In a range, up to its end."""
         exercise, last = self.exercise(item.exercise_id), self.last_same(item.exercise_id)
-        if not last or exercise.kind != "weight" or (not last.best and exercise.counts != "body"):
+        if not last or not item.reps or exercise.kind != "weight" or (not last.best and exercise.counts != "body"):
             return None
         full = [done for done in last.same if done.weight == last.best and done.reps >= (item.reps_max or item.reps)]
         if len(full) < item.sets or _beats(self.guess(item.exercise_id)[0], last.best, exercise.counts):
@@ -702,7 +786,7 @@ def drawing_of(exercise: GymExercise) -> Drawing | None:
 
 
 def rest_text(exercise: GymExercise) -> str:
-    """1min 30s a 2min, or nothing."""
+    """1min 20s a 1min 50s, or nothing."""
     # An older version on another device changes only the first number.
     return goal_text("time", exercise.rest_seconds, exercise.rest_max if exercise.rest_max > exercise.rest_seconds else 0)
 

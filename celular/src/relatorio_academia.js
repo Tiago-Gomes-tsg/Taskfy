@@ -75,10 +75,7 @@ export function report(kind, day = dayKey(new Date())) {
 }
 
 function totals(byDay) {
-  const minutes = [...byDay.values()].reduce((sum, sets) => {
-    const moments = sets.map((item) => Number(parse(item.done_at)))
-    return sum + Math.floor((Math.max(...moments) - Math.min(...moments)) / 60000)
-  }, 0)
+  const minutes = [...byDay.values()].reduce((sum, sets) => sum + academia.minutesOf(sets), 0)
   const done = [...byDay.values()].flat()
   return { days: byDay.size, sets: done.length, volume: academia.lifted(done), minutes }
 }
@@ -92,7 +89,8 @@ function bars(kind, start, end, byDay) {
     .map((when) => [kind === 'week' ? WEEK[weekday(when)] : String(Number(when.slice(8))), byDay.get(when)?.length ?? 0])
 }
 
-const kilos = (value) => `${numberText(Math.round(value * 10) / 10)} kg`
+/** De uma tonelada em diante, a fração de quilo só atrapalha a leitura. */
+const kilos = (value) => `${numberText(value < 1000 ? Math.round(value * 10) / 10 : Math.floor(value + 0.5))} kg`
 const time = (minutes) => [minutes >= 60 && `${Math.floor(minutes / 60)} h`, (minutes % 60 || minutes < 60) && `${minutes % 60} min`].filter(Boolean).join(' ')
 
 export const numbers = ({ days, sets, volume, minutes }) => [

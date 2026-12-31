@@ -8,7 +8,7 @@ from taskfy.core.models.entities import GymExercise, GymSet, GymWorkout
 from taskfy.core.services.achievement_service import Achievement
 from taskfy.core.services.gym_service import GymService, lifted, sets_text, weight_text
 from taskfy.core.services.workout_tasks import WorkoutTasks, title_of
-from taskfy.core.time_utils import local_today, to_local
+from taskfy.core.time_utils import local_today
 
 
 @dataclass(frozen=True)
@@ -20,9 +20,10 @@ class Training:
     said: bool  # The person said that it was over.
     done: list[tuple[GymExercise, list[GymSet]]]
     missing: list[tuple[GymExercise, int, int]]  # Sets done and planned. Only of today: the workout may have changed since.
-    minutes: int  # From the first set to the last one.
+    minutes: int  # From the start of the first set to the end of the last one.
     volume: float
     records: list[Achievement]
+    cardio: tuple[int, int] = (0, 0)  # Minutes done and planned, when some are missing. Only of today too.
 
     @property
     def finished(self) -> bool:
@@ -49,14 +50,17 @@ class Training:
 
     @property
     def missing_text(self) -> str:
-        return "; ".join(f"{exercise.name} ({made} de {planned} séries)" for exercise, made, planned in self.missing)
+        texts = [f"{exercise.name} ({made} de {planned} séries)" for exercise, made, planned in self.missing]
+        if self.cardio[1]:
+            texts.append(f"cardio ({self.cardio[0]} de {self.cardio[1]} min)")
+        return "; ".join(texts)
 
     def lines(self) -> list[str]:
         lines = [", ".join(" ".join(pair) for pair in self.numbers)]
         lines += [f"{exercise.name}: {sets_text(exercise.kind, sets)}" for exercise, sets in self.done]
         if self.records:
             lines.append(f"Recordes: {'; '.join(item.title for item in self.records)}")
-        if self.missing:
+        if self.missing_text:
             lines.append(f"Ficou faltando: {self.missing_text}")
         return lines
 
@@ -86,16 +90,18 @@ class WorkoutEnd:
         exercises = {item.id: item for item in self.gym.gym.exercises()}
         workout = next((item for item in self.gym.gym.workouts() if item.id == workout_id), None)
         plan = self.gym.items(workout.id) if workout and day == local_today() else []
-        moments = sorted(to_local(item.done_at) for item in sets)
+        made = self.gym.done_in(workout.id, done) if plan else {}
+        cardio = self.gym.cardio_on(day) // 60 if workout and day == local_today() else 0
         return Training(
             day,
             workout,
             bool(end),
             [(exercises[key], items) for key, items in done.items()],
-            [(exercise, len(done.get(exercise.id, [])), item.sets) for item, exercise in plan if len(done.get(exercise.id, [])) < item.sets],
-            int((moments[-1] - moments[0]).total_seconds() // 60),
+            [(exercise, len(made.get(exercise.id, [])), item.sets) for item, exercise in plan if len(made.get(exercise.id, [])) < item.sets],
+            self.gym.minutes(sets),
             lifted(sets),
             self.gym.records_on(day),
+            (cardio, workout.cardio) if workout and day == local_today() and cardio < workout.cardio else (0, 0),
         )
 
     def finish(self, workout_id: int | None = None) -> Training:

@@ -999,6 +999,23 @@ public class TaskfyLink extends Plugin {
         });
     }
 
+    // O cronômetro do cardio. Veja Cardio.java.
+
+    @PluginMethod
+    public void cardioSet(PluginCall call) {
+        boolean ask = call.getObject("timer") != null && Build.VERSION.SDK_INT >= 33 && getPermissionState("avisos") == PermissionState.PROMPT;
+        if (ask) requestPermissionForAlias("avisos", call, "depoisDoCardio");
+        else depoisDoCardio(call);
+    }
+
+    @PermissionCallback
+    private void depoisDoCardio(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            Cardio.escolher(getContext(), call.getObject("timer"));
+            return new JSObject().put("shows", Cardio.mostra(getContext()));
+        });
+    }
+
     // Os widgets da tela inicial. Veja Widgets.java.
 
     @PluginMethod

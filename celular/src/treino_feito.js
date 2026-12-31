@@ -2,7 +2,7 @@
 // As séries são salvas quando são feitas, nunca aqui. Reabrir só tira a marca.
 import * as academia from './academia.js'
 import * as dados from './dados.js'
-import { dayKey, parse } from './tempo.js'
+import { dayKey } from './tempo.js'
 import { ended, titleOf } from './treinos.js'
 
 const KIND = 'gym_end'
@@ -18,16 +18,19 @@ export function training(day = dayKey(new Date()), workout = null) {
   const most = [...new Set(used)].reduce((best, uid) => (best && used.filter((one) => one === best).length >= used.filter((one) => one === uid).length ? best : uid), null)
   const chosen = dados.find(end ? end.workout_id : workout ?? most) ?? null
   const done = group(sets)
-  const count = (uid) => done.get(uid)?.length ?? 0
-  const moments = sets.map((item) => Number(parse(item.done_at)))
+  const places = chosen && today ? academia.places(chosen.uid) : new Map()
+  const made = (uid) => sets.filter((item) => (places.get(item.exercise_id) ?? item.exercise_id) === uid).length
+  const cardio = chosen && today ? Math.floor(academia.cardioOn(day) / 60) : 0
   return {
     day, workout: chosen, said: Boolean(end), title: chosen ? titleOf(chosen) : 'Treino livre', sets: sets.length,
     // O dia que acaba também termina o treino, para nada depender de lembrar do botão.
     finished: Boolean(end) || !today,
     done: [...done].map(([uid, items]) => ({ exercise: dados.find(uid), items })).filter((item) => item.exercise),
     // Só hoje: o treino pode ter mudado desde então.
-    missing: (chosen && today ? academia.items(chosen.uid) : []).filter((item) => count(item.exercise_id) < item.sets).map((item) => ({ exercise: item.exercise, made: count(item.exercise_id), planned: item.sets })),
-    minutes: Math.floor((Math.max(...moments) - Math.min(...moments)) / 60000), volume: academia.lifted(sets), records: academia.recordsOn(day),
+    missing: (chosen && today ? academia.items(chosen.uid) : []).filter((item) => made(item.exercise_id) < item.sets).map((item) => ({ exercise: item.exercise, made: made(item.exercise_id), planned: item.sets })),
+    // Minutos feitos e planejados, quando faltam. Também só hoje.
+    cardio: chosen && today && cardio < (chosen.cardio ?? 0) ? [cardio, chosen.cardio] : null,
+    minutes: academia.minutesOf(sets), volume: academia.lifted(sets), records: academia.recordsOn(day),
   }
 }
 function group(sets) {
@@ -42,12 +45,13 @@ export const numbers = ({ sets, done, volume, minutes }) => [
   volume && [academia.weightText(Math.round(volume * 10) / 10), 'levantados'], minutes && [`${minutes} min`, 'da primeira à última série'],
 ].filter(Boolean)
 
-export const missingText = ({ missing }) => missing.map((item) => `${item.exercise.name} (${item.made} de ${item.planned} séries)`).join('; ')
+export const missingText = ({ missing, cardio }) => [...missing.map((item) => `${item.exercise.name} (${item.made} de ${item.planned} séries)`),
+  cardio && `cardio (${cardio[0]} de ${cardio[1]} min)`].filter(Boolean).join('; ')
 
 export const lines = (one) => [numbers(one).map((pair) => pair.join(' ')).join(', '),
   ...one.done.map(({ exercise, items }) => `${exercise.name}: ${academia.setsText(exercise.kind, items)}`),
   one.records.length && `Recordes: ${one.records.map((item) => item.title).join('; ')}`,
-  one.missing.length && `Ficou faltando: ${missingText(one)}`].filter(Boolean)
+  missingText(one) && `Ficou faltando: ${missingText(one)}`].filter(Boolean)
 
 /** Também conclui a tarefa de hoje. A etapa que não foi feita continua aberta nela. */
 export async function finish(workout = null) {

@@ -54,6 +54,14 @@ test('o descanso conta e avisa com o aplicativo fechado, sem nada rodando', () =
   assert.match(fonte('TaskfyLink'), /void restSet\(/)
 })
 
+test('o cardio conta e avisa a meta com o aplicativo fechado, sem nada rodando', () => {
+  const fonte = (nome) => ler(`app/src/main/java/app/taskfy/celular/${nome}.java`)
+  assert.match(fonte('Cardio'), /setUsesChronometer\(true\)/)
+  assert.doesNotMatch(fonte('Cardio'), /start\w*Service|Timer|java\.net/)
+  assert.match(fonte('AvisosReceiver'), /Cardio\.TOCOU[^\n]+Cardio\.tocou/)
+  assert.match(fonte('TaskfyLink'), /void cardioSet\(/)
+})
+
 test('os widgets não acordam o celular, não se atualizam por tempo e só o Android chama', () => {
   const pedidos = ler('app/src/main/AndroidManifest.xml')
   const fonte = ler('app/src/main/java/app/taskfy/celular/Widgets.java')

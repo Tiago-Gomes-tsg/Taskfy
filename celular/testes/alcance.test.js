@@ -21,11 +21,11 @@ function used(files) {
 }
 const exported = (name) => new Set([...read(`${name}.js`).matchAll(/^export (?:async )?(?:function\*?|const|let) (\[[^\]]+\]|\w+)/gm)].flatMap(([, names]) => names.match(/\w+/g)))
 
-const MODULES = ['academia', 'anime', 'bases', 'bloqueio', 'cadernos', 'catalogo', 'conexao', 'conquistas', 'corpo', 'cronograma', 'estudos', 'financas', 'foco', 'github', 'google', 'notas', 'patrimonio', 'persona', 'planejar', 'regras', 'resumo', 'taxas']
+const MODULES = ['academia', 'anime', 'bases', 'bloqueio', 'cadernos', 'cardio', 'catalogo', 'conexao', 'conquistas', 'corpo', 'cronograma', 'estudos', 'financas', 'foco', 'github', 'google', 'notas', 'patrimonio', 'persona', 'planejar', 'regras', 'resumo', 'taxas']
 // O que fica com a pessoa, ou só mostra algo na tela.
 const FORA = {
   // A Academia tem um trabalho próprio em andamento.
-  academia: 'MUSCLES PLANS MAX_TEXT KINDS missing misplaced setMuscle photoOf setPhoto removeItem moveItem workoutFor changeSet removeSet today history lastTime week setLoad guess suggestion bests toNumber numberText weightText bestText setsText MAX_DROPS wayOf countedOf hasWeights partsOf nextDrop',
+  academia: 'asOption MAX_OPTIONS MUSCLES PLANS MAX_TEXT KINDS missing misplaced setMuscle photoOf setPhoto removeItem moveItem workoutFor changeSet removeSet today history lastTime week setLoad guess suggestion bests toNumber numberText weightText bestText setsText MAX_DROPS wayOf countedOf hasWeights partsOf nextDrop',
   // O vídeo na tela, e a senha do Jellyfin.
   anime: 'outside savePosition signIn streamOf',
   // escrever_nota faz o resto, com o texto da base inteira.
@@ -34,6 +34,8 @@ const FORA = {
   bases: 'KINDS bare nameOf one discard starting add store rename change editable',
   // Ela responde na própria conversa, e lê com entriesForAi. noteOf só diz na tela se a nota ainda existe.
   cadernos: 'askAi ask around entries noteOf',
+  // Para descartar o tempo, ela termina e apaga a série, que pede a confirmação da pessoa.
+  cardio: 'androidWarns discard',
   // Ler um catálogo é na tela. Pela conversa do computador, ela procura e põe na Estante.
   catalogo: 'openFeed search pageUrl',
   // Quais aparelhos entram e saem é a pessoa quem decide.

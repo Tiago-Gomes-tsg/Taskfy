@@ -469,6 +469,18 @@ CREATE TABLE IF NOT EXISTS gym_items (
 
 CREATE INDEX IF NOT EXISTS idx_gym_items_workout ON gym_items(workout_id, position);
 
+-- What can be done in the place of an exercise of a workout, such as when the machine is taken.
+CREATE TABLE IF NOT EXISTS gym_options (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES gym_items(id) ON DELETE CASCADE,
+    exercise_id INTEGER NOT NULL REFERENCES gym_exercises(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_gym_options_item ON gym_options(item_id, position);
+
 -- One row per set done. In an exercise measured by time, `reps` has the seconds. When the weight was lowered in the middle
 -- of the set, `drops` has what came after, such as "15x4 10x3": it is still one set.
 CREATE TABLE IF NOT EXISTS gym_sets (

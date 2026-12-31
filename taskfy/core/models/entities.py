@@ -533,6 +533,22 @@ class GymItem:
 
 
 @dataclass(slots=True)
+class GymOption:
+    """An exercise that can take the place of the one of an item."""
+
+    id: int
+    item_id: int
+    exercise_id: int
+    position: int
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> GymOption:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
 class GymSet:
     id: int
     exercise_id: int

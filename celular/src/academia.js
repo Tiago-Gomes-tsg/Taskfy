@@ -18,6 +18,7 @@ const LATER = {
 export const PLANS = [['cardio', 'Cardio', 'min', 300], ['minutes', 'Duração', 'min', 600], ['calories', 'Gasto estimado', 'kcal', 5000]]
 export const NO_DRAWING = '-'
 const MAX_REST = 900 // Segundos.
+export const MAX_OPTIONS = 5 // De cada exercício de um treino.
 export const MAX_TEXT = 500 // Letras nas observações e na descrição.
 // Como o peso é contado. Sem escolha ele é só um número: nada se diz dele, e ele conta uma vez.
 export const ASSIST = 'assist'
@@ -38,7 +39,7 @@ export const STEP = 2.5 // O próximo peso, em quilos.
 const TRAINED = [1, 10, 25, 50, 100, 200, 300, 500, 1000] // Dias.
 const LIFTED = [1, 10, 50, 100, 250, 500, 1000] // Toneladas.
 const [LOAD, PHOTO, CHANGED] = ['gym_load', 'gym_photo', 'gym_day']
-const [EXERCISE, WORKOUT, ITEM, SET] = ['gym_exercise', 'gym_workout', 'gym_item', 'gym_set']
+const [EXERCISE, WORKOUT, ITEM, SET, OPTION] = ['gym_exercise', 'gym_workout', 'gym_item', 'gym_set', 'gym_option']
 
 const byName = (a, b) => a.name.localeCompare(b.name, 'pt-BR')
 const same = (one, other) => fold(one) === fold(other)
@@ -94,7 +95,8 @@ export async function setMuscle(uid, muscle) {
 /** Tira da lista e dos treinos. Verdadeiro quando ficou guardado, por ter histórico. */
 export async function removeExercise(uid) {
   const kept = used(uid)
-  await dados.erase(...dados.list(ITEM).filter((item) => item.exercise_id === uid).map((item) => item.uid))
+  for (const item of dados.list(ITEM).filter((one) => one.exercise_id === uid)) await removeItem(item.uid)
+  await dados.erase(...dados.list(OPTION).filter((item) => item.exercise_id === uid).map((item) => item.uid))
   if (kept) await dados.save(uid, EXERCISE, { archived_at: dados.utcNow() })
   else await dados.erase(...dados.list(PHOTO).filter((item) => item.exercise_id === uid).map((item) => item.uid), uid)
   return kept
@@ -198,7 +200,8 @@ export async function saveWorkout(name, days, uid = null, { about, ...plans } = 
 
 /** As séries já feitas continuam no histórico. */
 export async function removeWorkout(uid) {
-  await dados.erase(...dados.list(ITEM).filter((item) => item.workout_id === uid).map((item) => item.uid), uid)
+  for (const item of dados.list(ITEM).filter((one) => one.workout_id === uid)) await removeItem(item.uid)
+  await dados.erase(uid)
 }
 
 function plan(count, low, high) {
@@ -210,12 +213,13 @@ function plan(count, low, high) {
 export async function addItem(workout, exercise, count = 3, reps = 10, repsMax = 0) {
   const before = items(workout)
   if (before.some((item) => item.exercise_id === exercise)) throw new Error('Este exercício já está no treino.')
+  if (places(workout).has(exercise)) throw new Error('Este exercício já é uma opção de outro neste treino. Tire de lá antes.')
   const position = Math.max(-1, ...before.map((item) => item.position)) + 1
   return dados.save(null, ITEM, { workout_id: workout, exercise_id: exercise, position, ...plan(count, reps, repsMax) })
 }
 
 export const planItem = async (uid, count, reps, repsMax = 0) => dados.save(uid, ITEM, plan(count, reps, repsMax))
-export const removeItem = (uid) => dados.erase(uid)
+export const removeItem = (uid) => dados.erase(...dados.list(OPTION).filter((item) => item.item_id === uid).map((item) => item.uid), uid)
 
 export async function moveItem(workout, uid, step) {
   const order = items(workout)
@@ -230,6 +234,69 @@ export async function moveItem(workout, uid, step) {
 export async function orderItems(workout, exercises) {
   const place = (item) => (exercises.includes(item.exercise_id) ? exercises.indexOf(item.exercise_id) : exercises.length)
   await dados.saveAll(items(workout).sort((a, b) => place(a) - place(b)).map((item, position) => [item.uid, ITEM, { position }]))
+}
+
+// Opções: o que dá para fazer no lugar de um exercício do treino. As séries de qualquer uma contam como as do planejado.
+
+const optionRows = () => dados.list(OPTION).sort((a, b) => a.position - b.position || a.created_at.localeCompare(b.created_at))
+
+/** Por exercício planejado, na ordem em que a pessoa quer tentar. */
+export function options(workout) {
+  const planned = new Map(items(workout).map((item) => [item.uid, item.exercise_id]))
+  const [seen, found] = [new Set(planned.values()), new Map()]
+  for (const option of optionRows()) {
+    const exercise = dados.find(option.exercise_id)
+    // Dois aparelhos podem ter posto o mesmo exercício em dois lugares: o primeiro fica.
+    if (!planned.has(option.item_id) || !exercise || exercise.archived_at || seen.has(exercise.uid)) continue
+    seen.add(exercise.uid)
+    const main = planned.get(option.item_id)
+    found.set(main, [...found.get(main) ?? [], exercise])
+  }
+  return found
+}
+
+/** Cada opção com o exercício planejado que ela substitui. */
+export const places = (workout) => new Map([...options(workout)].flatMap(([planned, list]) => list.map((item) => [item.uid, planned])))
+
+/** Estas opções, nesta ordem, e nenhuma outra. */
+export async function setOptions(uid, exercises) {
+  const item = dados.find(uid)
+  if (!item) throw new Error('Este exercício não está mais no treino.')
+  const wanted = [...new Set(exercises)]
+  if (wanted.length > MAX_OPTIONS) throw new Error(`Cada exercício tem até ${MAX_OPTIONS} opções.`)
+  const planned = new Map(items(item.workout_id).map((one) => [one.exercise_id, one.uid]))
+  const taken = places(item.workout_id)
+  for (const exercise of wanted) {
+    const { name } = dados.find(exercise)
+    if (planned.has(exercise)) throw new Error(`${name} já está neste treino.`)
+    if (taken.has(exercise) && planned.get(taken.get(exercise)) !== uid) throw new Error(`${name} já é opção de ${dados.find(taken.get(exercise)).name} neste treino.`)
+  }
+  const [before, gone] = [new Map(), []]
+  for (const option of optionRows().filter((one) => one.item_id === uid)) {
+    if (wanted.includes(option.exercise_id) && !before.has(option.exercise_id)) before.set(option.exercise_id, option)
+    else gone.push(option.uid)
+  }
+  if (gone.length) await dados.erase(...gone)
+  await dados.saveAll(wanted.map((exercise, position) => [before.get(exercise), exercise, position]).filter(([now, , position]) => now?.position !== position)
+    .map(([now, exercise, position]) => [now?.uid ?? null, OPTION, { item_id: uid, exercise_id: exercise, position }]))
+}
+
+/** O planejado para uma opção: as mesmas séries e, a menos que só uma delas seja por tempo, as mesmas repetições. */
+export function asOption(item, option) {
+  const alike = (item.exercise.kind === 'time') === (option.kind === 'time')
+  return { ...item, exercise_id: option.uid, exercise: option, reps: alike ? item.reps : 0, reps_max: alike ? item.reps_max : 0 }
+}
+
+export const CARDIO = 'Cardio'
+export const isCardio = (exercise) => exercise?.muscle === CARDIO && exercise.kind === 'time'
+/** Segundos de cardio em uma data. */
+export const cardioOn = (day) => setsOn(day).filter((item) => isCardio(dados.find(item.exercise_id))).reduce((sum, item) => sum + item.reps, 0)
+
+/** Do começo da primeira série ao fim da última, em uma data. Só a que é por tempo diz quando começou. */
+export function minutesOf(sets) {
+  const ends = sets.map((item) => Number(parse(item.done_at)))
+  const starts = sets.map((item, index) => ends[index] - (dados.find(item.exercise_id)?.kind === 'time' ? item.reps * 1000 : 0))
+  return Math.floor((Math.max(...ends) - Math.min(...starts)) / 60000)
 }
 
 export const isDay = (text) => /^\d{4}-\d\d-\d\d$/.test(text) && dayKey(new Date(`${text}T12:00`)) === text
@@ -377,7 +444,7 @@ export function guess(exercise, planReps = 0, all = sets()) {
 export function suggestion(item, all = sets()) {
   const last = lastSame(item.exercise_id, all)
   const way = wayOf(dados.find(item.exercise_id))
-  if (!last || dados.find(item.exercise_id).kind !== 'weight' || (!last.best && way !== 'body')) return null
+  if (!last || !item.reps || dados.find(item.exercise_id).kind !== 'weight' || (!last.best && way !== 'body')) return null
   const full = last.same.filter((set) => set.weight === last.best && set.reps >= (item.reps_max || item.reps))
   if (full.length < item.sets || beats(guess(item.exercise_id, 0, all).weight, last.best, way)) return null
   if (way === ASSIST) return Math.max(0, last.best - STEP)
@@ -516,7 +583,7 @@ export function timeText(seconds) {
   return minutes && rest ? `${minutes}min ${rest}s` : minutes ? `${minutes}min` : `${rest}s`
 }
 
-/** 1min 30s a 2min, ou nada. Uma versão antiga em outro aparelho muda só o primeiro número. */
+/** 1min 20s a 1min 50s, ou nada. Uma versão antiga em outro aparelho muda só o primeiro número. */
 export const restText = ({ rest_seconds: least, rest_max: most }) => (least ? [least, most > least && most].filter(Boolean).map(timeText).join(' a ') : '')
 
 const rangeText = (low, high) => (high ? `${low} a ${high}` : String(low))

@@ -344,3 +344,33 @@ test('o fim do treino, o resumo e a reabertura são iguais nos dois lados', asyn
   assert.match(await run('finalizar_treino', { reabrir: true }), /aberto de novo/)
   await same()
 })
+
+test('as opções e o tempo do cardio chegam iguais ao computador, com o que falta contado do mesmo jeito', async () => {
+  const { run } = await import('../src/agente/ferramentas.js')
+  const mine = () => academia.workouts().map((workout) => [workout.name, [...academia.options(workout.uid)].map(([uid, list]) => [dados.find(uid).name, list.map((one) => one.name)]).sort()])
+  const names = ['Lugar um', 'Lugar dois', 'Lugar três', 'Lugar quatro', 'Lugar cinco']
+  await run('montar_treino', { nome: 'Opções', dias: [], cardio: 18, exercicios: names.slice(0, 2).map((nome) => ({ nome, musculo: 'Costas', series: 2, repeticoes: 9 })) })
+  for (const name of names.slice(2)) await run('editar_exercicio', { exercicio: name, musculo: 'Costas' })
+  await run('editar_exercicio', { exercicio: 'Pista azul', musculo: 'Cardio', tipo: 'tempo' })
+  const workout = academia.workouts().find((item) => item.name === 'Opções')
+  let seed = 7
+  const pick = (most) => (seed = (seed * 48271) % 2147483647) % most
+  for (let round = 0; round < 12; round += 1) {
+    const [main, list] = [names[pick(2)], names.slice(2).sort(() => pick(3) - 1).slice(0, pick(4))]
+    try {
+      if (round % 2) await pc.run('gym_options', ['Opções', main, list])
+      else await run('montar_treino', { nome: 'Opções', exercicios: [{ nome: main, opcoes: list }] })
+    } catch (error) { assert.match(String(error), /já é opção/) }
+    await conexao.sync()
+    assert.deepEqual(mine(), await pc.run('gym_options'), `rodada ${round}`)
+  }
+  for (const name of names.slice(0, 2)) await run('montar_treino', { nome: 'Opções', exercicios: [{ nome: name, opcoes: [] }] })
+  await run('montar_treino', { nome: 'Opções', exercicios: [{ nome: names[0], opcoes: names.slice(2, 4) }] })
+  const uid = (name) => academia.exercises().find((item) => item.name === name).uid
+  for (let count = 0; count < 9; count += 1) await academia.log(uid(names[2]), 9, 750, workout.uid)
+  await academia.log(uid('Pista azul'), 610, 0, workout.uid)
+  await conexao.sync()
+  const found = feito.training()
+  assert.match(feito.missingText(found), /^Lugar dois \(0 de 2 séries\); cardio \(10 de 18 min\)$/)
+  assert.deepEqual([found.minutes, feito.lines(found)], (await pc.run('gym_end', ['see', 0])).slice(4).filter((_part, index) => index !== 1))
+})

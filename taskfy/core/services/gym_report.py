@@ -12,7 +12,7 @@ from taskfy.core.models.entities import GymSet
 from taskfy.core.services.achievement_service import number_text
 from taskfy.core.services.body_service import BodyService, Change
 from taskfy.core.services.gym_service import GymService, lifted
-from taskfy.core.time_utils import local_day, local_today, to_local
+from taskfy.core.time_utils import local_day, local_today
 
 KINDS = (("day", "Dia"), ("week", "Semana"), ("month", "Mês"), ("year", "Ano"))
 BEFORE = {"day": "o dia anterior", "week": "a semana anterior", "month": "o mês anterior", "year": "o ano anterior"}
@@ -28,7 +28,7 @@ class Totals:
     days: int
     sets: int
     volume: float
-    minutes: int  # From the first set to the last one of each day.
+    minutes: int  # From the start of the first set to the end of the last one of each day.
 
     @property
     def numbers(self) -> list[tuple[str, str]]:
@@ -122,8 +122,8 @@ class GymReport:
             kind,
             start,
             end,
-            _totals(inside),
-            _totals({when: sets for when, sets in by_day.items() if previous[0] <= when <= stop}),
+            self._totals(inside),
+            self._totals({when: sets for when, sets in by_day.items() if previous[0] <= when <= stop}),
             partial,
             _bars(kind, start, end, inside),
             sorted(muscles.items(), key=lambda pair: (-pair[1], pair[0])),
@@ -137,6 +137,10 @@ class GymReport:
             sorted(records.values(), key=lambda pair: (-pair[0].toordinal(), pair[1])),
             self.body.changes(start, end),
         )
+
+    def _totals(self, by_day: dict[date, list[GymSet]]) -> Totals:
+        done = [item for sets in by_day.values() for item in sets]
+        return Totals(len(by_day), len(done), lifted(done), sum(self.gym.minutes(sets) for sets in by_day.values()))
 
 
 def period(kind: str, day: date) -> tuple[date, date]:
@@ -169,15 +173,6 @@ def period_title(kind: str, day: date) -> str:
     return f"{DAY[start.weekday()]}, {start:%d/%m/%Y}"
 
 
-def _totals(by_day: dict[date, list[GymSet]]) -> Totals:
-    minutes = 0
-    for sets in by_day.values():
-        moments = sorted(to_local(item.done_at) for item in sets)
-        minutes += int((moments[-1] - moments[0]).total_seconds() // 60)
-    done = [item for sets in by_day.values() for item in sets]
-    return Totals(len(by_day), len(done), lifted(done), minutes)
-
-
 def _bars(kind: str, start: date, end: date, by_day: dict[date, list[GymSet]]) -> list[tuple[str, int]]:
     if kind == "day":
         return []
@@ -191,7 +186,8 @@ def _bars(kind: str, start: date, end: date, by_day: dict[date, list[GymSet]]) -
 
 
 def _kilos(value: float) -> str:
-    return f"{number_text(round(value, 1))} kg"
+    """From a tonne on, a fraction of a kilo only gets in the way."""
+    return f"{number_text(round(value, 1) if value < 1000 else int(value + 0.5))} kg"
 
 
 def _time(minutes: int) -> str:

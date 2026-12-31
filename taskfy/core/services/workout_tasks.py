@@ -22,6 +22,7 @@ class Link:
     workout: GymWorkout | None
     steps: list[tuple[Subtask, int | None]]  # Each step with its exercise.
     items: list[GymItem]
+    places: dict[int, int] = field(default_factory=dict)  # Each option of the workout with the exercise it replaces.
 
     @property
     def exercises(self) -> list[int]:
@@ -29,8 +30,18 @@ class Link:
         found = [exercise for _step, exercise in self.steps if exercise] if self.steps else [item.exercise_id for item in self.items]
         return list(dict.fromkeys(found))
 
+    def place(self, exercise_id: int) -> int:
+        return self.places.get(exercise_id, exercise_id)
+
+    def has(self, exercise_id: int) -> bool:
+        return self.place(exercise_id) in {self.place(item) for item in self.exercises}
+
+    def sets(self, exercise_id: int, done: dict) -> int:
+        """How many of the sets done are of this exercise or of what took its place."""
+        return sum(len(sets) for key, sets in done.items() if self.place(key) == self.place(exercise_id))
+
     def goal(self, exercise_id: int) -> int:
-        return next((item.sets for item in self.items if item.exercise_id == exercise_id), 1)
+        return next((item.sets for item in self.items if item.exercise_id == self.place(exercise_id)), 1)
 
 
 @dataclass
@@ -69,6 +80,7 @@ class WorkoutTasks:
     def reader(self):
         known = {plain_words(item.name): item.id for item in self.gym.exercises()}
         workouts = self.gym.workouts()
+        places = {item.id: self.gym.places(item.id) for item in workouts}
         inside = {item.id: [plan for plan, _exercise in self.gym.items(item.id)] for item in workouts}
 
         def read(task: Task, titles: list[Subtask] | None = None) -> Link | None:
@@ -84,7 +96,7 @@ class WorkoutTasks:
                     return None
                 shared = {item.id: sum(plan.exercise_id in found for plan in inside[item.id]) for item in workouts}
                 workout = max((item for item in workouts if shared[item.id]), key=lambda item: shared[item.id], default=None)
-            return Link(workout, steps, inside[workout.id] if workout else [])
+            return Link(workout, steps, inside[workout.id] if workout else [], places[workout.id] if workout else {})
 
         return read
 
@@ -122,7 +134,7 @@ class WorkoutTasks:
         finished = next((one for one in linked if one[0].status == "done" and same(one[1])), None)
         ranked = []
         for task, link in linked:
-            if task.status == "done" or (exercise_id and exercise_id not in link.exercises):
+            if task.status == "done" or (exercise_id and not link.has(exercise_id)):
                 continue
             if usual and usual.id != swap.workout_id and link.workout and link.workout.id == usual.id and not same(link):
                 continue  # Another workout took the place of this one today.
@@ -168,23 +180,23 @@ class WorkoutTasks:
             return
         task, link = found
         today = self.gym.today()
-        made, goal = len(today.get(exercise_id, [])), link.goal(exercise_id)
+        made, goal = link.sets(exercise_id, today), link.goal(exercise_id)
         if made != goal - 1 if removed else made < goal:
             return
         for step, exercise in link.steps:
-            if exercise == exercise_id and step.completed == removed:
+            if exercise and link.place(exercise) == link.place(exercise_id) and step.completed == removed:
                 self.tasks.subtasks.set_completed(step.id, not removed)
         if removed:
             return
         steps = self.tasks.list_subtasks(task.id)
-        if all(step.completed for step in steps) if steps else all(len(today.get(i.exercise_id, [])) >= i.sets for i in link.items):
+        if all(step.completed for step in steps) if steps else all(link.sets(i.exercise_id, today) >= i.sets for i in link.items):
             self.tasks.complete_task(task.id)
 
     def ended(self, workout_id: int) -> None:
         """The person finished the training: its task is completed, even with a step to do."""
         found = self._target(workout_id)
         # With none of its exercises done, completing it would write sets that nobody did.
-        if found and found[0].status != "done" and set(self.gym.today()) & set(found[1].exercises):
+        if found and found[0].status != "done" and any(found[1].has(key) for key in self.gym.today()):
             self.tasks.complete_task(found[0].id)
 
     # From the task to the gym
@@ -205,7 +217,7 @@ class WorkoutTasks:
         link = self.reader()(task)
         if not link or any(step.completed for step, _exercise in link.steps):
             return
-        if set(self.gym.today()) & set(link.exercises):
+        if any(link.has(key) for key in self.gym.today()):
             return
         if not _for_today(task):
             self.last[task.id] = Recorded(other_day=True)
@@ -216,7 +228,7 @@ class WorkoutTasks:
         """The planned sets, with the last load, of what has none today."""
         today, done = self.gym.today(), Recorded()
         for exercise_id in exercises:
-            if exercise_id in today:
+            if link.sets(exercise_id, today):
                 continue
             exercise = self.gym.exercise(exercise_id)
             weight, reps = self.gym.guess(exercise_id, next((i.reps for i in link.items if i.exercise_id == exercise_id), 0))
@@ -258,7 +270,8 @@ class WorkoutTasks:
                 raise NotFoundError(f"A tarefa não tem a etapa “{name}”. Etapas: {'; '.join(titles.values()) or 'nenhuma'}.")
             titles[step.id] = exercise.name
         known = {plain_words(item.name): item.id for item in self.gym.exercises()}
-        has = {_exercise_of(name, known) for name in titles.values()}
+        places = self.gym.places(workout.id)
+        has = {places.get(found, found) for found in (_exercise_of(name, known) for name in titles.values())}
         names = [*titles.values(), *(exercise.name for _item, exercise in items if exercise.id not in has)]
         if len(names) > MAX_STEPS:
             raise ValidationError(f"Uma tarefa tem até {MAX_STEPS} etapas.")
@@ -277,7 +290,7 @@ class WorkoutTasks:
         if _for_today(task):
             today = self.gym.today()  # What was already trained today arrives ticked.
             for step, exercise in link.steps:
-                if exercise and not step.completed and len(today.get(exercise, [])) >= link.goal(exercise):
+                if exercise and not step.completed and link.sets(exercise, today) >= link.goal(exercise):
                     self.tasks.subtasks.set_completed(step.id, True)
         return self.tasks.get(task.id)
 

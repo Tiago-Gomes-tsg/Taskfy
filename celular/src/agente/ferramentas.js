@@ -1,12 +1,14 @@
 // O que o agente deste celular pode fazer no Taskfy. O Spotify fica de fora: as regras dele não aceitam controle por IA.
 import ready from '../../../taskfy/resources/academia.json' with { type: 'json' }
 import * as academia from '../academia.js'
+import * as cardio from '../cardio.js'
 import { fold, parseTask } from '../adicionar.js'
 import * as cadernos from '../cadernos.js'
 import * as conexao from '../conexao.js'
 import * as conquistas from '../conquistas.js'
 import * as corpo from '../corpo.js'
 import * as dados from '../dados.js'
+import * as descanso from '../descanso.js'
 import { parseCents } from '../extrato.js'
 import * as estudos from '../estudos.js'
 import * as bloqueio from '../bloqueio.js'
@@ -448,7 +450,8 @@ tool('ver_academia', 'read', 'Mostra os treinos, os exercícios e as séries mai
     if (dia) return trainingOf(dateOf(dia))
     const plans = academia.workouts().map((workout) => `Treino ${workout.name} (${academia.daysOf(workout).map((day) => academia.WEEKDAYS[day]).join(', ') || 'sem dia'})${[workout.about, academia.planText(workout)].filter(Boolean).map((part) => `\n${part}`).join('')}\n`
       + academia.items(workout.uid).map(({ exercise, sets, reps, reps_max }) => `- ${exercise.name} (${exercise.muscle}): ${sets} × ${academia.goalText(exercise.kind, reps, reps_max)}`
-        + (exercise.rest_seconds ? `, descanso de ${academia.restText(exercise)}` : '') + (academia.wayOf(exercise) ? `, peso contado como ${wayText(exercise.counts)}` : '') + (exercise.notes ? `. Observação: ${exercise.notes}` : '')).join('\n'))
+        + (exercise.rest_seconds ? `, descanso de ${academia.restText(exercise)}` : '') + (academia.wayOf(exercise) ? `, peso contado como ${wayText(exercise.counts)}` : '') + (exercise.notes ? `. Observação: ${exercise.notes}` : '')
+        + (academia.options(workout.uid).has(exercise.uid) ? `. Opções no lugar dele: ${academia.options(workout.uid).get(exercise.uid).map((one) => one.name).join('; ')}` : '')).join('\n'))
     const last = academia.sets().slice(-60).map((set) => [set, dados.find(set.exercise_id)]).filter(([, exercise]) => exercise)
       .map(([set, exercise]) => `${formatMoment(set.done_at)}: ${exercise.name}, ${done(exercise.kind, set)}`)
     const now = academia.workoutFor()
@@ -456,6 +459,8 @@ tool('ver_academia', 'read', 'Mostra os treinos, os exercícios e as séries mai
     const changes = [now ? `O treino de hoje é ${now.name}` : 'Hoje não há treino marcado', mark ? `Hoje é ${mark}` : 'Hoje não tem troca de treino', 'Esta semana e as trocas seguintes:',
       ...reposicao.week().map((item) => `- ${item.day} (${item.when}): ${[item.title, ...item.notes].join('; ')}`),
       academia.today().length ? `O treino de hoje está ${academia.endOf(dayKey(new Date())) ? 'finalizado' : 'em aberto'}` : 'Nenhuma série hoje',
+      ...academia.cardioOn(dayKey(new Date())) ? [`Cardio de hoje: ${Math.floor(academia.cardioOn(dayKey(new Date())) / 60)} min`] : [],
+      ...cardio.current() ? [`Cronômetro contando agora: ${timerText(cardio.current())}`] : [],
       `Treinos pendentes: ${reposicao.missing().map((item) => `${item.workout.name}, de ${item.day}`).join('; ') || 'nenhum'}`]
     const bare = academia.exercises().filter((item) => !academia.drawingOf(item)).map((item) => item.name)
     const untold = academia.untold().map(([item]) => item.name)
@@ -468,14 +473,35 @@ tool('ver_academia', 'read', 'Mostra os treinos, os exercícios e as séries mai
     return `${lines(plans, 'Nenhum treino montado.')}${linked.length ? `\n${linked.join('')}` : ''}\n\n${changes.join('\n')}\n\nExercícios: ${academia.exercises().map((item) => `${item.name} (${item.muscle})`).join(', ') || 'nenhum'}${untold.length ? `\nSem dizer como o peso é contado: ${untold.join('; ')}` : ''}${bare.length ? `\nSem desenho de como fazer: ${bare.join('; ')}` : ''}\n\nÚltimas séries:\n${lines(last, 'nenhuma')}`
   })
 
-tool('registrar_serie', 'add', 'Registra uma série feita agora na academia. O exercício precisa existir.',
-  { exercicio: text('Nome do exercício, como em ver_academia'), repeticoes: number('Repetições, ou segundos em exercícios de tempo'), carga: { type: 'number', description: 'Quilos, contados como o exercício diz em ver_academia. Não some nem divida por dois' },
-    reducoes: drops('Quando a pessoa baixou o peso no meio da série, sem descansar: o que fez depois, em ordem. carga e repeticoes ficam só com o primeiro trecho. Entre uma série e outra não é redução: registre outra série') }, ['exercicio', 'repeticoes'],
-  async ({ exercicio, repeticoes, carga = 0, reducoes = [] }) => {
+const TIMER = ['comecar', 'pausar', 'continuar', 'terminar']
+
+const timerText = (timer) => `${dados.find(timer.exercise).name}, ${cardio.clock(cardio.elapsed(timer))}${timer.goal ? `, meta de ${academia.timeText(timer.goal)}` : ''}${timer.paused_at ? ', em pausa' : ''}`
+
+async function useTimer(action, exercise, goal, workout) {
+  if (!TIMER.includes(action)) throw new Error(`Cronômetro: ${TIMER.join(', ')}.`)
+  if (action === 'comecar') {
+    await cardio.start(exercise.uid, goal, workout)
+    await descanso.stop()
+    return `Cronômetro contando: ${timerText(cardio.current())}`
+  }
+  const timer = cardio.current()
+  if (timer?.exercise !== exercise.uid) throw new Error(`O cronômetro não está contando ${exercise.name}.`)
+  if (action === 'terminar') return `Série registrada: ${exercise.name}, ${cardio.clock(await cardio.finish())}`
+  if (Boolean(timer.paused_at) === (action === 'continuar')) await cardio.pause()
+  return `Cronômetro: ${timerText(cardio.current())}`
+}
+
+tool('registrar_serie', 'add', 'Registra uma série feita agora na academia, ou controla o cronômetro do cardio e dos exercícios por tempo. O exercício precisa existir. '
+  + 'Uma opção B registrada conta no lugar do exercício planejado. Cardio já feito também entra por aqui, com os segundos em repeticoes.',
+  { exercicio: text('Nome do exercício, como em ver_academia'), repeticoes: number('Repetições, ou segundos em exercícios de tempo. Ao começar o cronômetro é a meta, e vazio conta sem meta'),
+    cronometro: text('Só para contar o tempo ao vivo. terminar grava a série. Para descartar o tempo, termine e apague a série', ...TIMER), carga: { type: 'number', description: 'Quilos, contados como o exercício diz em ver_academia. Não some nem divida por dois' },
+    reducoes: drops('Quando a pessoa baixou o peso no meio da série, sem descansar: o que fez depois, em ordem. carga e repeticoes ficam só com o primeiro trecho. Entre uma série e outra não é redução: registre outra série') }, ['exercicio'],
+  async ({ exercicio, repeticoes = 0, carga = 0, reducoes = [], cronometro = '' }) => {
     const found = academia.exercises().find((item) => fold(item.name) === fold(exercicio))
     if (!found) throw new Error(`Não existe o exercício ${exercicio}.`)
     const today = academia.workoutFor()
-    const planned = today && academia.items(today.uid).some((item) => item.exercise_id === found.uid)
+    const planned = today && (academia.places(today.uid).has(found.uid) || academia.items(today.uid).some((item) => item.exercise_id === found.uid) || (academia.isCardio(found) && today.cardio))
+    if (cronometro) return useTimer(cronometro, found, repeticoes, planned ? today.uid : null)
     const uid = await academia.log(found.uid, repeticoes, carga, planned ? today.uid : null, partsFrom(reducoes))
     return `Série registrada: ${found.name}, ${done(found.kind, dados.find(uid))}`
   })
@@ -572,7 +598,7 @@ tool('editar_exercicio', 'change', 'Cria um exercício da academia, ou muda o qu
   {
     exercicio: text('Nome do exercício'), novo_nome: text('Para mudar o nome. O histórico continua'), musculo: text('Grupo muscular', ...academia.MUSCLES),
     tipo: text('Como é medido. Não muda depois de registrar séries', 'carga', 'repeticoes', 'tempo'), descanso: number('Descanso em segundos. Em uma faixa, o menor número'),
-    descanso_max: number('Fim da faixa, como 120 em 90 s a 2 min'), observacao: text('Observação'), desenho: text('Chave de ver_desenhos, automatico para seguir o nome, ou nenhum'),
+    descanso_max: number('Fim da faixa, como 110 em 80 s a 110 s'), observacao: text('Observação'), desenho: text('Chave de ver_desenhos, automatico para seguir o nome, ou nenhum'),
     peso: WAY, anteriores: { type: 'boolean', description: 'Use junto de peso. Ver contar_peso' },
     carga_de_hoje: { type: 'number', description: 'Anota a carga em quilos, sem registrar uma série' },
   }, ['exercicio'],
@@ -586,19 +612,35 @@ tool('editar_exercicio', 'change', 'Cria um exercício da academia, ou muda o qu
   })
 
 const MEASURES = { carga: 'weight', repeticoes: 'reps', tempo: 'time' }
+async function setOptions(item, names) {
+  const main = item.exercise
+  // Uma nova começa como a que ela substitui, menos as da lista pronta.
+  const like = { musculo: main.muscle, tipo: Object.keys(MEASURES).find((key) => MEASURES[key] === main.kind) }
+  const rest = { descanso: main.rest_seconds, descanso_max: main.rest_max ?? 0 }
+  const wanted = []
+  for (const name of names.map((one) => one.trim()).filter(Boolean)) {
+    const known = academia.exercises().find((one) => fold(one.name) === fold(name))
+    const common = ready.some((one) => fold(one.name) === fold(name))
+    wanted.push(known?.uid ?? await saveExercise(name, { ...(common ? {} : like), ...rest }))
+  }
+  await academia.setOptions(item.uid, wanted)
+}
+
 const PLANNED = { cardio: 'cardio', duracao: 'minutes', calorias: 'calories' }
 
 tool('montar_treino', 'change', 'Cria um treino da academia, ou muda o que já tem esse nome e acrescenta exercícios a ele. Exercícios que não existem são criados. O que não for informado fica como está. '
   + 'Cada informação tem o seu campo: não escreva faixa, descanso, cardio, duração ou calorias no nome nem na observação.',
   {
     nome: text('Nome curto do treino, até 60 letras'), novo_nome: text('Para mudar o nome de um treino que existe'), dias: { type: 'array', items: text('Dia', ...academia.WEEKDAYS) }, descricao: text('Foco e instruções do treino'),
-    cardio: number('Minutos de cardio'), cardio_max: number('Fim da faixa, como 15 em 10 a 15 min'),
+    cardio: number('Minutos de cardio'), cardio_max: number('Fim da faixa, como 20 em 5 a 20 min'),
     duracao: number('Duração estimada em minutos'), duracao_max: number('Fim da faixa da duração'),
     calorias: number('Gasto estimado em kcal'), calorias_max: number('Fim da faixa do gasto'),
     exercicios: { type: 'array', items: { type: 'object', properties: {
       nome: text('Nome'), musculo: text('Grupo muscular. Muda o do exercício que já existe', ...academia.MUSCLES), tipo: text('Como é medido, se for novo', ...Object.keys(MEASURES)), peso: WAY,
       series: number('Séries'), repeticoes: number('Repetições, ou segundos. Em uma faixa, o menor número'), repeticoes_max: number('Fim da faixa, como 12 em 8 a 12'),
-      descanso: number('Descanso entre as séries, em segundos. Em uma faixa, o menor número'), descanso_max: number('Fim da faixa do descanso, como 120 em 90 s a 2 min'), observacao: text('Observação do exercício, como: ou na máquina'),
+      descanso: number('Descanso entre as séries, em segundos. Em uma faixa, o menor número'), descanso_max: number('Fim da faixa do descanso, como 110 em 80 s a 110 s'), observacao: text('Observação do exercício, como: ou na máquina'),
+      opcoes: { type: 'array', items: text('Nome'), description: 'Opções B: o que dá para fazer no lugar deste quando o aparelho está ocupado ou quebrado, na ordem de preferência. Contam no lugar dele e não aumentam o treino. '
+        + 'A lista substitui a anterior, e [] tira todas. Sem informar, ficam como estão. Os que não existem são criados' },
     }, required: ['nome'], additionalProperties: false } },
     tirar: { type: 'array', items: text('Exercício que sai do treino. Continua na lista, com o histórico') },
     ordem: { type: 'array', items: text('Nome'), description: 'Exercícios na ordem em que são feitos. Os que faltarem ficam no fim' },
@@ -615,7 +657,7 @@ tool('montar_treino', 'change', 'Cria um treino da academia, ou muda o que já t
     const workout = await academia.saveWorkout(nome, days, current?.uid, { about: descricao, ...Object.fromEntries(ends) })
     for (const item of exercicios.slice(0, 30)) {
       const mine = academia.exercises().find((one) => fold(one.name) === fold(item.nome.trim()))
-      const { tipo, ...changes } = item // A medida de um exercício que já existe não muda por aqui.
+      const { tipo, opcoes: _options, ...changes } = item // A medida de um exercício que já existe não muda por aqui.
       const uid = await saveExercise(item.nome, mine ? changes : item)
       if (item.peso !== undefined) await academia.setCounts(uid, WAYS[item.peso])
       const before = academia.items(workout).find((one) => one.exercise_id === uid)
@@ -625,6 +667,7 @@ tool('montar_treino', 'change', 'Cria um treino da academia, ou muda o que já t
       else await academia.addItem(workout, uid, item.series ?? 3, ...reps)
     }
     for (const uid of gone) await academia.removeItem(uid)
+    for (const item of exercicios.slice(0, 30)) if (item.opcoes) await setOptions(inside(workout, item.nome), item.opcoes)
     if (ordem.length) await academia.orderItems(workout, ordem.map((name) => inside(workout, name).exercise_id))
     return `Treino ${nome.trim()} ${current ? 'atualizado' : 'criado'} com ${academia.items(workout).length} exercícios.`
   })

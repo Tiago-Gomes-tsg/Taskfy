@@ -52,6 +52,7 @@ Sai em `dist-publico/Taskfy-celular.apk`, sem o que está em `.env.local`. `ferr
 - `src/ligacao.js`: as escolhas de continuar ligado, copiar e colar e achar o celular. O trabalho com o aplicativo fechado é de `Ligacao.java`.
 - `src/reposicao.js`: outro treino em uma data só, e os treinos pendentes. As mesmas regras de `workout_days.py` no PC.
 - `src/descanso.js`: o descanso entre as séries da academia. Guarda só a hora em que ele acaba, e `Descanso.java` conta na notificação e avisa pelo despertador do Android.
+- `src/cardio.js`: o cronômetro do cardio e dos exercícios por tempo. Guarda só a hora em que ele começou, e `Cardio.java` conta na notificação e avisa quando a meta chega.
 - `src/avisos.js`: os avisos de prazo. Ele faz a lista, `Lembretes.java` decide a hora com as regras de `notification_service.py` e `ScheduleService.reminders`, e `Avisos.java` marca só o próximo no despertador do Android. Nada fica rodando.
 - `src/widgets.js`: os widgets da tela inicial. Ele entrega o dia já montado, `Painel.java` escolhe o que mostrar em cada hora e `Widgets.java` desenha. O despertador deles não acorda o celular, e só é marcado com um widget na tela.
 - `src/regras.js`, `src/tempo.js`, `src/adicionar.js`: as regras de tarefas, revisões e datas do PC. Uma mudança em `taskfy/core` precisa ser repetida aqui.

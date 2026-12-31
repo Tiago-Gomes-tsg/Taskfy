@@ -37,6 +37,7 @@ function named(title, workouts) {
 export function reader() {
   const known = new Map(academia.exercises().map((item) => [academia.plain(item.name), item.uid]))
   const workouts = academia.workouts()
+  const replaced = new Map(workouts.map((item) => [item.uid, academia.places(item.uid)]))
   const inside = new Map(workouts.map((item) => [item.uid, academia.items(item.uid)]))
   return (task) => {
     const steps = (task.subtasks ?? []).map(([title]) => exerciseOf(title, known))
@@ -48,12 +49,17 @@ export function reader() {
       workout = workouts.filter(shared).sort((a, b) => shared(b) - shared(a))[0] ?? null
     }
     const items = inside.get(workout?.uid) ?? []
-    return { workout, steps, items, exercises: steps.length ? [...found] : items.map((item) => item.exercise_id) }
+    // Uma opção vale no lugar do exercício planejado.
+    const place = (uid) => replaced.get(workout?.uid)?.get(uid) ?? uid
+    const exercises = steps.length ? [...found] : items.map((item) => item.exercise_id)
+    return { workout, steps, items, exercises, place, has: (uid) => exercises.some((one) => place(one) === place(uid)) }
   }
 }
 export const linkOf = (task) => reader()(task)
 
-const goalOf = (link, exercise) => link.items.find((item) => item.exercise_id === exercise)?.sets ?? 1
+const goalOf = (link, exercise) => link.items.find((item) => item.exercise_id === link.place(exercise))?.sets ?? 1
+/** Quantas séries de hoje são deste exercício ou do que ficou no lugar dele. */
+const countOf = (link, exercise, today = academia.today()) => today.filter((item) => link.place(item.exercise_id) === link.place(exercise)).length
 const isDone = (task) => task.status === 'done'
 const doneToday = (task) => isDone(task) && dayKey(parse(task.completed_at)) === dayKey(new Date())
 const dayOf = (task) => (regras.dueOf(task) ? dayKey(regras.dueOf(task)) : '')
@@ -80,7 +86,7 @@ function target(workout, exercise = null) {
   const swap = academia.swapOf(today)
   const usual = swap ? academia.usualWorkout(today)?.uid : null
   const gaveWay = (one) => Boolean(usual) && usual !== swap.workout_id && one.link.workout?.uid === usual && !same(one)
-  const open = linked.filter((one) => !isDone(one.task) && !gaveWay(one) && (!exercise || one.link.exercises.includes(exercise)))
+  const open = linked.filter((one) => !isDone(one.task) && !gaveWay(one) && (!exercise || one.link.has(exercise)))
     .map((one) => ({ ...one, rank: rank(one) })).filter((one) => one.rank >= 0)
     .sort((a, b) => a.rank - b.rank || Number(same(b)) - Number(same(a)) || (a.rank === 1 ? b.day.localeCompare(a.day) : a.day.localeCompare(b.day)))
   return open[0] ?? (exercise ? null : finished ?? null)
@@ -114,27 +120,26 @@ export async function trained(exercise, workout = null, removed = false) {
   const found = target(workout, exercise)
   if (!found) return
   const { task, link } = found
-  const count = (uid) => academia.today().filter((item) => item.exercise_id === uid).length
-  const [made, goal] = [count(exercise), goalOf(link, exercise)]
+  const [made, goal] = [countOf(link, exercise), goalOf(link, exercise)]
   if (removed ? made !== goal - 1 : made < goal) return
-  const subtasks = (task.subtasks ?? []).map(([title, done], index) => [title, link.steps[index] === exercise ? Number(!removed) : done])
+  const subtasks = (task.subtasks ?? []).map(([title, done], index) => [title, link.steps[index] && link.place(link.steps[index]) === link.place(exercise) ? Number(!removed) : done])
   if (JSON.stringify(subtasks) !== JSON.stringify(task.subtasks ?? [])) await dados.save(task.uid, 'task', { subtasks })
   if (removed) return
-  if (subtasks.length ? subtasks.every(([, done]) => done) : link.items.every((item) => count(item.exercise_id) >= item.sets)) await regras.complete(task.uid)
+  if (subtasks.length ? subtasks.every(([, done]) => done) : link.items.every((item) => countOf(link, item.exercise_id) >= item.sets)) await regras.complete(task.uid)
 }
 
 /** A pessoa finalizou o treino: a tarefa dele é concluída, mesmo com etapa por fazer. */
 export async function ended(workout) {
   const found = target(workout)
   // Sem nenhum exercício dela feito, concluir escreveria séries que ninguém fez.
-  if (found && !isDone(found.task) && academia.today().some((item) => found.link.exercises.includes(item.exercise_id))) await regras.complete(found.task.uid)
+  if (found && !isDone(found.task) && academia.today().some((item) => found.link.has(item.exercise_id))) await regras.complete(found.task.uid)
 }
 
 /** Registra as séries planejadas, com a última carga, do que ainda não tem nenhuma hoje. */
 async function record(link, exercises) {
-  const today = new Set(academia.today().map((item) => item.exercise_id))
+  const today = academia.today()
   const [added, missing] = [[], []]
-  for (const uid of exercises.filter((item) => !today.has(item))) {
+  for (const uid of exercises.filter((item) => !countOf(link, item, today))) {
     const item = link.items.find((one) => one.exercise_id === uid)
     const { weight, reps } = academia.guess(uid, item?.reps ?? 0)
     // Sem saber a carga ou as repetições, quem diz é a pessoa.
@@ -162,7 +167,7 @@ export async function ticked(uid, before) {
 export async function finished(task) {
   const link = linkOf(task)
   if (!link || (task.subtasks ?? []).some(([, done]) => done)) return NOTHING
-  if (academia.today().some((item) => link.exercises.includes(item.exercise_id))) return NOTHING
+  if (academia.today().some((item) => link.has(item.exercise_id))) return NOTHING
   return forToday(task) ? record(link, link.exercises) : OTHER_DAY
 }
 
@@ -191,9 +196,10 @@ export async function connect(workout, uid = null, swaps = [], fields = {}) {
     if (place < 0) throw new Error(`A tarefa não tem a etapa “${step}”. Etapas: ${subtasks.map(([name]) => name).join('; ') || 'nenhuma'}.`)
     subtasks[place] = [exercise.name, subtasks[place][1]]
   }
-  const has = new Set(linkOf({ ...task, subtasks })?.steps ?? [])
+  const places = academia.places(workout.uid)
+  const has = new Set()
   const known = new Map(academia.exercises().map((item) => [academia.plain(item.name), item.uid]))
-  subtasks.forEach(([name]) => has.add(exerciseOf(name, known)))
+  subtasks.forEach(([name]) => { const found = exerciseOf(name, known); has.add(places.get(found) ?? found) })
   subtasks.push(...items.filter((item) => !has.has(item.exercise_id)).map((item) => [item.exercise.name, 0]))
   if (subtasks.length > 50) throw new Error('Uma tarefa tem até 50 etapas.')
   task = { ...task, subtasks }
@@ -201,8 +207,7 @@ export async function connect(workout, uid = null, swaps = [], fields = {}) {
   const link = linkOf(task)
   if (forToday(task)) {
     // O que já foi treinado hoje chega marcado.
-    const count = (exercise) => academia.today().filter((item) => item.exercise_id === exercise).length
-    task.subtasks = subtasks.map(([name, done], index) => [name, link.steps[index] && count(link.steps[index]) >= goalOf(link, link.steps[index]) ? 1 : done])
+    task.subtasks = subtasks.map(([name, done], index) => [name, link.steps[index] && countOf(link, link.steps[index]) >= goalOf(link, link.steps[index]) ? 1 : done])
   }
   const saved = uid ? (await dados.save(uid, 'task', { title: task.title, subtasks: task.subtasks }), uid) : await regras.newTask(task)
   return dados.find(saved)

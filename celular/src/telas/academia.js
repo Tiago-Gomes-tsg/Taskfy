@@ -1,6 +1,7 @@
 import '../academia.css'
 import ready from '../../../taskfy/resources/academia.json'
 import * as academia from '../academia.js'
+import * as cardio from '../cardio.js'
 import * as conquistas from '../conquistas.js'
 import * as cronograma from '../cronograma.js'
 import * as dados from '../dados.js'
@@ -8,7 +9,7 @@ import * as descanso from '../descanso.js'
 import * as reposicao from '../reposicao.js'
 import * as feito from '../treino_feito.js'
 import { small } from '../foto.js'
-import { button, card, chips, confirm, count, empty, field, h, icon, iconButton, input, row, select, sheet, textarea, toast, warn } from '../tela.js'
+import { button, card, chips, confirm, count, empty, field, h, icon, iconButton, input, move, row, select, sheet, textarea, toast, warn } from '../tela.js'
 import { dayKey, formatDay } from '../tempo.js'
 import { going, taskOf } from '../treinos.js'
 import { achievementList, newsCard } from './conquistas.js'
@@ -26,17 +27,19 @@ let picked = null // Treino escolhido à mão. Nulo segue o dia da semana.
 let opened = null // Exercício aberto. Nulo abre o primeiro que falta.
 let typing = null // A série que está sendo escrita, com o exercício dela.
 let extras = []
+let instead = new Map() // A opção escolhida no lugar de um exercício planejado.
 let won = [] // Conquistas no aviso do alto da tela.
 
 const see = (view, uid = '') => { location.hash = `#/academia/${view}${uid && `/${uid}`}` }
 const dayText = (key) => formatDay(new Date(`${key}T12:00`))
 
 export function render(place, view = 'treinar', chosen = '') {
-  let ticking
+  const tickers = []
+  const stopTicking = () => tickers.splice(0).forEach((one) => clearInterval(one))
   let awake
-  const body = h('div', {})
+  const body = h('div', { class: 'academia' })
   const draw = () => {
-    clearInterval(ticking)
+    stopTicking()
     const parts = { treinar, treinos, exercicios, evolucao, relatorio: () => report(draw, () => see('corpo')), corpo: () => bodyParts(draw), conquistas: () => achievementList('gym', done) }
     body.replaceChildren(...[news(), ...parts[view in names ? view : 'treinar']()].filter(Boolean))
   }
@@ -65,24 +68,33 @@ export function render(place, view = 'treinar', chosen = '') {
   // Treinar
 
   function treinar() {
-    if (day !== dayKey(new Date())) [day, picked, opened, extras] = [dayKey(new Date()), null, null, []]
+    if (day !== dayKey(new Date())) [day, picked, opened, extras, instead] = [dayKey(new Date()), null, null, [], new Map()]
     if (going.workout) [picked, opened, going.workout] = [going.workout, null, null]
     const mine = academia.exercises()
     if (!mine.length) {
       return [empty('dumbbell', 'Comece pelos seus exercícios', 'Escolha em uma lista pronta ou crie os seus. Depois monte os treinos da semana.',
-        button('Escolher exercícios', () => pickReady(draw), { kind: 'primary', icon: 'plus' }))]
+        button('Escolher exercícios', () => pickReady(draw), { kind: 'primary', icon: 'plus' })), cardioCard(null)]
     }
     const all = academia.sets()
     const today = academia.today(all)
     const suggested = academia.workoutFor()
     const workout = picked === '' ? null : dados.find(picked) ?? suggested
     const planned = workout ? academia.items(workout.uid) : []
+    const options = workout ? academia.options(workout.uid) : new Map()
+    /** O exercício planejado e as opções dele ocupam um lugar só, e as séries de qualquer um contam nele. */
+    const placeOf = (item) => {
+      const choices = [item.exercise, ...options.get(item.exercise_id) ?? []]
+      const made = today.filter((set) => choices.some((one) => one.uid === set.exercise_id))
+      const chosen = choices.find((one) => one.uid === (instead.get(item.exercise_id) ?? made.at(-1)?.exercise_id)) ?? item.exercise
+      return { ...(chosen === item.exercise ? item : academia.asOption(item, chosen)), key: item.exercise_id, choices, done: made }
+    }
+    const taken = new Set(planned.flatMap((item) => [item.exercise_id, ...(options.get(item.exercise_id) ?? []).map((one) => one.uid)]))
     const others = [...new Set([...today.map((item) => item.exercise_id), ...extras])]
-      .filter((uid) => !planned.some((item) => item.exercise_id === uid))
+      .filter((uid) => !taken.has(uid))
       .map((uid) => ({ exercise_id: uid, exercise: dados.find(uid) })).filter((item) => item.exercise)
-    const shown = [...planned, ...others].map((item) => ({ ...item, done: today.filter((set) => set.exercise_id === item.exercise_id) }))
+    const shown = [...planned, ...others].map(placeOf)
     const missing = shown.find((item) => item.sets && item.done.length < item.sets)
-    const open = shown.some((item) => item.exercise_id === opened) ? opened : (missing ?? shown.at(-1))?.exercise_id
+    const open = shown.some((item) => item.key === opened) ? opened : (missing ?? shown.at(-1))?.key
 
     const picker = select([...academia.workouts().map((item) => [item.uid, item.name + (item.uid === suggested?.uid ? ' (hoje)' : '')]), ['', 'Treino livre']], workout?.uid ?? '')
     picker.setAttribute('aria-label', 'Treino')
@@ -92,7 +104,7 @@ export function render(place, view = 'treinar', chosen = '') {
       ? `Esta semana: ${count(week.days, 'dia', 'dias')} e ${count(week.sets, 'série', 'séries')}` : 'Nenhuma série nesta semana ainda')
     const change = academia.workouts().length > 0 && button('Trocar hoje', () => changeDay(cronograma.today()), { class: 'btn btn-secondary text-nowrap' })
     const training = feito.training(day, workout?.uid ?? null)
-    if (training?.said) return [pending(), finishedCard(training), reposicao.mark() && h('p', { class: 'text-secondary mb-2' }, reposicao.mark()), change, weekText]
+    if (training?.said) return [timing(), pending(), finishedCard(training), cardioCard(workout), reposicao.mark() && h('p', { class: 'text-secondary mb-2' }, reposicao.mark()), change, weekText]
     const before = !training && feito.training(cronograma.shift(day, -1))
     /** O que fazer depois de mais uma série deste exercício, ou nada quando era a última do treino. */
     const next = (item) => {
@@ -100,9 +112,10 @@ export function render(place, view = 'treinar', chosen = '') {
       const following = !item.sets || made < item.sets ? [item, made] : shown.filter((one) => one !== item && one.sets > one.done.length).map((one) => [one, one.done.length])[0]
       if (!following) return ''
       const [{ exercise, sets, reps, reps_max }, count] = following
-      return `${count + 1}ª série de ${exercise.name}${sets ? `, meta de ${academia.goalText(exercise.kind, reps, reps_max)}` : ''}`
+      return `${count + 1}ª série de ${exercise.name}${sets && reps ? `, meta de ${academia.goalText(exercise.kind, reps, reps_max)}` : ''}`
     }
     return [
+      timing(),
       resting(),
       pending(),
       h('div', { class: 'd-flex gap-2 mb-3' }, h('div', { class: 'flex-fill' }, picker),
@@ -111,12 +124,13 @@ export function render(place, view = 'treinar', chosen = '') {
       reposicao.mark() && h('p', { class: 'text-secondary mb-2' }, reposicao.mark()),
       workout && taskLine(workout),
       ...(workout ? about(workout) : []),
-      ...shown.map((item) => (item.exercise_id === open ? openCard(item, workout, all, next(item)) : closedRow(item))),
+      ...shown.map((item) => (item.key === open ? openCard(item, workout, all, next(item)) : closedRow(item))),
       !shown.length && h('p', { class: 'text-secondary' }, 'Nenhum exercício aqui ainda.'),
       button('Outro exercício', addExtra, { icon: 'plus', class: 'btn btn-secondary w-100' }),
-      training && h('p', { class: 'text-secondary mt-3 mb-2' }, training.missing.length ? `Ainda falta: ${feito.missingText(training)}.`
+      cardioCard(workout),
+      training && h('p', { class: 'text-secondary mt-3 mb-2' }, feito.missingText(training) ? `Ainda falta: ${feito.missingText(training)}.`
         : training.workout ? 'Você completou tudo o que estava planejado.' : 'As séries já estão salvas.'),
-      training && button('Finalizar treino', () => finish(workout?.uid ?? null), { icon: 'check', class: `btn btn-${training.missing.length ? 'secondary' : 'primary'} w-100` }),
+      training && button('Finalizar treino', () => finish(workout?.uid ?? null), { icon: 'check', class: `btn btn-${feito.missingText(training) ? 'secondary' : 'primary'} w-100` }),
       weekText,
     ]
   }
@@ -124,6 +138,7 @@ export function render(place, view = 'treinar', chosen = '') {
   // O fim do treino
 
   function finish(workout) {
+    if (cardio.current()) throw new Error('Termine ou descarte o cronômetro antes de finalizar o treino.')
     const panel = sheet(`Finalizar ${feito.training(day, workout).title}?`, ...trainingParts(feito.training(day, workout), () => panel.close()),
       h('p', { class: 'text-secondary mt-3' }, 'A tarefa de hoje deste treino é concluída junto. Dá para reabrir depois.'),
       h('div', { class: 'acoes acoes-fixas' }, button('Finalizar', async () => {
@@ -150,7 +165,7 @@ export function render(place, view = 'treinar', chosen = '') {
   const trainingParts = (training, before = () => {}) => [
     h('div', { class: 'numeros recordes' }, feito.numbers(training).map(([value, text]) => h('div', {}, h('strong', {}, value), h('span', {}, text)))),
     training.records.length > 0 && h('p', { class: 'mt-3 mb-0' }, `Recordes: ${training.records.map((item) => item.title).join('; ')}`),
-    training.missing.length > 0 && h('p', { class: 'text-secondary mt-3 mb-0' }, `Ficou faltando: ${feito.missingText(training)}`),
+    feito.missingText(training) && h('p', { class: 'text-secondary mt-3 mb-0' }, `Ficou faltando: ${feito.missingText(training)}`),
     ...training.done.map(({ exercise, items }) => h('div', { class: 'mt-3' }, h('p', { class: 'mb-2' }, exercise.name),
       h('div', { class: 'd-flex flex-wrap gap-2' }, items.map((item, index) => h('button', {
         type: 'button', class: 'opcao', 'aria-label': `Corrigir a ${index + 1}ª série de ${exercise.name}: ${academia.setText(exercise.kind, item)}`, onclick: () => { before(); editSet(exercise, item) },
@@ -234,10 +249,11 @@ export function render(place, view = 'treinar', chosen = '') {
   const closedRow = (item) => h('div', { class: 'lista mb-2' }, row({
     title: item.exercise.name, detail: progress(item),
     end: icon(item.sets && item.done.length >= item.sets ? 'check' : 'down'),
-    onclick: () => { opened = item.exercise_id; draw() },
+    onclick: () => { opened = item.key; draw() },
   }))
 
-  function openCard({ exercise, exercise_id: uid, sets, reps, reps_max, done: made }, workout, all, next) {
+  function openCard(item, workout, all, next) {
+    const { exercise, exercise_id: uid, sets, reps, reps_max, done: made, key, choices } = item
     const last = academia.lastTime(uid, all)
     const way = academia.wayOf(exercise)
     // Uma série com o peso já baixado não se perde quando a tela muda sozinha, como no fim do descanso.
@@ -251,7 +267,7 @@ export function render(place, view = 'treinar', chosen = '') {
       await academia.log(uid, count, weight, workout?.uid ?? null, drops)
       typing = null
       // Ao completar o planejado, o próximo exercício abre sozinho.
-      opened = sets && made.length + 1 === sets ? null : uid
+      opened = sets && made.length + 1 === sets ? null : key
       try {
         // Depois da última série do treino não há o que esperar.
         await (next ? descanso.start(exercise, next) : descanso.stop())
@@ -260,21 +276,223 @@ export function render(place, view = 'treinar', chosen = '') {
         await done()
       }
     }
-    return card(
+    const shown = card(
+      choices.length > 1 && choiceBar(item, workout),
       h('div', { class: 'd-flex align-items-center gap-2' }, photo(exercise),
         h('h2', { class: 'flex-fill m-0' }, exercise.name),
         iconButton(`Evolução de ${exercise.name}`, 'reports', () => see('evolucao', uid))),
       drawing && desenhos.strip(drawing, exercise.name),
-      h('p', { class: 'text-secondary mb-1' }, progress({ sets, done: made }) + (sets ? `, meta de ${academia.goalText(exercise.kind, reps, reps_max)}` : '') + restText(exercise)),
+      h('p', { class: 'text-secondary mb-1' }, progress({ sets, done: made }) + (sets && reps ? `, meta de ${academia.goalText(exercise.kind, reps, reps_max)}` : '') + restText(exercise)),
       h('p', { class: 'mb-3' }, last ? `Última vez, ${dayText(last.day)}: ${academia.setsText(exercise.kind, last.sets)}` : 'Primeira vez'),
       exercise.notes && h('p', { class: 'mb-3 text-break texto-livre' }, exercise.notes),
       exercise.kind === 'weight' && button(way ? countsText(way) : 'Peso total ou de cada lado?', () => editCounts(exercise), { icon: 'dumbbell', class: 'btn btn-secondary w-100 mb-3' }),
       more && button(`Você completou tudo da última vez. Usar ${academia.weightText(more, way)}`, () => entry.setWeight(more), { icon: way === academia.ASSIST ? 'down' : 'up', class: 'btn btn-secondary w-100 mb-3' }),
-      made.length > 0 && h('div', { class: 'd-flex flex-wrap gap-2 mb-3' }, made.map((item, index) =>
-        h('button', { type: 'button', class: 'opcao', 'aria-label': `Corrigir a ${index + 1}ª série: ${academia.setText(exercise.kind, item)}`, onclick: () => editSet(exercise, item) },
-          `${index + 1}ª  ${academia.setText(exercise.kind, item)}`))),
+      made.length > 0 && h('div', { class: 'd-flex flex-wrap gap-2 mb-3' }, made.map((done, index) => {
+        const own = dados.find(done.exercise_id)
+        const text = `${index + 1}ª  ${own.uid === uid ? '' : `${own.name}: `}${academia.setText(own.kind, done)}`
+        return h('button', { type: 'button', class: 'opcao feita-assim', 'aria-label': `Corrigir a série ${text}`, onclick: () => editSet(own, done) }, text)
+      })),
+      exercise.kind === 'time' && !cardio.current() && button('Contar com o cronômetro', () => startTimer(uid, reps ?? 0, workout), { icon: 'timer', class: 'btn btn-secondary w-100 mb-3' }),
       entry.element,
-      button('Registrar série', save, { kind: 'primary', icon: 'check', class: 'btn btn-primary w-100 mt-3' }))
+      button('Registrar série', save, { kind: 'primary', icon: 'check', class: 'btn btn-primary w-100 mt-3' }),
+      sets > 0 && choices.length === 1 && button('Adicionar opção B', () => addOption(workout, item), { icon: 'plus', class: 'btn btn-link w-100 mt-2' }))
+    if (choices.length > 1) swipe(shown, item)
+    return shown
+  }
+
+  // Opções de um exercício
+
+  const letter = (index) => (index ? `Opção ${'ABCDEF'[index]}` : 'Principal')
+
+  function choose(item, step) {
+    const next = item.choices[item.choices.indexOf(item.exercise) + step]
+    if (!next) return
+    instead.set(item.key, next.uid)
+    opened = item.key
+    draw()
+    const now = body.querySelector('.com-opcoes')
+    if (now) move(now, [{ transform: `translateX(${step * 60}px)`, opacity: 0.3 }, { transform: 'none', opacity: 1 }], 180)
+  }
+
+  function choiceBar(item, workout) {
+    const here = item.choices.indexOf(item.exercise)
+    return h('div', { class: 'escolha', role: 'group', 'aria-label': 'Opções deste exercício' },
+      iconButton('Opção anterior', 'left', () => choose(item, -1), { disabled: here === 0 }),
+      h('div', { class: 'flex-fill text-center', role: 'status' }, h('span', {}, `${letter(here)}, ${here + 1} de ${item.choices.length}`),
+        h('span', { class: 'pontos', 'aria-hidden': 'true' }, item.choices.map((_one, index) => h('i', { class: index === here ? 'aqui' : '' })))),
+      iconButton('Próxima opção', 'right', () => choose(item, 1), { disabled: here === item.choices.length - 1 }),
+      iconButton('Mudar as opções', 'edit', () => editOptions(workout, item)))
+  }
+
+  /** O cartão segue o dedo para os lados, e passar de um tanto troca a opção. Para cima e para baixo a tela rola. */
+  function swipe(shown, item) {
+    shown.classList.add('com-opcoes')
+    let from = null
+    let moving = false
+    const reach = (distance) => (item.choices[item.choices.indexOf(item.exercise) + (distance < 0 ? 1 : -1)] ? distance : distance / 4)
+    const back = () => { from = null; moving = false; shown.style.transform = '' }
+    shown.addEventListener('pointerdown', (event) => { if (event.isPrimary && !event.target.closest('input, .escolha')) from = [event.clientX, event.clientY] })
+    shown.addEventListener('pointermove', (event) => {
+      if (!from) return
+      const [x, y] = [event.clientX - from[0], event.clientY - from[1]]
+      if (!moving && Math.abs(y) > 12 && Math.abs(y) > Math.abs(x)) return back()
+      if (!moving && Math.abs(x) > 12) { moving = true; shown.setPointerCapture(event.pointerId) }
+      if (moving) shown.style.transform = `translateX(${reach(x)}px)`
+    })
+    shown.addEventListener('pointerup', (event) => {
+      const far = moving && event.clientX - from[0]
+      back()
+      if (Math.abs(far) > 70) choose(item, far < 0 ? 1 : -1)
+    })
+    shown.addEventListener('pointercancel', back)
+  }
+
+  /** `item` é o do treino, ou o que está no lugar dele: os dois têm o mesmo identificador. */
+  function addOption(workout, item, after = draw) {
+    const main = dados.find(item.key ?? item.exercise_id)
+    const taken = new Set([...academia.items(workout.uid).map((one) => one.exercise_id), ...academia.places(workout.uid).keys()])
+    const free = academia.exercises().filter((one) => !taken.has(one.uid)).sort((one, other) => Number(other.muscle === main.muscle) - Number(one.muscle === main.muscle))
+    pickExercise(`No lugar de ${main.name}`, free, async (uid) => {
+      await academia.setOptions(item.uid, [...(academia.options(workout.uid).get(main.uid) ?? []).map((one) => one.uid), uid])
+      after()
+    })
+  }
+
+  function editOptions(workout, item) {
+    const main = dados.find(item.key ?? item.exercise_id)
+    const mine = academia.options(workout.uid).get(main.uid) ?? []
+    const again = () => { panel.close(); draw(); editOptions(workout, item) }
+    const put = (list) => async () => { await academia.setOptions(item.uid, list.map((one) => one.uid)); again() }
+    const panel = sheet(`Opções de ${main.name}`, h('p', { class: 'text-secondary' }, 'Para quando a máquina estiver ocupada. As séries de uma opção contam no lugar deste exercício, e o treino não aumenta.'),
+      mine.length > 0 && h('div', { class: 'lista' }, mine.map((one, index) => h('div', { class: 'linha' }, h('span', { class: 'linha-texto' }, h('span', { class: 'linha-titulo' }, one.name), h('span', { class: 'linha-detalhe' }, `${letter(index + 1)}, ${one.muscle}`)),
+        index > 0 && iconButton(`Subir ${one.name}`, 'up', put([...mine.slice(0, index - 1), one, mine[index - 1], ...mine.slice(index + 1)])),
+        iconButton(`Tirar ${one.name}`, 'close', put(mine.filter((other) => other !== one)))))),
+      mine.length < academia.MAX_OPTIONS && button(`Adicionar ${letter(mine.length + 1).toLowerCase().replace(/.$/, (last) => last.toUpperCase())}`, () => addOption(workout, item, again), { icon: 'plus', class: 'btn btn-secondary w-100' }))
+  }
+
+  // Cardio e cronômetro
+
+  const minutesText = (seconds) => `${Math.floor(seconds / 60)} min`
+
+  /** O cardio de hoje, sempre à vista no fim do treino. */
+  function cardioCard(workout) {
+    if (cardio.current()) return null
+    const made = academia.cardioOn(day)
+    const planned = workout?.cardio ? `${academia.goalText('reps', workout.cardio, workout.cardio_max).replace(' rep.', '')} min` : ''
+    return h('section', { class: 'cartao mt-3' }, h('h2', {}, 'Cardio'),
+      h('p', { class: 'text-secondary' }, planned ? `${minutesText(made)} feitos, meta de ${planned}` : made ? `${minutesText(made)} hoje` : 'Esteira, bicicleta ou outro, com cronômetro.'),
+      button('Começar cardio', () => chooseCardio(workout, made), { icon: 'timer', class: 'btn btn-secondary w-100' }))
+  }
+
+  function chooseCardio(workout, made) {
+    const mine = academia.exercises().filter(academia.isCardio)
+    const more = academia.missing(ready).filter(academia.isCardio)
+    const last = academia.sets().findLast((item) => mine.some((one) => one.uid === item.exercise_id))?.exercise_id
+    const which = select([...mine.map((item) => [item.uid, item.name]), ...more.map((item) => [item.name, item.name])], last ?? mine[0]?.uid ?? more[0]?.name)
+    const left = workout?.cardio ? Math.max(0, workout.cardio - Math.floor(made / 60)) : 20
+    const minutes = input({ type: 'text', inputmode: 'numeric', value: left || '' })
+    const exercise = async () => {
+      const found = more.find((item) => item.name === which.value)
+      return found ? academia.saveExercise({ ...found, rest_seconds: 0 }) : which.value
+    }
+    const time = () => {
+      const value = academia.toNumber(minutes.value)
+      if (!(value >= 0)) throw new Error('Nos minutos, use só números.')
+      return Math.round(value * 60)
+    }
+    const panel = sheet('Cardio', field('O que você vai fazer', which), field('Minutos', minutes, 'Avisa quando chegar lá. Vazio conta sem meta.'),
+      h('div', { class: 'acoes' },
+        button('Só anotar', async () => {
+          const seconds = time()
+          if (!seconds) throw new Error('Diga quantos minutos você fez.')
+          await academia.log(await exercise(), seconds, 0, workout?.uid ?? null)
+          panel.close()
+          await done()
+        }, { icon: 'check' }),
+        button('Começar', async () => { const goal = time(); await startTimer(await exercise(), goal, workout); panel.close() }, { kind: 'primary', icon: 'play' })))
+  }
+
+  async function startTimer(uid, goal, workout) {
+    await cardio.start(uid, goal, workout?.uid ?? null)
+    await descanso.stop()
+    keepAwake()
+    draw()
+    fullTimer()
+  }
+
+  const timerNote = (timer, seconds) => (timer.paused_at ? 'Em pausa' : !timer.goal ? 'Sem meta' : seconds < timer.goal ? `Faltam ${cardio.clock(timer.goal - seconds)}` : `Meta de ${academia.timeText(timer.goal)} alcançada`)
+
+  /** O cronômetro no alto da tela. */
+  function timing() {
+    const timer = cardio.current()
+    if (!timer) return null
+    const time = h('strong', { class: 'fs-2', role: 'timer' })
+    const note = h('span', { class: 'text-secondary' })
+    let before = cardio.elapsed(timer)
+    const update = () => {
+      const seconds = cardio.elapsed(timer)
+      time.textContent = cardio.clock(seconds)
+      note.textContent = timerNote(timer, seconds)
+      // Quem volta à tela muito depois não precisa do aviso, e o Android já tocou o dele.
+      if (timer.goal && before < timer.goal && seconds >= timer.goal && seconds - timer.goal < 5) {
+        if (!cardio.androidWarns()) navigator.vibrate?.([200, 100, 200])
+        toast(`Meta alcançada: ${academia.timeText(timer.goal)} de ${dados.find(timer.exercise).name}.`)
+      }
+      before = seconds
+    }
+    update()
+    if (!timer.paused_at) tickers.push(setInterval(update, 250))
+    return h('section', { class: 'cartao', 'aria-label': 'Cronômetro' }, h('h2', { class: 'm-0' }, dados.find(timer.exercise).name),
+      h('div', { class: 'd-flex align-items-baseline flex-wrap gap-2' }, time, note),
+      h('div', { class: 'acoes mt-2' }, button('Tela cheia', fullTimer, { icon: 'timer' }), pauseButton(timer), button('Terminar', endTimer, { kind: 'primary', icon: 'check' })))
+  }
+
+  const pauseButton = (timer, after = () => {}) => button(timer.paused_at ? 'Continuar' : 'Pausar', async () => { await cardio.pause(); keepAwake(); draw(); after() }, { icon: timer.paused_at ? 'play' : 'pause' })
+
+  async function endTimer() {
+    const exercise = dados.find(cardio.current()?.exercise)
+    const seconds = await cardio.finish()
+    if (exercise.rest_seconds && !academia.isCardio(exercise)) await descanso.start(exercise, '')
+    letSleep()
+    keepAwake()
+    opened = null
+    toast(`${academia.timeText(seconds)} de ${exercise.name} registrados.`)
+    await done()
+  }
+
+  /** Só o tempo, sem mais nada na tela. Fechar não para a contagem. */
+  function fullTimer() {
+    const dialog = h('dialog', { class: 'tempo-cheio', 'aria-label': 'Cronômetro em tela cheia' })
+    let counting
+    const close = () => dialog.open && dialog.close()
+    const show = () => {
+      clearInterval(counting)
+      const timer = cardio.current()
+      if (!timer) return close()
+      const [time, note, bar] = [h('div', { class: 'relogio', role: 'timer' }), h('p', { class: 'fs-5' }), h('div', {})]
+      const update = () => {
+        const seconds = cardio.elapsed(timer)
+        time.textContent = cardio.clock(seconds)
+        note.textContent = timerNote(timer, seconds)
+        bar.style.width = `${Math.min(100, (seconds * 100) / (timer.goal || 1))}%`
+      }
+      update()
+      if (!timer.paused_at) counting = setInterval(update, 250)
+      dialog.replaceChildren(...[h('div', { class: 'd-flex align-items-center' }, h('h2', { class: 'flex-fill m-0' }, dados.find(timer.exercise).name), iconButton('Sair da tela cheia', 'close', close)),
+        h('div', { class: 'meio' }, time, note, timer.goal > 0 && h('div', { class: 'barra', 'aria-hidden': 'true' }, bar)),
+        h('div', { class: 'acoes' }, pauseButton(timer, show), button('Terminar', async () => { await endTimer(); close() }, { kind: 'primary', icon: 'check' })),
+        button('Descartar', async () => {
+          if (!(await confirm('Descartar este tempo?', 'Ele não entra na academia.', 'Descartar'))) return
+          await cardio.discard()
+          letSleep()
+          close()
+          draw()
+        }, { kind: 'link', class: 'btn btn-link w-100 mt-2' })])
+    }
+    dialog.addEventListener('close', () => { clearInterval(counting); dialog.remove() })
+    document.getElementById('sheet').append(dialog)
+    show()
+    dialog.showModal()
   }
 
   /** A foto pequena. Tocar mostra grande. */
@@ -330,12 +548,18 @@ export function render(place, view = 'treinar', chosen = '') {
 
   /** Com a tela acesa a contagem fica à vista. */
   function keepAwake() {
-    if (!awake && descanso.current()) navigator.wakeLock?.request('screen').then((lock) => (descanso.current() ? (awake = lock) : lock.release())).catch(() => {})
+    const needed = () => descanso.current() || (cardio.current() && !cardio.current().paused_at)
+    if (!awake && needed()) navigator.wakeLock?.request('screen').then((lock) => (needed() ? (awake = lock) : lock.release())).catch(() => {})
+  }
+
+  function letSleep() {
+    awake?.release()
+    awake = null
   }
 
   function endRest() {
-    awake?.release()
-    awake = null
+    letSleep()
+    keepAwake()
     draw()
   }
 
@@ -347,6 +571,7 @@ export function render(place, view = 'treinar', chosen = '') {
     // Quem volta à tela muito depois não precisa do aviso, e o Android já tocou o dele.
     const alarm = (text, late) => { if (late < 5000) { if (!descanso.androidWarns()) navigator.vibrate?.([200, 100, 200]); toast(text) } }
     let ready = rest.least <= Date.now()
+    let counting
     const update = () => {
       const now = Date.now()
       // Em uma faixa, conta primeiro até o menor tempo e depois até o maior.
@@ -359,12 +584,13 @@ export function render(place, view = 'treinar', chosen = '') {
       clock.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
       if (now < rest.most) return
       alarm('Descanso terminado. Próxima série!', now - rest.most)
-      clearInterval(ticking)
+      clearInterval(counting)
       setTimeout(endRest)
     }
     const more = async () => { await descanso.add(30); rest = descanso.current() ?? rest; update() }
     update()
-    ticking = setInterval(update, 250)
+    counting = setInterval(update, 250)
+    tickers.push(counting)
     return h('section', { class: 'cartao py-2', 'aria-label': 'Descanso' },
       h('div', { class: 'd-flex align-items-center gap-2' }, icon('timer'), h('span', { class: 'flex-fill' }, title, clock),
         button('+30 s', more, { class: 'btn btn-secondary text-nowrap' }), button('Pular', async () => { await descanso.stop(); endRest() })),
@@ -379,13 +605,14 @@ export function render(place, view = 'treinar', chosen = '') {
     if (!mine.length) return [empty('calendar', 'Monte os treinos da semana', 'Dê um nome, escolha os dias e coloque os exercícios. No dia certo ele já abre sozinho.', add)]
     return [weekCard(), ...mine.map((workout) => {
       const inside = academia.items(workout.uid)
+      const options = academia.options(workout.uid)
       return card(
         h('div', { class: 'd-flex align-items-center' }, h('div', { class: 'flex-fill' }, h('h2', { class: 'm-0' }, workout.name),
           h('span', { class: 'text-secondary' }, academia.daysOf(workout).map((number) => academia.WEEKDAYS[number]).join(', ') || 'Sem dia marcado')),
         iconButton(`Editar ${workout.name}`, 'edit', () => editWorkout(workout))),
         ...about(workout),
         inside.map((item, index) => row({
-          title: `${index + 1}. ${item.exercise.name}`, detail: `${item.sets} × ${academia.goalText(item.exercise.kind, item.reps, item.reps_max)}${restText(item.exercise)}${item.exercise.notes ? `. ${item.exercise.notes}` : ''}`,
+          title: `${index + 1}. ${item.exercise.name}`, detail: `${item.sets} × ${academia.goalText(item.exercise.kind, item.reps, item.reps_max)}${restText(item.exercise)}${item.exercise.notes ? `. ${item.exercise.notes}` : ''}${options.has(item.exercise_id) ? `. ${options.get(item.exercise_id).map((one, place) => `${letter(place + 1)}: ${one.name}`).join('; ')}` : ''}`,
           end: icon('edit', 20), onclick: () => editItem(workout, item, index, inside.length),
         })),
         button('Exercício', () => addToWorkout(workout), { icon: 'plus', class: 'btn btn-secondary w-100 mt-2' }))
@@ -423,7 +650,7 @@ export function render(place, view = 'treinar', chosen = '') {
   }
 
   function addToWorkout(workout) {
-    const inside = new Set(academia.items(workout.uid).map((item) => item.exercise_id))
+    const inside = new Set([...academia.items(workout.uid).map((item) => item.exercise_id), ...academia.places(workout.uid).keys()])
     pickExercise(`Exercício em ${workout.name}`, academia.exercises().filter((item) => !inside.has(item.uid)), async (uid) => {
       const timed = dados.find(uid).kind === 'time'
       await academia.addItem(workout.uid, uid, 3, timed ? 60 : 10)
@@ -438,10 +665,11 @@ export function render(place, view = 'treinar', chosen = '') {
     const sets = input({ type: 'text', inputmode: 'numeric', value: item.sets })
     const reps = rangeEntry(timed ? 'Segundos em cada série' : 'Repetições em cada série', item.reps, item.reps_max)
     const run = (action) => async () => { await action(); panel.close(); draw() }
-    const move = (text, name, step) => button(text, run(() => academia.moveItem(workout.uid, item.uid, step)), { icon: name, disabled: index + step < 0 || index + step >= total })
+    const shift = (text, name, step) => button(text, run(() => academia.moveItem(workout.uid, item.uid, step)), { icon: name, disabled: index + step < 0 || index + step >= total })
     const panel = sheet(item.exercise.name, form(run(() => academia.planItem(item.uid, academia.toNumber(sets.value), ...reps.ends())),
       field('Séries', sets), reps.element,
-      h('div', { class: 'acoes' }, move('Subir', 'up', -1), move('Descer', 'down', 1)),
+      h('div', { class: 'acoes' }, shift('Subir', 'up', -1), shift('Descer', 'down', 1)),
+      button('Opções no lugar deste', () => { panel.close(); editOptions(workout, item) }, { icon: 'restore', class: 'btn btn-secondary w-100 mt-3' }),
       button('Tirar do treino', run(() => academia.removeItem(item.uid)), { kind: 'danger', icon: 'close' })))
   }
 
@@ -546,7 +774,7 @@ export function render(place, view = 'treinar', chosen = '') {
 
   draw()
   return () => {
-    clearInterval(ticking)
+    stopTicking()
     awake?.release()
     stop()
   }

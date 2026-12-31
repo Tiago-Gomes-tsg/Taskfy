@@ -166,7 +166,8 @@ NOT_ASKED = {
     "focus_service": "heartbeat recover suspend",
     "gmail": "available",
     "google_calendar": "available open_event sync_task",  # criar_evento and mudar_evento.
-    "gym_service": "has_weights records swap_of",  # ver_academia says the mark of the day.
+    "cardio_service": "discard exercise",  # registrar_serie ends it, and the set is deleted with a confirmation.
+    "gym_service": "done_in has_weights minutes records swap_of",  # ver_academia says the mark of the day.
     "home_service": "state turn",
     "homework_service": "items",
     "money_service": "guess save_typed to_pay",  # lancar_dinheiro.

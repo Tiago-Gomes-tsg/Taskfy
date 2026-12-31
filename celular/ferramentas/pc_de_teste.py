@@ -962,6 +962,13 @@ def main() -> None:
                      [[exercise.name, exercise.muscle, exercise.rest_seconds, exercise.notes, item.reps, item.reps_max] for item, exercise in gym.items(w.id)]]
                     for w in gym.workouts()
                 ]  # fmt: skip
+            if command == "gym_options":
+                if value:  # The workout, the planned exercise and the names of the options.
+                    workout, main, names = value
+                    known = {item.name: item.id for item in gym.exercises()}
+                    chosen = next(item for item in gym.workouts() if item.name == workout)
+                    gym.set_options(next(item.id for item, one in gym.items(chosen.id) if one.name == main), [known[name] for name in names])
+                return [[w.name, sorted([gym.exercise(key).name, [one.name for one in found]] for key, found in gym.options(w.id).items())] for w in gym.workouts()]
             if command == "gym_drawings":
                 return sorted(
                     [item.name, item.drawing, item.rest_seconds, item.rest_max, getattr(gym_service.drawing_of(item), "key", None)]

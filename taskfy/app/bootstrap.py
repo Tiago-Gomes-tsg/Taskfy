@@ -43,6 +43,7 @@ from taskfy.core.services.anime_service import AnimeService
 from taskfy.core.services.body_service import BodyService
 from taskfy.core.services.book_service import BookService
 from taskfy.core.services.briefing_service import BriefingService
+from taskfy.core.services.cardio_service import CardioService
 from taskfy.core.services.care_service import CareService
 from taskfy.core.services.category_service import CategoryService
 from taskfy.core.services.discord_service import DiscordService
@@ -119,6 +120,7 @@ class Services:
     workout_tasks: WorkoutTasks
     workout_days: WorkoutDays
     workout_end: WorkoutEnd
+    cardio_service: CardioService
     achievement_service: AchievementService
     material_service: MaterialService
     homework_service: HomeworkService
@@ -305,6 +307,7 @@ def build_services(config: AppConfig | None = None) -> Services:
         workout_tasks=workout_tasks,
         workout_days=WorkoutDays(gym_service, schedule_service, workout_tasks),
         workout_end=WorkoutEnd(gym_service, workout_tasks),
+        cardio_service=CardioService(gym_service, settings_service),
         achievement_service=achievement_service,
         body_service=body_service,
         gym_report=GymReport(gym_service, body_service),

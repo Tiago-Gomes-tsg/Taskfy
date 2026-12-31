@@ -113,6 +113,7 @@ KINDS = (
         "gym_items",
         parents={"workout_id": "gym_workout", "exercise_id": "gym_exercise"},
     ),
+    Kind("gym_option", "gym_options", parents={"item_id": "gym_item", "exercise_id": "gym_exercise"}),
     Kind(
         "gym_set",
         "gym_sets",

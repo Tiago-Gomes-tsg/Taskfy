@@ -204,6 +204,8 @@ class MainWindow(QMainWindow):
             signal.connect(self.show_page)
         if key == "focus":
             page.time_up.connect(lambda text: self.notify("Tempo de foco", text))
+        elif key == "gym":
+            page.time_up.connect(lambda text: self.notify("Meta alcançada", text))
         elif key == "reports":
             page.gym_requested.connect(self._open_gym_report)
         elif key == "dashboard":

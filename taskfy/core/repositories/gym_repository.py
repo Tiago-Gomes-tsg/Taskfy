@@ -6,6 +6,7 @@ from taskfy.core.models.entities import (
     GymExercise,
     GymItem,
     GymLoad,
+    GymOption,
     GymSet,
     GymWorkout,
 )
@@ -90,6 +91,18 @@ class GymRepository(BaseRepository):
 
     def delete_item(self, item_id: int) -> None:
         self._delete("gym_items", item_id)
+
+    def options(self) -> list[GymOption]:
+        return self._all(GymOption, "SELECT * FROM gym_options ORDER BY position, id")
+
+    def save_option(self, option_id: int | None, **values) -> int:
+        if option_id is None:
+            return self._insert("gym_options", values)
+        self._update("gym_options", option_id, values)
+        return option_id
+
+    def delete_option(self, option_id: int) -> None:
+        self._delete("gym_options", option_id)
 
     # Sets
 

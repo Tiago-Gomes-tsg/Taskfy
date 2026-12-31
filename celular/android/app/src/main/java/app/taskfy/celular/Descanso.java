@@ -79,8 +79,11 @@ final class Descanso {
     }
 
     private static void marcar(Context context, long when) {
+        marcar(context, when, despertador(context));
+    }
+
+    static void marcar(Context context, long when, PendingIntent press) {
         AlarmManager manager = context.getSystemService(AlarmManager.class);
-        PendingIntent press = despertador(context);
         try {
             if (Build.VERSION.SDK_INT < 31 || manager.canScheduleExactAlarms()) {
                 // Como o relógio do celular: o Android espaça os outros alarmes com a tela apagada, e um descanso é curto.
@@ -114,11 +117,14 @@ final class Descanso {
 
     private static NotificationCompat.Builder nova(Context context, String channel, String title, String next) {
         canais(context);
+        return nova(context, channel, title).setContentText(next.isEmpty() ? null : "A seguir: " + next);
+    }
+
+    static NotificationCompat.Builder nova(Context context, String channel, String title) {
         return new NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_aviso)
             .setColor(context.getColor(R.color.ic_launcher_background))
             .setContentTitle(title)
-            .setContentText(next.isEmpty() ? null : "A seguir: " + next)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(Avisos.abrir(context, "academia"));
     }

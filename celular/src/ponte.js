@@ -57,6 +57,8 @@ export const ponte = {
   remindersTest: () => call('remindersTest'),
   // O descanso da academia, só no aplicativo. Nulo para de contar. Veja src/descanso.js.
   restSet: (rest) => call('restSet', { rest }),
+  // O cronômetro do cardio, só no aplicativo. Nulo para de contar. Veja src/cardio.js.
+  cardioSet: (timer) => call('cardioSet', { timer }),
   // Os widgets da tela inicial. `kind`: dia ou foguinho. Veja src/widgets.js.
   widgetsSet: (list) => call('widgetsSet', { list }),
   widgetsState: () => call('widgetsState'),
