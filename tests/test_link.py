@@ -541,7 +541,7 @@ def test_watched_episodes_travel_but_folders_stay(group):
 def test_gym_travels_and_joins_by_name(group):
     pc, phone = group("PC"), group("Celular")
     ids = [services.gym_service.save_exercise("Supino reto", "Peito") for services in (pc, phone)]
-    workout = pc.gym_service.save_workout("Treino A", [0, 3])
+    workout = pc.gym_service.save_workout("Treino A", [1, 4])
     pc.gym_service.add_item(workout, ids[0], 4, 8)
     pc.gym_service.log(ids[0], 10, 40, workout)
     phone.gym_service.log(ids[1], 8, 42.5)
@@ -552,7 +552,7 @@ def test_gym_travels_and_joins_by_name(group):
         [exercise] = gym.exercises()
         assert sorted((item.reps, item.weight) for item in gym.today()[exercise.id]) == [(8, 42.5), (10, 40)]
         [found] = gym.workouts()
-        assert found.days == [0, 3]
+        assert found.days == [1, 4]
         assert [(item.sets, item.reps) for item, _exercise in gym.items(found.id)] == [(4, 8)]
 
     [there] = phone.gym_service.exercises()
@@ -574,6 +574,28 @@ def test_gym_travels_and_joins_by_name(group):
     assert pc.gym_service.photos() == {}
     assert pc.gym_service.workouts() == []
     assert len(pc.gym_service.today()[ids[0]]) == 2
+
+
+def test_a_workout_on_another_date_travels(group):
+    pc, phone = group("PC"), group("Celular")
+    today = datetime.now().astimezone().date()
+    lost = today - timedelta(days=2)
+    strength = pc.gym_service.save_workout("Força", [lost.weekday()])
+    pc.gym_service.save_workout("Mobilidade", [today.weekday()])
+    with pc.gym_service.gym.scope() as connection:
+        connection.execute("UPDATE gym_workouts SET created_at = '2026-01-01T12:00:00+00:00'")
+    pc.schedule_service.sync_rules(lost)
+    pair(phone, pc)
+    sync(phone, pc, phone)
+    pc.workout_days.make_up(strength, lost, today)
+    sync(phone, pc, phone)
+    assert phone.gym_service.workout_for(today).name == "Força"
+    assert phone.workout_days.mark().startswith("Reposição do Treino Força")
+    phone.workout_days.undo(today)
+    phone.workout_days.dismiss(lost)
+    sync(phone, pc, phone)
+    assert pc.gym_service.workout_for(today).name == "Mobilidade"
+    assert (pc.workout_days.mark(), pc.workout_days.missing()) == ("", [])
 
 
 def test_her_voice_is_the_same_on_every_device(group):

@@ -4,7 +4,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-/** O despertador dos avisos de prazo. Só o próprio Taskfy e o Android chamam. */
+/** O despertador dos avisos de prazo e do descanso da academia. Só o próprio Taskfy e o Android chamam. */
 public class AvisosReceiver extends BroadcastReceiver {
 
     static final String TOCOU = "app.taskfy.celular.AVISAR";
@@ -12,6 +12,7 @@ public class AvisosReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (Avisos.TESTE.equals(intent.getAction())) Avisos.mostrarTeste(context);
+        else if (Descanso.TOCOU.equals(intent.getAction())) Descanso.tocou(context);
         else Avisos.conferir(context);
     }
 }

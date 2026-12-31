@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from taskfy.core.models.entities import BodyMeasure
+from taskfy.core.models.entities import BodyMeasure, BodyNote
 from taskfy.core.repositories.base import BaseRepository
 from taskfy.core.time_utils import utc_now_iso
 
@@ -23,3 +23,20 @@ class BodyRepository(BaseRepository):
     def remove(self, measure: str, day: str) -> None:
         with self.scope() as connection:
             connection.execute("DELETE FROM body_measures WHERE mark = ?", (f"{measure}|{day}",))
+
+    def notes(self) -> list[BodyNote]:
+        with self.scope() as connection:
+            return [BodyNote.from_row(row) for row in connection.execute("SELECT * FROM body_notes ORDER BY day")]
+
+    def save_note(self, day: str, note: str) -> None:
+        """An empty one takes it away."""
+        now = utc_now_iso()
+        with self.scope() as connection:
+            if note:
+                connection.execute(
+                    "INSERT INTO body_notes (day, note, created_at, updated_at) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (day) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at",
+                    (day, note, now, now),
+                )
+            else:
+                connection.execute("DELETE FROM body_notes WHERE day = ?", (day,))

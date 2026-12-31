@@ -3,6 +3,7 @@ import * as dados from '../dados.js'
 import * as regras from '../regras.js'
 import { button, chips, empty, field, h, icon, iconButton, input, longList, row, select, sheet, textarea, toast } from '../tela.js'
 import { RECURRENCE, dayKey, endOfDay, formatDue, formatMoment, localIso } from '../tempo.js'
+import * as treinos from '../treinos.js'
 
 export const title = 'Tarefas'
 export const STATUS = { todo: 'A fazer', in_progress: 'Em andamento', paused: 'Pausada', done: 'Concluída', archived: 'Arquivada' }
@@ -124,7 +125,7 @@ async function toggle(task, box) {
   box.parentElement.classList.toggle('feita', done)
   if (task.status === 'done') return regras.reopen(task.uid)
   const undo = await regras.complete(task.uid)
-  toast('Tarefa concluída.', 'Desfazer', undo)
+  toast(['Tarefa concluída.', undo.note].filter(Boolean).join(' '), 'Desfazer', undo)
 }
 
 export function edit(uid) {
@@ -175,23 +176,29 @@ export function edit(uid) {
     if (status !== task.status && status !== 'done') {
       Object.assign(changes, { status, completed_at: null, archived_at: status === 'archived' ? dados.utcNow() : null })
     }
+    const before = task.subtasks
     await dados.save(uid, 'task', changes)
-    if (status === 'done' && task.status !== 'done') await regras.complete(uid)
+    const recorded = await treinos.ticked(uid, before)
+    const undo = status === 'done' && task.status !== 'done' ? await regras.complete(uid) : null
     panel.close()
+    const note = [treinos.noteOf(recorded), undo?.note].filter(Boolean).join(' ')
+    if (note) toast(note, recorded.added.length ? 'Tirar da academia' : undo ? 'Desfazer' : null, () => (recorded.added.length ? treinos.forget(recorded) : undo()))
   }
   const remove = async () => {
     await dados.save(uid, 'task', { deleted_at: dados.utcNow() })
     panel.close()
     toast('Tarefa na lixeira.', 'Desfazer', () => dados.save(uid, 'task', { deleted_at: null }))
   }
+  const { workout } = treinos.linkOf(task) ?? {}
   const panel = sheet('Tarefa', h('form', { onsubmit: save },
     field('Título', controls.title), field('Descrição', controls.description),
     h('div', { class: 'row g-2' }, h('div', { class: 'col-7' }, field('Prazo', controls.day)), h('div', { class: 'col-5' }, field('Hora', controls.time))),
     field('Situação', controls.status), field('Repetição', controls.rule),
     h('div', { class: 'row g-2' }, h('div', { class: 'col-6' }, field('Categoria', controls.category)), h('div', { class: 'col-6' }, field('Prioridade', controls.priority))),
     field('Tempo estimado, em minutos', controls.minutes),
-    h('fieldset', { class: 'mb-3' }, h('legend', { class: 'form-label fs-6' }, 'Etapas'), steps,
+    h('fieldset', { class: 'mb-3' }, h('legend', { class: 'form-label fs-6' }, 'Etapas'), workout && h('p', { class: 'dica' }, `Ligada a ${workout.name}. Marcar um exercício registra as séries dele na academia.`), steps,
       button('Adicionar etapa', () => { addStep().children[1].focus() }, { icon: 'plus' })),
+    workout && button('Abrir na academia', () => { panel.close(); treinos.going.workout = workout.uid; location.hash = '#/academia/treinar' }, { icon: 'dumbbell', class: 'btn btn-secondary w-100 mb-3' }),
     field('Anotações', controls.notes),
     h('div', { class: 'acoes' }, button('Excluir', remove, { kind: 'danger', icon: 'delete' }),
       button('Focar nesta tarefa', () => { panel.close(); location.hash = `#/foco/${uid}` }, { icon: 'timer' }),

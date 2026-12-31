@@ -4,6 +4,7 @@ import * as academia from './academia.js'
 import { fold } from './adicionar.js'
 import * as conexao from './conexao.js'
 import * as dados from './dados.js'
+import * as bloqueio from './bloqueio.js'
 import * as financas from './financas.js'
 import * as conta from './google.js'
 import * as persona from './persona.js'
@@ -126,6 +127,8 @@ function googleLine(key, part, text, problem, waiting) {
 function billsLine(now) {
   const today = dayKey(now)
   const waiting = financas.bills()
+  const days = waiting.length ? daysBetween(now, new Date(`${waiting[0].due}T12:00`)) : Infinity
+  if (bloqueio.on()) return days > BILLS_AHEAD ? '' : 'Você tem contas para ver em Finanças.'
   const late = waiting.filter((item) => item.due < today)
   const due = waiting.filter((item) => item.due === today)
   if (late.length) {
@@ -133,17 +136,29 @@ function billsLine(now) {
   }
   if (due.length === 1) return `A conta ${quoted(due[0].title)} vence hoje.`
   if (due.length) return `${due.length} contas vencem hoje. A primeira é ${quoted(due[0].title)}.`
-  const days = waiting.length ? daysBetween(now, new Date(`${waiting[0].due}T12:00`)) : Infinity
   return days > BILLS_AHEAD ? '' : `A próxima conta é ${quoted(waiting[0].title)}, ${days === 1 ? 'amanhã' : `em ${days} dias`}.`
 }
 
+/** O dia da semana quando é perto, ou a data. */
+function whenWas(day, now) {
+  const date = new Date(`${day}T12:00`)
+  return Math.abs(daysBetween(now, date)) < 7 ? WEEKDAYS[date.getDay()] : `${two(date.getDate())}/${two(date.getMonth() + 1)}`
+}
+
 function gymLine(now) {
+  const end = academia.endOf(dayKey(now))
+  if (end && academia.workouts().some((item) => academia.daysOf(item).length)) {
+    const name = academia.workouts().find((item) => item.uid === end.workout_id)?.name
+    return `Você finalizou ${name ? quoted(name) : 'o treino'} hoje, com ${count(academia.today().length, 'série', 'séries')}.`
+  }
   const workout = academia.workoutFor(now)
+  const from = academia.swapOf(dayKey(now))?.makes_up
+  const again = from ? `, para repor o de ${whenWas(from, now)}` : ''
   if (workout) {
     const done = academia.today().length
-    if (done) return `Você já fez ${count(done, 'série', 'séries')} hoje. O treino é ${quoted(workout.name)}.`
+    if (done) return `Você já fez ${count(done, 'série', 'séries')} hoje. O treino é ${quoted(workout.name)}${again}.`
     const size = academia.items(workout.uid).length
-    return `Hoje é dia de ${quoted(workout.name)}${size ? `, com ${count(size, 'exercício', 'exercícios')}` : ''}.`
+    return `Hoje é dia de ${quoted(workout.name)}${size ? `, com ${count(size, 'exercício', 'exercícios')}` : ''}${again}.`
   }
   for (let ahead = 1; ahead < 8; ahead += 1) {
     const day = addDays(now, ahead)

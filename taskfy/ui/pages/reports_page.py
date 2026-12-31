@@ -1,15 +1,27 @@
 from __future__ import annotations
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QGridLayout, QLabel, QWidget
 
 from taskfy.core.time_utils import format_duration, last_days, local_day
 from taskfy.ui.components.chart_widgets import BarList, DayBars
+from taskfy.ui.components.gym_report_view import week_text
 from taskfy.ui.components.stat_card import StatCard
-from taskfy.ui.components.widgets import card, clear_layout, label, page_layout, row, scroll_column
+from taskfy.ui.components.widgets import (
+    button,
+    card,
+    clear_layout,
+    label,
+    page_layout,
+    row,
+    scroll_column,
+)
 from taskfy.ui.icons.icon_loader import icon
 
 
 class ReportsPage(QWidget):
+    gym_requested = Signal()
+
     def __init__(self, services, parent=None):
         super().__init__(parent)
         self.services = services
@@ -50,6 +62,9 @@ class ReportsPage(QWidget):
             charts.setColumnStretch(index % 2, 1)
         content.addLayout(charts)
 
+        self.gym = label("", "", wrap=False)
+        content.addWidget(card("Academia nesta semana", row(self.gym, 1, button("Relatório da academia e do corpo", self.gym_requested.emit, "dumbbell")))[0])
+
         self.achievements_title = label("", "SectionTitle")
         self.achievements = QGridLayout()
         self.achievements.setSpacing(8)
@@ -78,6 +93,8 @@ class ReportsPage(QWidget):
         self.focus_chart.set_rows(focus_rows)
         self.category_chart.set_rows(_ranking(data["by_category"]))
         self.priority_chart.set_rows(_ranking(data["by_priority"]))
+
+        self.gym.setText(week_text(self.services.gym_report.report("week")))
 
         items = sorted(progress["achievements"], key=lambda item: not item["unlocked"])
         unlocked = sum(item["unlocked"] for item in items)

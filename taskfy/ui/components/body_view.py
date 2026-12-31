@@ -4,19 +4,44 @@ from collections.abc import Callable
 from datetime import date
 
 from PySide6.QtCore import QDate, Qt
-from PySide6.QtWidgets import QDateEdit, QGridLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QDateEdit,
+    QGridLayout,
+    QPlainTextEdit,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from taskfy.core.errors import TaskfyError
-from taskfy.core.services.body_service import BY_KEY, SIZES, BodyService, body_mass_index, size_text
+from taskfy.core.services.body_service import (
+    BY_KEY,
+    PARTS,
+    BodyService,
+    body_mass_index,
+    gain_text,
+    size_text,
+)
 from taskfy.ui.components.chart_widgets import LineChart
 from taskfy.ui.components.decimal_input import DecimalInput
 from taskfy.ui.components.empty_state import EmptyState
 from taskfy.ui.components.inline_notice import InlineNotice
 from taskfy.ui.components.stat_card import StatCard
-from taskfy.ui.components.widgets import button, card, confirm, label, open_modal, row
+from taskfy.ui.components.widgets import (
+    button,
+    card,
+    check_tab,
+    confirm,
+    label,
+    open_modal,
+    row,
+    scroll_column,
+    tab_bar,
+)
 
-ABOUT = "Estes dados ficam só nos seus aparelhos. A IA não tem acesso a eles."
+ABOUT = "Estes dados ficam nos seus aparelhos. A IA só lê quando você pede, e o que ela lê vai para o serviço de IA que você usa."
 CHART = 40
+SHOWN = 6
 
 
 class BodyView(QWidget):
@@ -29,22 +54,28 @@ class BodyView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
-        if not self.history:
-            text = f"Anote altura, peso e as medidas que quiser, e veja como elas mudam. {ABOUT}"
-            empty = EmptyState("Seus dados físicos", text, "Anotar medidas")
+        self.days = body.days()
+        if not self.days:
+            text = f"Anote peso, medidas, dobras, bioimpedância ou só o que você tiver, e veja como tudo muda. {ABOUT}"
+            empty = EmptyState("Sua avaliação corporal", text, "Nova avaliação")
             empty.action_requested.connect(self.edit)
             layout.addWidget(empty)
             return
-        layout.addLayout(row(label(ABOUT, wrap=False), 1, button("Atualizar medidas", self.edit, "edit", primary=True)))
+        layout.addLayout(row(label("Tudo é opcional.", wrap=False), 1, button("Nova avaliação", self.edit, "plus", primary=True)))
         layout.addLayout(self._cards())
-        layout.addWidget(self._table())
-        shown = chosen if chosen in self.history else "weight" if "weight" in self.history else next(iter(self.history))
-        layout.addWidget(self._measure(shown))
+        layout.addWidget(self._assessments())
+        for title, sizes in PARTS:
+            if known := [size for size in sizes if size.key in self.history]:
+                layout.addWidget(self._table(title, known))
+        if self.history:
+            shown = chosen if chosen in self.history else "weight" if "weight" in self.history else next(iter(self.history))
+            layout.addWidget(self._measure(shown))
+        layout.addWidget(label(ABOUT))
 
     def _cards(self) -> QGridLayout:
         cards = [
             StatCard(BY_KEY[key].title, size_text(key, self.history[key][-1][1]), self._change(key))
-            for key in ("height", "weight", "fat")
+            for key in ("height", "weight", "fat", "muscle_mass")
             if key in self.history
         ]
         if index := body_mass_index(self.history):
@@ -60,24 +91,85 @@ class BodyView(QWidget):
     def _change(self, key: str) -> str:
         """Since the first time it was written."""
         values = self.history[key]
-        (first, before), (last, now) = values[0], values[-1]
-        if first == last:
-            return f"em {last:%d/%m/%Y}"
-        if now == before:
-            return f"igual a {first:%d/%m/%Y}"
-        return f"{'+' if now > before else '−'}{size_text(key, abs(now - before))} desde {first:%d/%m/%Y}"
+        if len(values) == 1:
+            return f"em {values[0][0]:%d/%m/%Y}"
+        return gain_text(key, values[0], values[-1][1])
 
-    def _table(self) -> QWidget:
+    def _assessments(self) -> QWidget:
+        frame, layout = card("Avaliações")
+        notes = self.body.notes()
+        for day in self.days[:SHOWN]:
+            count = len(self.body.sheet(day))
+            parts = [f"{count} {'medida' if count == 1 else 'medidas'}" if count else "", "observações" if day in notes else ""]
+            when = label(f"{day:%d/%m/%Y}", "", wrap=False)
+            when.setFixedWidth(90)
+            layout.addLayout(row(when, label(" e ".join(part for part in parts if part), wrap=False), 1, button("Ver", lambda d=day: self.see_day(d))))
+        if len(self.days) > SHOWN:
+            older = QDateEdit()
+            older.setCalendarPopup(True)
+            older.setDisplayFormat("dd/MM/yyyy")
+            older.setAccessibleName("Data de uma avaliação mais antiga")
+            older.setMaximumDate(QDate.currentDate())
+            older.setMinimumWidth(135)
+            last = self.days[SHOWN]
+            older.setDate(QDate(last.year, last.month, last.day))
+            text = f"E mais {len(self.days) - SHOWN}. Abra pela data:"
+            layout.addLayout(row(label(text, wrap=False), older, button("Ver", lambda: self.see_day(older.date().toPython())), 1))
+        return frame
+
+    def see_day(self, day: date) -> None:
+        """What was measured on a day, against the time before."""
+        dialog, layout = _dialog(f"Avaliação de {day:%d/%m/%Y}")
+        scroll, content = scroll_column()
+        rows = [(item.size.title, item.value, item.gain or "primeira vez") for item in self.body.changes(day, day)]
+        rows += [(title, value, "calculado") for title, value in self.body.calculated(day)]
         grid = QGridLayout()
         grid.setHorizontalSpacing(18)
         grid.setColumnStretch(2, 1)
-        for line, size in enumerate(item for item in SIZES if item.key in self.history):
+        for line, (title, value, more) in enumerate(rows):
+            grid.addWidget(label(title, "", wrap=False), line, 0)
+            grid.addWidget(label(value, "TaskTitle", wrap=False), line, 1)
+            grid.addWidget(label(more, wrap=False), line, 2)
+        content.addLayout(grid)
+        note = self.body.notes().get(day)
+        if note:
+            content.addWidget(label("Observações", "SectionTitle"))
+            content.addWidget(label(note, ""))
+        if not rows and not note:
+            content.addWidget(label("Nada foi anotado neste dia."))
+        content.addStretch(1)
+        scroll.setMinimumHeight(min(440, 60 + 26 * len(rows) + (80 if note else 0)))
+        layout.addWidget(scroll)
+
+        def remove() -> None:
+            def run() -> None:
+                overlay.close()
+                self.body.remove_day(day)
+                self.changed()
+
+            text = f"Tudo o que foi anotado em {day:%d/%m/%Y} sai de todos os seus aparelhos."
+            confirm(self, "Excluir esta avaliação?", text, "Excluir", run)
+
+        def edit() -> None:
+            overlay.close()
+            self.edit(day)
+
+        delete = button("Excluir", remove, "delete")
+        delete.setVisible(bool(rows or note))
+        layout.addLayout(row(delete, 1, button("Fechar", lambda: overlay.close()), button("Editar", edit, "edit", primary=True)))
+        overlay = open_modal(self, dialog)
+
+    def _table(self, title: str, sizes: list) -> QWidget:
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setColumnStretch(2, 1)
+        for line, size in enumerate(sizes):
             grid.addWidget(label(size.title, "", wrap=False), line, 0)
             grid.addWidget(label(size_text(size.key, self.history[size.key][-1][1]), "TaskTitle", wrap=False), line, 1)
             grid.addWidget(label(self._change(size.key), wrap=False), line, 2)
             see = button("", lambda k=size.key: self.see(k), "reports", tooltip=f"Evolução de {size.title}")
             grid.addWidget(see, line, 3)
-        return card("Medidas", grid)[0]
+        return card(title, grid)[0]
 
     def _measure(self, key: str) -> QWidget:
         values = self.history[key]
@@ -107,45 +199,76 @@ class BodyView(QWidget):
 
         confirm(self, f"Excluir {text}?", f"{BY_KEY[key].title} de {day:%d/%m/%Y}.", "Excluir", run)
 
-    def edit(self) -> None:
-        dialog = QWidget()
-        dialog.setObjectName("InlineModal")
-        dialog.setFixedWidth(620)
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(22, 18, 22, 20)
-        layout.setSpacing(12)
+    def edit(self, day: date | None = None) -> None:
+        """What the day already has is shown, and a value erased leaves it."""
+        dialog, layout = _dialog("Avaliação corporal")
         notice = InlineNotice()
-        when = QDateEdit(QDate.currentDate())
+        today = QDate.currentDate()
+        when = QDateEdit(QDate(day.year, day.month, day.day) if day else today)
         when.setCalendarPopup(True)
         when.setDisplayFormat("dd/MM/yyyy")
-        when.setMaximumDate(QDate.currentDate())
-        when.setAccessibleName("Dia das medidas")
-        inputs = {}
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        half = (len(SIZES) + 1) // 2
-        for index, size in enumerate(SIZES):
-            field = inputs[size.key] = DecimalInput(size.most, unit=size.unit, optional=True)
-            field.setAccessibleName(size.title)
-            if size.key == "height" and size.key in self.history:
-                field.setValue(self.history[size.key][-1][1])
-            column = index // half * 2
-            grid.addWidget(label(size.title, "", wrap=False), index % half, column)
-            grid.addWidget(field, index % half, column + 1)
-            grid.setColumnStretch(column + 1, 1)
-        for item in (label("Atualizar medidas", "DialogTitle"), notice):
-            layout.addWidget(item)
-        layout.addWidget(label("Preencha só o que você mediu. O que ficar vazio não muda."))
+        when.setMaximumDate(today)
+        when.setAccessibleName("Dia da avaliação")
+        when.setMinimumWidth(135)
+        when.setKeyboardTracking(False)
+        inputs, stack = {}, QStackedWidget()
+        for _title, sizes in PARTS:
+            page, content = scroll_column()
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(14)
+            half = (len(sizes) + 1) // 2
+            for index, size in enumerate(sizes):
+                field = inputs[size.key] = DecimalInput(size.most, unit=size.unit, optional=True)
+                field.setAccessibleName(size.title)
+                column = index // half * 2
+                grid.addWidget(label(size.title, "", wrap=False), index % half, column)
+                grid.addWidget(field, index % half, column + 1)
+                grid.setColumnStretch(column + 1, 1)
+            content.addLayout(grid)
+            content.addStretch(1)
+            stack.addWidget(page)
+        note = QPlainTextEdit()
+        note.setPlaceholderText("Quem avaliou, o aparelho usado, como você estava")
+        note.setAccessibleName("Observações")
+        note.setTabChangesFocus(True)
+        stack.addWidget(note)
+        stack.setMinimumHeight(330)
+        titles = [title for title, _sizes in PARTS] + ["Observações"]
+
+        def show(key: str) -> None:
+            stack.setCurrentIndex(int(key))
+            check_tab(tabs, key)
+
+        tabs = tab_bar([(str(index), title, "") for index, title in enumerate(titles)], show)
+        known: dict = {"values": {}, "note": ""}
+
+        def load() -> None:
+            """What the person typed stays, even when the date changes."""
+            chosen = when.date().toPython()
+            values, text = self.body.sheet(chosen), self.body.notes().get(chosen, "")
+            for key, field in inputs.items():
+                if field.value() == known["values"].get(key, 0):
+                    field.setValue(values.get(key, 0))
+            if note.toPlainText().strip() == known["note"]:
+                note.setPlainText(text)
+            known.update(values=values, note=text)
+
+        load()
+        when.dateChanged.connect(load)
+        layout.addWidget(notice)
+        layout.addWidget(label("Tudo é opcional: preencha só o que você tem. Apagar um valor tira ele desse dia."))
         layout.addLayout(row(label("Dia", "", wrap=False), when, 1))
-        layout.addLayout(grid)
+        half = (len(titles) + 1) // 2
+        layout.addLayout(row(*list(tabs.values())[:half], 1))
+        layout.addLayout(row(*list(tabs.values())[half:], 1))
+        layout.addWidget(stack)
+        show("0")
 
         def save() -> None:
-            values = {key: field.value() for key, field in inputs.items() if field.value()}
-            known = self.history.get("height")
-            if len(values) > 1 and known and values.get("height") == known[-1][1]:
-                del values["height"]  # It was only shown, so it is not a new measure.
+            values = {key: field.value() or None for key, field in inputs.items() if field.value() != known["values"].get(key, 0)}
+            text = note.toPlainText().strip()
             try:
-                self.body.save(values, when.date().toPython())
+                self.body.save(values, when.date().toPython(), None if text == known["note"] else text)
             except TaskfyError as exc:
                 notice.show_message(str(exc), timeout_ms=0)
                 return
@@ -156,5 +279,15 @@ class BodyView(QWidget):
             row(1, button("Cancelar", lambda: overlay.close()), button("Salvar", save, "check", primary=True)),
         )
         overlay = open_modal(self, dialog)
-        inputs["weight" if "height" in self.history else "height"].setFocus(Qt.FocusReason.OtherFocusReason)
+        inputs["weight"].setFocus(Qt.FocusReason.OtherFocusReason)
 
+
+def _dialog(title: str) -> tuple[QWidget, QVBoxLayout]:
+    dialog = QWidget()
+    dialog.setObjectName("InlineModal")
+    dialog.setFixedWidth(720)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(22, 18, 22, 20)
+    layout.setSpacing(12)
+    layout.addWidget(label(title, "DialogTitle"))
+    return dialog, layout

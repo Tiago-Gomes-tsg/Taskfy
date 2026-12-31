@@ -260,14 +260,14 @@ def test_tools_of_tasks_gym_and_trash(services, tmp_path):
     gym = use("ver_academia")
     assert "Treino peito (segunda, quinta)" in gym and "5 × 8" in gym and "Hoje: Supino reto 42,5 kg × 8" in gym
     assert "42,5 kg × 8" in use("historico_do_exercicio", exercicio="supino reto")
-    more = {"nome": "Supino reto", "repeticoes": 6, "repeticoes_max": 8, "descanso": 150, "observacao": "Ou na máquina"}
-    use("montar_treino", nome="Peito", descricao="Foco em peito", cardio=10, cardio_max=15, duracao=65, duracao_max=85, calorias=390, calorias_max=690,
-        exercicios=[more, {"nome": "Rosca de punho"}, {"nome": "Prancha maluca", "musculo": "antebraço"}])  # fmt: skip
+    more = {"nome": "Supino reto", "repeticoes": 6, "repeticoes_max": 8, "descanso": 105, "observacao": "Com calma"}
+    use("montar_treino", nome="Peito", descricao="Foco em peito", cardio=5, cardio_max=20, duracao=40, duracao_max=55, calorias=200, calorias_max=310,
+        exercicios=[more, {"nome": "Flexão de punho", "musculo": "Antebraço"}, {"nome": "Prancha maluca", "musculo": "antebraço"}])  # fmt: skip
     use("montar_treino", nome="Peito", exercicios=[{"nome": "Supino reto", "series": 3}])  # The rest stays.
     gym = use("ver_academia")
-    assert "Foco em peito\nCardio de 10 a 15 min, duração de 65 a 85 min, gasto estimado de 390 a 690 kcal" in gym
-    assert "Supino reto (Peito): 3 × 6 a 8, descanso de 2min 30s" in gym and "Observação: Ou na máquina" in gym
-    assert "Rosca de punho (Antebraço)" in gym and "Prancha maluca (Antebraço)" in gym
+    assert "Foco em peito\nCardio de 5 a 20 min, duração de 40 a 55 min, gasto estimado de 200 a 310 kcal" in gym
+    assert "Supino reto (Peito): 3 × 6 a 8, descanso de 1min 45s" in gym and "Observação: Com calma" in gym
+    assert "Flexão de punho (Antebraço)" in gym and "Prancha maluca (Antebraço)" in gym
     with pytest.raises(TaskfyError):
         use("montar_treino", nome="Peito", exercicios=[{"nome": "Supino reto", "musculo": "Asa"}])
     with pytest.raises(TaskfyError):
@@ -312,11 +312,11 @@ def test_the_agent_reaches_everything_of_the_gym_page(services, tmp_path):
     use = lambda name, **fields: ToolBox(services).call(name, fields)  # noqa: E731
     gym = services.gym_service
     # Rest as a range, the drawing and today's load.
-    rest = {"descanso": 90, "descanso_max": 120}
-    use("montar_treino", nome="A", exercicios=[{"nome": "Remada curvada ou na máquina"} | rest, {"nome": "Aparelho azul"}, {"nome": "Supino reto"}])
-    assert "descanso de 1min 30s a 2min" in use("ver_academia") and "Sem desenho de como fazer: Aparelho azul" in use("ver_academia")
+    rest = {"descanso": 80, "descanso_max": 110}
+    use("montar_treino", nome="A", exercicios=[{"nome": "Agachamento ou no hack"} | rest, {"nome": "Aparelho azul"}, {"nome": "Supino reto"}])
+    assert "descanso de 1min 20s a 1min 50s" in use("ver_academia") and "Sem desenho de como fazer: Aparelho azul" in use("ver_academia")
     seen = use("ver_desenhos")
-    assert "Remada curvada ou na máquina (Outro): Remada curvada (" in seen and "Aparelho azul (Outro): sem desenho" in seen
+    assert "Agachamento ou no hack (Outro): Agachamento livre (" in seen and "Aparelho azul (Outro): sem desenho" in seen
     assert "pec-deck: " in use("ver_desenhos", busca="crucifixo máquina") and "Nenhum desenho" in use("ver_desenhos", busca="xyz")
     said = use("editar_exercicio", exercicio="aparelho azul", novo_nome="Voador", desenho="pec-deck", musculo="Peito", descanso_max=100, carga_de_hoje=30)
     assert "Voador (Peito)" in said and "1min 30s a 1min 40s" in said and "Desenho: Crucifixo na máquina" in said
@@ -338,15 +338,15 @@ def test_the_agent_reaches_everything_of_the_gym_page(services, tmp_path):
     # Order, removal and the name of a workout.
     use("montar_treino", nome="A", novo_nome="Costas", tirar=["Supino reto"], ordem=["Voador"])
     [workout] = gym.workouts()
-    assert workout.name == "Costas" and [e.name for _item, e in gym.items(workout.id)] == ["Voador", "Remada curvada ou na máquina"]
+    assert workout.name == "Costas" and [e.name for _item, e in gym.items(workout.id)] == ["Voador", "Agachamento ou no hack"]
     # Sets of today.
     use("registrar_serie", exercicio="Voador", repeticoes=10, carga=30)
     use("registrar_serie", exercicio="Voador", repeticoes=8, carga=300)
     assert "30 kg × 8" in use("corrigir_serie", exercicio="Voador", carga=30)
-    assert "1ª série" in use("apagar_serie", exercicio="Voador", numero=1)
+    assert "1ª série" in use("apagar", tipo="serie", nome="Voador", id=1)
     assert [item.reps for item in gym.today()[owner]] == [8]
     with pytest.raises(TaskfyError):
-        use("apagar_serie", exercicio="Voador", numero=5)
+        use("apagar", tipo="serie", nome="Voador", id=5)
     # A goal without a measure.
     use("criar_conquista", area="academia", titulo="Dez barras")
     assert use("marcar_conquista", titulo="Dez barras") == "Conquistada: Dez barras"
@@ -366,7 +366,7 @@ def test_only_what_loses_nothing_is_free():
         "criar_tarefa", "concluir_tarefa", "reagendar_tarefa", "escrever_nota", "anotar_no_caderno", "adicionar_ao_caderno", "usar_material", "marcar_aula",
         "passar_dever", "mudar_dever", "criar_cartoes",
         "energia", "fechar_janela", "editar_tarefa", "marcar_etapa", "restaurar_tarefa", "criar_categoria", "editar_cartao",
-        "progresso_do_livro", "marcar_episodio", "registrar_serie", "corrigir_serie", "apagar_serie", "editar_exercicio", "montar_treino", "definir_meu_lugar", "testar_computador",
+        "progresso_do_livro", "marcar_episodio", "registrar_serie", "corrigir_serie", "editar_exercicio", "montar_treino", "ligar_treino", "trocar_treino_do_dia", "finalizar_treino", "contar_peso", "anotar_corpo", "definir_meu_lugar", "testar_computador",
         "fazer_backup", "exportar_tarefas", "usar_oficina", "apagar", "baixar_arquivo", "abrir_arquivo", "abrir_site",
         "mudar_ajuste", "usar_rotina", "criar_evento", "mudar_evento", "copiar_para_o_celular",
         "lancar_dinheiro", "criar_conta_a_pagar", "marcar_conta_paga", "criar_meta", "guardar_na_meta",

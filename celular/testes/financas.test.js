@@ -1,11 +1,13 @@
 import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, test } from 'node:test'
+import * as bloqueio from '../src/bloqueio.js'
 import * as conexao from '../src/conexao.js'
 import * as dados from '../src/dados.js'
 import { parseCents, readStatement, typedAmount } from '../src/extrato.js'
 import * as financas from '../src/financas.js'
 import * as patrimonio from '../src/patrimonio.js'
+import * as planejar from '../src/planejar.js'
 import * as taxas from '../src/taxas.js'
 import { startBridge, startPc } from './pc.js'
 
@@ -100,7 +102,11 @@ test('quem lança pela Irmã Olho sempre confirma', async () => {
   await run('lancar_dinheiro', { tipo: 'gasto', titulo: 'Padaria', valor: '12,50' })
   await run('criar_conta_a_pagar', { titulo: 'Internet', vence: financas.today(), valor: '99,90', repete: 'mes' })
   assert.match(await run('marcar_conta_paga', { nome: 'internet' }), /A próxima vence em/)
-  await run('criar_meta', { tipo: 'juntar', valor: '1000', nome: 'Viagem' })
+  await run('criar_meta', { tipo: 'juntar', valor: '1000', nome: 'Viagem', prazo: '2090-06-30' })
+  assert.match(await run('ver_financas', {}), /para ver quanto ainda dá para gastar[^]*Para ter tudo até 30\/06\/2090/)
+  await assert.rejects(run('criar_meta', { tipo: 'limite', valor: '10', prazo: '2090-06-30' }), /prazo/)
+  await run('editar_financas', { tipo: 'meta', nome: 'Viagem', prazo: 'nenhum' })
+  assert.equal(financas.goals()[0].due, '')
   assert.equal(await run('guardar_na_meta', { meta: 'viagem', valor: '100' }), 'Viagem: R$ 100,00 de R$ 1.000,00')
   const seen = await run('ver_financas', {})
   assert.match(seen, /saiu R\$ 112,40/)
@@ -192,6 +198,79 @@ test('as metas guardam a descrição, pedem o motivo e entendem lançamentos ant
   await assert.rejects(financas.removeSaving(saving.uid), /Apague antes/)
   await financas.placeGoal(goal, null)
   assert.equal(patrimonio.worth().total, 0) // Já está nos valores anotados, então não soma de novo.
+})
+
+test('uma linha escrita vira o mesmo lançamento nos dois', async () => {
+  const lines = ['almoço 25,90 ontem', 'gastei 30 reais no mercado', '2 pizzas 60', 'R$ 18 uber 99', 'Recebi 1.500 do freela dia 20', 'salário 3500 em 05/12', 'presente +50 24/12', 'padaria r$12,5, anteontem.', 'dia 31 aluguel 900',
+    'paguei 40 conto de luz no dia 5', 'curso 1.234,56 03/02/27', 'livro -20', 'dia 10', '', 'almoço', '25,90', 'almoço 0', 'almoço 10 31/02', 'a de 10 com', 'x 10 29/02', '10 dia', 'ônibus 5 hoje em']
+  const cases = lines.flatMap((line) => ['2026-12-12', '2027-03-01'].map((day) => [line, day]))
+  const mine = cases.map(([line, day]) => { try { return Object.values(planejar.parseEntry(line, day)) } catch (error) { return error.message } })
+  assert.deepEqual(mine, await pc.run('money_typed', cases))
+  assert.deepEqual(mine[0], ['Almoço', -2590, '2026-12-11'])
+})
+
+test('quanto dá para gastar, a comparação e o prazo dizem o mesmo nos dois', async () => {
+  await conexao.join(conexao.readInvitation((await pc.run('code')).text))
+  await conexao.sync()
+  const month = financas.today().slice(0, 7)
+  const before = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)) - 2)).toISOString().slice(0, 7)
+  const same = async () => {
+    await conexao.sync()
+    const mine = [planejar.planText(planejar.plan()), planejar.limitWarnings(), [month, before, '2020-01'].map((item) => [planejar.compared(item), planejar.history(item)]), financas.goals().map(financas.goalText)]
+    assert.deepEqual(mine, await pc.run('money_plan', [month, before, '2020-01']))
+    return mine
+  }
+  await same()
+  for (const [title, cents, day, category] of [['Freela', 500000, `${month}-01`, 'Outros'], ['Compra', -30000, `${before}-01`, 'Mercado'], ['Compra', -70000, `${month}-01`, 'Mercado'], ['Cinema', -5000, `${month}-01`, 'Lazer']]) await financas.saveEntry({ title, cents, day, category })
+  await financas.saveBill({ title: 'Aluguel', cents: 90000, due: `${before}-28`, repeats: 'month' })
+  await financas.saveBill({ title: 'Água', cents: 0, due: financas.today() })
+  const due = new Date(Date.parse(financas.today()) + 200 * 86400_000).toISOString().slice(0, 10)
+  const goal = await financas.saveGoal({ kind: 'save', cents: 100001, name: 'Curso', due })
+  await financas.putInGoal(goal, 7000)
+  const [plan, , [[compared]], goals] = await same()
+  assert.match(plan.join(' '), /Já descontei .* contas a pagar e R\$ 7\d,\d\d guardados em metas\. Falta contar 1 conta sem valor\./)
+  assert.match(compared, /a mais que em .*Mercado/)
+  assert.ok(goals.some((text) => /Para ter tudo até .* por mês\.$/.test(text)))
+  await financas.saveGoal({ kind: 'limit', cents: 80000, category: 'Mercado' })
+  await financas.saveGoal({ kind: 'limit', cents: 100000 })
+  assert.equal((await same())[1].length, 2)
+  await assert.rejects(financas.saveGoal({ kind: 'save', cents: 1, name: 'Outra', due: financas.today() }), /prazo/)
+})
+
+test('a senha vale nos dois aparelhos, fecha a IA e o resumo, e o código desliga', async () => {
+  const { levelOf, run } = await import('../src/agente/ferramentas.js')
+  const resumo = await import('../src/resumo.js')
+  await conexao.join(conexao.readInvitation((await pc.run('code')).text))
+  await conexao.sync()
+  await financas.saveBill({ title: 'Segredo', cents: 12345, due: financas.today() })
+  const said = async () => (await resumo.lines()).find((line) => line.key === 'bills').text
+  assert.match(await said(), /conta/)
+  assert.deepEqual([bloqueio.on(), bloqueio.isOpen()], [false, true])
+  await assert.rejects(bloqueio.turnOn('abc', 'abc'), /4 a 64/)
+  await assert.rejects(bloqueio.turnOn('senha é 1', 'outra'), /iguais/)
+  const code = await bloqueio.turnOn('senha é 1', 'senha é 1')
+  assert.match(code, /^([A-Z2-9]{4}-){3}[A-Z2-9]{4}$/)
+  const [row] = dados.list('money_lock')
+  assert.ok(!JSON.stringify(row).includes('senha é 1') && !JSON.stringify(row).includes(code.replaceAll('-', '')))
+  assert.equal(await said(), 'Você tem contas para ver em Finanças.')
+  for (const [name, input] of [['ver_financas', {}], ['ver_patrimonio', {}], ['lancar_dinheiro', { tipo: 'gasto', titulo: 'A', valor: '1' }], ['apagar', { tipo: 'conta_a_pagar', nome: 'Segredo' }]]) {
+    assert.equal(levelOf(name, input), 'read')
+    await assert.rejects(run(name, input), /bloqueada com senha/)
+  }
+  await conexao.sync()
+  assert.equal(await pc.run('lock', ['is_open']), false)
+  assert.equal(await pc.run('lock', ['open', 'errada']), 'Senha incorreta.')
+  assert.equal(await pc.run('lock', ['open', 'senha e\u0301 1']), null)
+  const other = await pc.run('lock', ['change', 'senha é 1', 'nova senha', 'nova senha'])
+  await conexao.sync()
+  assert.equal(bloqueio.isOpen(), false)
+  await assert.rejects(bloqueio.open('senha é 1'), /incorreta/)
+  await assert.rejects(bloqueio.recover(code), /código/)
+  await bloqueio.recover(other.toLowerCase().replaceAll('-', ' '))
+  await conexao.sync()
+  assert.equal(await pc.run('lock', ['on']), false)
+  assert.equal(financas.bills().some((bill) => bill.title === 'Segredo'), true)
+  await assert.rejects(bloqueio.recover(''), /código/)
 })
 
 test('o patrimônio recusa o que não faz sentido', async () => {

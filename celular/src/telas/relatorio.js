@@ -1,6 +1,6 @@
 import * as dados from '../dados.js'
 import * as regras from '../regras.js'
-import { card, chips, h } from '../tela.js'
+import { button, card, chips, h } from '../tela.js'
 import { addDays, dayKey, formatDuration, parse } from '../tempo.js'
 
 export const [title, tab, parent] = ['Relatório', 'mais', 'mais']
@@ -8,7 +8,8 @@ let length = 7
 
 export function render(place) {
   const root = h('div', {})
-  const draw = () => root.replaceChildren(chips('Período', [['7', '7 dias'], ['14', '14 dias'], ['30', '30 dias']], String(length), (key) => { length = Number(key); draw() }), ...report())
+  const draw = () => root.replaceChildren(chips('Período', [['7', '7 dias'], ['14', '14 dias'], ['30', '30 dias']], String(length), (key) => { length = Number(key); draw() }), ...report(),
+    button('Relatório da academia e do corpo', () => { location.hash = '#/academia/relatorio' }, { icon: 'dumbbell', class: 'btn btn-secondary w-100' }))
   place.append(root)
   draw()
 }
@@ -47,7 +48,7 @@ function chart(name, days, totals, shown) {
   const wide = days.length <= 7
   const label = (day) => (wide ? day.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '') : String(day.getDate()))
   const best = totals.indexOf(Math.max(...totals))
-  return card(h('h2', {}, name), h('div', { class: `semana${wide ? '' : ' longa'}` }, days.map((day, index) =>
+  return card(h('h2', {}, name), h('div', { class: `grafico-dias${wide ? '' : ' longa'}` }, days.map((day, index) =>
     h('div', { role: 'img', 'aria-label': `Dia ${day.getDate()}, ${shown(totals[index])}` }, wide && h('strong', {}, shown(totals[index])), h('i', { style: `height:${(totals[index] * 100) / most}px` }),
       (wide || (days.length - 1 - index) % (days.length > 14 ? 5 : 2) === 0) && h('span', {}, label(day))))),
     !wide && totals[best] > 0 && h('p', { class: 'dica mt-2 mb-0' }, `O melhor foi o dia ${days[best].getDate()}, com ${shown(totals[best])}.`))

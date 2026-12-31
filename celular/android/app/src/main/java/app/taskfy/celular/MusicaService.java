@@ -117,7 +117,8 @@ public class MusicaService extends Service {
         );
         Intent open = new Intent(this, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         Notification notification = new Notification.Builder(this, CANAL)
-            .setSmallIcon(R.drawable.ic_musica)
+            .setSmallIcon(R.drawable.ic_aviso)
+            .setColor(getColor(R.color.ic_launcher_background))
             .setContentTitle(now.titulo())
             .setContentText("Taskfy")
             .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))

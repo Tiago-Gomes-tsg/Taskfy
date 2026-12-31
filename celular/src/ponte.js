@@ -55,6 +55,8 @@ export const ponte = {
   remindersSet: (list, ask) => call('remindersSet', { list, ask }),
   remindersState: () => call('remindersState'),
   remindersTest: () => call('remindersTest'),
+  // O descanso da academia, só no aplicativo. Nulo para de contar. Veja src/descanso.js.
+  restSet: (rest) => call('restSet', { rest }),
   // Os widgets da tela inicial. `kind`: dia ou foguinho. Veja src/widgets.js.
   widgetsSet: (list) => call('widgetsSet', { list }),
   widgetsState: () => call('widgetsState'),

@@ -74,7 +74,8 @@ public class LigacaoService extends Service {
         boolean ringing = Toque.tocando();
         Intent open = new Intent(this, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         Notification.Builder builder = new Notification.Builder(this, ringing ? ACHAR : CANAL)
-            .setSmallIcon(R.drawable.ic_ligacao)
+            .setSmallIcon(R.drawable.ic_aviso)
+            .setColor(getColor(R.color.ic_launcher_background))
             .setContentTitle(ringing ? "Seu celular está aqui" : ligacao.ligada() ? "Ligado ao computador" : ligacao.poupando() ? "Esperando o Wi-Fi" : "Esperando o computador")
             .setContentText(ringing ? "Toque para parar o som" : ligacao.poupando() ? "A ligação com o computador não gasta os seus dados." : "Gasta quase nada. A tela do computador não fica aberta.")
             .setContentIntent(ringing ? servico(CALAR, 1) : PendingIntent.getActivity(this, 1, open, PendingIntent.FLAG_IMMUTABLE))
@@ -117,7 +118,8 @@ public class LigacaoService extends Service {
     private static void chegou(Context context, String title, String text, Intent open, Notification.Action action) {
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         Notification.Builder builder = new Notification.Builder(context, CHEGOU)
-            .setSmallIcon(R.drawable.ic_ligacao)
+            .setSmallIcon(R.drawable.ic_aviso)
+            .setColor(context.getColor(R.color.ic_launcher_background))
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(PendingIntent.getActivity(context, 5, open, flags))

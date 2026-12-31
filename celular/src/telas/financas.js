@@ -1,7 +1,9 @@
 import '../financas.css'
+import * as bloqueio from '../bloqueio.js'
 import { LONGEST_TITLE, parseCents, readStatement, typedAmount } from '../extrato.js'
 import * as dados from '../dados.js'
 import * as financas from '../financas.js'
+import * as planejar from '../planejar.js'
 import { button, card, chips, confirm, empty, field, h, iconButton, input, longList, row, select, sheet, toast } from '../tela.js'
 import { formatDay } from '../tempo.js'
 import * as patrimonio from './patrimonio.js'
@@ -9,12 +11,14 @@ import * as patrimonio from './patrimonio.js'
 const VIEWS = [['mes', 'Mês'], ['contas', 'Contas'], ['metas', 'Metas'], ['patrimonio', 'Patrimônio']]
 const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
 const LAST_SAVINGS = 3
+const IDLE = 5 * 60_000 // Sem um toque por este tempo, a senha fecha a tela de novo.
 const GUESS = [['', 'O Taskfy escolhe']]
 const NAMES = financas.CATEGORIES.map((name) => [name, name])
 export const [title, tab, still] = ['Finanças', 'mais', true]
 export const parent = (view = 'mes') => (view === 'mes' ? 'mais' : 'financas')
 
 let chosen = '' // O mês escolhido. Vazio segue o de hoje.
+const SHORT = MONTHS.map((name) => name.slice(0, 3).toLowerCase())
 const see = (view) => { location.hash = `#/financas/${view}` }
 const thisMonth = () => financas.today().slice(0, 7)
 /** O R$ não se separa do número no fim de uma linha. */
@@ -39,17 +43,141 @@ export const bar = (share, about) => {
   return h('div', { class: 'barra', role: 'img', 'aria-label': about }, inside)
 }
 
+const CODE = 'Guarde este código'
+let redraw = null // Enquanto a tela está aberta.
+let picking = false // O Android esconde o aplicativo enquanto a pessoa escolhe um arquivo.
+export const actions = () => iconButton('Bloqueio com senha', 'lock', setLock)
+
+const secret = (props = {}) => input({ type: 'password', maxlength: 64, autocomplete: 'off', required: true, ...props })
+
+function setLock() {
+  if (bloqueio.on()) return changeLock()
+  const [password, again] = [secret(), secret()]
+  const panel = sheet('Bloquear Finanças', form(async () => {
+    const code = await bloqueio.turnOn(password.value, again.value)
+    panel.close()
+    showCode(code)
+  }, h('p', {}, 'Com senha, só você abre Finanças, aqui e nos seus outros aparelhos. A Irmã Olho deixa de ver e de lançar, e o resumo do dia não diz o nome das contas.'),
+  field('Senha nova', password), field('Repita a senha', again), null, 'Ligar bloqueio'))
+}
+
+function changeLock() {
+  const what = select([['change', 'Trocar a senha'], ['off', 'Desligar o bloqueio']], 'change')
+  const [current, password, again] = [secret(), secret(), secret()]
+  const more = [field('Senha nova', password), field('Repita a senha nova', again)]
+  what.addEventListener('change', () => { for (const item of [...more, password, again]) item.hidden = what.value === 'off'; password.required = again.required = what.value !== 'off' })
+  const panel = sheet('Bloqueio de Finanças', form(async () => {
+    if (what.value === 'off') {
+      await bloqueio.turnOff(current.value)
+      panel.close()
+      redraw?.()
+      toast('Bloqueio desligado.')
+      return
+    }
+    const code = await bloqueio.change(current.value, password.value, again.value)
+    panel.close()
+    showCode(code)
+  }, field('O que fazer', what), field('Senha atual', current), more, null))
+}
+
+function showCode(code) {
+  redraw?.()
+  const panel = sheet(CODE, h('p', {}, 'Anote fora do Taskfy: é o único jeito de abrir Finanças se você esquecer a senha. Ele não aparece outra vez.'),
+    h('p', { class: 'codigo' }, code), button('Já guardei', () => panel.close(), { kind: 'primary', class: 'btn btn-primary w-100' }))
+}
+
+function recover() {
+  const code = input({ maxlength: 40, autocomplete: 'off', autocapitalize: 'characters', required: true })
+  const panel = sheet('Esqueci a senha', form(async () => {
+    await bloqueio.recover(code.value)
+    panel.close()
+    redraw?.()
+    toast('Bloqueio desligado. Se quiser, crie outra senha no cadeado.')
+  }, h('p', {}, 'Digite o código que apareceu quando você criou a senha. Ele desliga o bloqueio, e nada se apaga.'), field('Código de recuperação', code), null, 'Desligar o bloqueio'))
+}
+
+function locked() {
+  const password = secret()
+  const open = async () => {
+    try { await bloqueio.open(password.value) } catch (error) { password.value = ''; throw error }
+    redraw?.()
+  }
+  return [card(h('h2', {}, 'Finanças está bloqueada'), h('p', { class: 'text-secondary' }, 'Ela fecha de novo ao sair daqui, ao trocar de aplicativo ou depois de 5 minutos parado.'),
+    form(open, field('Senha', password), button('Esqueci a senha', recover), 'Abrir'))]
+}
+
+/** Fecha a tela ao sair dela, ao esconder o aplicativo e depois de um tempo sem toque. Devolve como parar. */
+function watch() {
+  let last = Date.now()
+  const close = () => {
+    if (!bloqueio.on() || !bloqueio.isOpen()) return
+    bloqueio.close()
+    for (const dialog of document.querySelectorAll('#sheet dialog[open]')) if (dialog.getAttribute('aria-label') !== CODE) dialog.close() // Um formulário também mostra valores. O código não volta, e a pessoa pode ter ido anotar.
+    redraw?.()
+  }
+  const touch = () => { last = Date.now() }
+  const rest = () => Date.now() - last > IDLE && close()
+  const seen = () => {
+    if (document.hidden) return picking || close()
+    rest()
+    setTimeout(() => { picking = false }, 1000)
+  }
+  const timer = setInterval(rest, 10_000)
+  const touches = ['pointerdown', 'keydown', 'input']
+  for (const name of touches) document.addEventListener(name, touch, true)
+  document.addEventListener('visibilitychange', seen)
+  return () => {
+    clearInterval(timer)
+    for (const name of touches) document.removeEventListener(name, touch, true)
+    document.removeEventListener('visibilitychange', seen)
+    redraw = null
+    if (!location.hash.startsWith('#/financas')) close()
+  }
+}
+
 export function render(place, view = 'mes') {
   const body = h('div', {})
   const views = { mes, contas, metas, patrimonio: () => patrimonio.view((later) => (!later || body.isConnected) && draw()) }
   const open = new Set() // As metas que mostram todo o histórico.
-  const draw = () => body.replaceChildren(...(views[view] ?? mes)().filter(Boolean))
   const parts = chips('Partes de Finanças', VIEWS, view, see)
+  const draw = () => {
+    parts.hidden = !bloqueio.isOpen()
+    body.replaceChildren(...(bloqueio.isOpen() ? (views[view] ?? mes)() : locked()).filter(Boolean))
+  }
   place.append(parts, body)
   const stop = dados.onChange((source) => source === 'other' && !body.querySelector('input:focus') && draw())
   let search = ''
 
   // Mês
+
+  /** Uma linha como almoço 25,90 ontem vira um lançamento. */
+  function quick() {
+    const words = input({ value: '', maxlength: LONGEST_TITLE, placeholder: 'Ex.: almoço 25,90 ontem', 'aria-label': 'Lançar rápido, com o que foi, quanto e, se quiser, o dia', enterkeyhint: 'done', autocomplete: 'off' })
+    const save = async () => {
+      if (!words.value.trim()) return
+      try {
+        const entry = await planejar.saveTyped(words.value)
+        chosen = entry.day.startsWith(thisMonth()) ? '' : entry.day.slice(0, 7)
+        draw()
+        toast(`Lançado: ${entry.title}, ${financas.moneyText(entry.cents, true)}, ${entry.category}, ${dayText(entry.day)}.`)
+      } catch (error) { toast(error.message, null, null, 'erro') }
+    }
+    return h('form', { class: 'rapido', onsubmit: (event) => { event.preventDefault(); save() } }, words, iconButton('Lançar esta linha', 'plus', save))
+  }
+
+  function planCard() {
+    const [name, amount, details] = planejar.planText(planejar.plan())
+    return card(name && h('div', { class: 'patrimonio mb-1' }, h('span', {}, name), h('strong', {}, amount)), details && h('p', { class: 'text-secondary m-0' }, together(details)),
+      planejar.limitWarnings().map((text) => h('p', { class: 'mt-2 mb-0' }, together(text))))
+  }
+
+  function lastMonths(month) {
+    const [text, past] = [planejar.compared(month), planejar.history(month)]
+    if (!text && past.length < 2) return null
+    const most = Math.max(...past.map(([, value]) => value))
+    return card(h('h2', {}, 'Nos últimos meses'), text && h('p', {}, together(text)), past.length > 1 && past.map(([name, value]) => h('div', { class: 'gasto' },
+      h('div', {}, h('span', {}, `${SHORT[Number(name.slice(5)) - 1]}/${name.slice(2, 4)}`), h('span', { class: 'valor' }, financas.moneyText(value))), bar((value * 100) / most, `${name}: ${financas.moneyText(value)}`))))
+  }
 
   function mes() {
     const month = chosen || thisMonth()
@@ -58,7 +186,7 @@ export function render(place, view = 'mes') {
     const bring = button('Importar extrato', pickStatement, { icon: 'upload' })
     if (!financas.entries().length) {
       return [empty('wallet', 'Comece pelo que você gastou hoje', 'Lance à mão, ou baixe o extrato no aplicativo do banco, em OFX ou CSV, e importe aqui. Tudo fica nos seus aparelhos: o Taskfy não pede a senha nem fala com o banco.',
-        h('div', { class: 'acoes' }, bring, add))]
+        h('div', { class: 'acoes' }, bring, add)), quick()]
     }
     const move = (step) => () => {
       const next = new Date(Date.UTC(year, number - 1 + step)).toISOString().slice(0, 7)
@@ -66,6 +194,8 @@ export function render(place, view = 'mes') {
       draw()
     }
     const total = financas.monthTotals(month)
+    const current = month === thisMonth()
+    const limits = new Map(current ? financas.goals().filter((goal) => goal.kind === 'limit').map((goal) => [goal.category, goal.cents]) : [])
     const largest = total.categories[0]?.[1] ?? 0
     const found = h('div', { 'aria-live': 'polite' })
     const list = () => {
@@ -76,11 +206,13 @@ export function render(place, view = 'mes') {
     list()
     return [
       h('div', { class: 'mes-topo' }, iconButton('Mês anterior', 'left', move(-1)), h('h2', {}, `${MONTHS[number - 1]} ${year}`), iconButton('Mês seguinte', 'right', move(1))),
+      quick(), current && planCard(),
       card(h('div', { class: 'numeros dinheiro' }, [['Entrou', total.entered], ['Saiu', total.spent], ['Diferença', total.entered - total.spent]]
         .map(([name, value]) => h('div', {}, h('span', {}, name), h('strong', {}, financas.moneyText(value)))))),
       h('div', { class: 'acoes mt-0 mb-3' }, bring, add),
       largest > 0 && card(h('h2', {}, 'Para onde foi'), total.categories.map(([name, value]) => h('div', { class: 'gasto' },
-        h('div', {}, h('span', {}, name), h('span', { class: 'valor' }, financas.moneyText(value))), bar((value * 100) / largest, `${name}: ${financas.moneyText(value)}`)))),
+        h('div', {}, h('span', {}, name), h('span', { class: 'valor' }, financas.moneyText(value), limits.has(name) && h('small', {}, ` de ${financas.moneyText(limits.get(name))}`))), bar((value * 100) / largest, `${name}: ${financas.moneyText(value)}`)))),
+      lastMonths(month),
       h('h2', { class: 'secao' }, 'Lançamentos'), h('div', { class: 'mb-2' }, words), found,
     ]
   }
@@ -120,6 +252,7 @@ export function render(place, view = 'mes') {
       try { review(await readStatement(new Uint8Array(await file.arrayBuffer()))) } catch (error) { toast(error.message, null, null, 'erro') }
     } })
     document.body.append(picker)
+    picking = true
     picker.click()
   }
 
@@ -147,7 +280,7 @@ export function render(place, view = 'mes') {
     const all = financas.bills()
     const add = button('Nova conta', () => editBill(), { kind: 'primary', icon: 'plus', class: 'btn btn-primary w-100' })
     if (!all.length) return [empty('wallet', 'Nenhuma conta a vencer', 'Anote as contas do mês e as parcelas. Elas aparecem no resumo do dia quando estiver perto de vencer.', add)]
-    const total = all.filter((item) => item.due.slice(0, 7) <= thisMonth()).reduce((sum, item) => sum + item.cents, 0)
+    const total = planejar.toPay().cents
     return [total > 0 && h('p', { class: 'text-secondary' }, `A pagar até o fim do mês: ${financas.moneyText(total)}`),
       ...all.map((item) => {
         const late = item.due < financas.today()
@@ -230,12 +363,13 @@ export function render(place, view = 'mes') {
     const value = money(goal?.cents, 'Ex.: R$ 1.500,00')
     const name = input({ value: goal?.name ?? '', maxlength: 60, placeholder: 'Ex.: Viagem' })
     const category = select([['', 'Tudo o que gasto'], ...NAMES], goal?.category ?? '')
-    const [nameField, categoryField] = [field('Nome', name), field('Categoria', category)]
-    const adapt = () => { nameField.hidden = kind.value !== 'save'; categoryField.hidden = kind.value === 'save' }
+    const due = input({ type: 'date', value: goal?.due ?? '' })
+    const [nameField, categoryField, dueField] = [field('Nome', name), field('Categoria', category), field('Prazo', due, 'Deixe vazio se não tem pressa.')]
+    const adapt = () => { nameField.hidden = dueField.hidden = kind.value !== 'save'; categoryField.hidden = kind.value === 'save' }
     kind.addEventListener('change', adapt)
     adapt()
     const save = async () => {
-      await financas.saveGoal({ kind: kind.value, cents: cents(value), name: name.value, category: category.value }, goal?.uid)
+      await financas.saveGoal({ kind: kind.value, cents: cents(value), name: name.value, category: category.value, due: due.value }, goal?.uid)
       panel.close()
       draw()
     }
@@ -246,7 +380,7 @@ export function render(place, view = 'mes') {
       draw()
     }
     const panel = sheet(goal ? 'Editar meta' : 'Nova meta', form(save,
-      !goal && field('Tipo', kind), nameField, categoryField, field('Valor', value), goal && button('Apagar', remove, { kind: 'danger', icon: 'delete' })))
+      !goal && field('Tipo', kind), nameField, categoryField, field('Valor', value), dueField, goal && button('Apagar', remove, { kind: 'danger', icon: 'delete' })))
   }
 
   /** Guarda na meta ou tira dela. Com item, muda o que já foi escrito. */
@@ -273,8 +407,10 @@ export function render(place, view = 'mes') {
       item && button('Apagar', remove, { kind: 'danger', icon: 'delete' })))
   }
 
+  redraw = draw
+  const unwatch = watch()
   draw()
-  return stop
+  return () => { stop(); unwatch() }
 }
 
 export function importedText({ added, known, matched }) {

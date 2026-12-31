@@ -196,20 +196,22 @@ export function goals() {
     .map((goal) => ({ ...goal, now: goal.kind === 'save' ? saved.get(goal.uid) ?? 0 : goal.category ? spent.get(goal.category) ?? 0 : month.spent }))
 }
 
-export async function saveGoal({ kind, cents, name = '', category = '' }, uid = null) {
+export async function saveGoal({ kind, cents, name = '', category = '', due = '' }, uid = null) {
   if (!GOALS.some(([key]) => key === kind)) throw new Error('Escolha o tipo da meta.')
   if (kind === 'limit') {
     category = category ? categoryOf(category) : ''
     name = category ? `Limite de ${category}` : 'Limite do mês'
   } else category = ''
   name = nameOf(name)
+  due = due && kind === 'save' ? dayOf(due) : ''
+  if (due && due !== (uid ? dados.find(uid)?.due : '') && due <= today()) throw new Error('O prazo da meta precisa ser um dia depois de hoje.')
   if (dados.list(GOAL).some((item) => item.uid !== uid && fold(item.name) === fold(name))) throw new Error('Já existe uma meta com esse nome.')
   if (!uid) {
     // Nomes iguais têm o mesmo identificador nos dois aparelhos, a menos que uma meta renomeada já o use.
     uid = await dados.uidOf(GOAL, '', fold(name))
     if (dados.find(uid)) uid = null
   }
-  return dados.save(uid, GOAL, { name, kind, cents: Math.abs(amountOf(cents)), category })
+  return dados.save(uid, GOAL, { name, kind, cents: Math.abs(amountOf(cents)), category, due })
 }
 
 /** O que a meta tinha em um lugar continua lá: só o plano acaba, não o dinheiro. */
@@ -272,9 +274,19 @@ export function moneyText(cents, plus = false) {
   return `${cents < 0 ? '-' : plus && cents ? '+' : ''}R$ ${whole},${String(value % 100).padStart(2, '0')}`
 }
 
-export function goalText({ kind, cents, now }) {
+/** Quanto guardar por mês para ter tudo no dia. */
+function pace(due, left) {
+  if (!due) return ''
+  const now = today()
+  const text = due.split('-').reverse().join('/')
+  if (due < now) return ` O prazo era ${text}.`
+  const months = Math.max(1, (Number(due.slice(0, 4)) - Number(now.slice(0, 4))) * 12 + Number(due.slice(5, 7)) - Number(now.slice(5, 7)))
+  return ` Para ter tudo até ${text}, guarde ${moneyText(Math.ceil(left / months))}${months === 1 ? '' : ' por mês'}.`
+}
+
+export function goalText({ kind, cents, now, due = '' }) {
   const text = `${moneyText(now)} de ${moneyText(cents)}, ${Math.round((now * 100) / cents)}%`
   const left = cents - now
-  if (kind === 'save') return `${text}. ${left > 0 ? `Faltam ${moneyText(left)}.` : 'Você chegou lá.'}`
+  if (kind === 'save') return `${text}. ${left > 0 ? `Faltam ${moneyText(left)}.${pace(due, left)}` : 'Você chegou lá.'}`
   return `${text} neste mês. ${left >= 0 ? `Ainda cabem ${moneyText(left)}.` : `Passou ${moneyText(-left)}.`}`
 }

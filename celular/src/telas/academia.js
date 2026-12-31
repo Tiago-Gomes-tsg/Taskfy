@@ -2,15 +2,21 @@ import '../academia.css'
 import ready from '../../../taskfy/resources/academia.json'
 import * as academia from '../academia.js'
 import * as conquistas from '../conquistas.js'
+import * as cronograma from '../cronograma.js'
 import * as dados from '../dados.js'
+import * as descanso from '../descanso.js'
+import * as reposicao from '../reposicao.js'
+import * as feito from '../treino_feito.js'
 import { small } from '../foto.js'
 import { button, card, chips, confirm, count, empty, field, h, icon, iconButton, input, row, select, sheet, textarea, toast, warn } from '../tela.js'
 import { dayKey, formatDay } from '../tempo.js'
+import { going, taskOf } from '../treinos.js'
 import { achievementList, newsCard } from './conquistas.js'
 import { body as bodyParts, line } from './corpo.js'
 import * as desenhos from './desenhos.js'
+import { report } from './relatorio_academia.js'
 
-const VIEWS = [['treinar', 'Treinar'], ['treinos', 'Treinos'], ['exercicios', 'Exercícios'], ['evolucao', 'Evolução'], ['corpo', 'Corpo'], ['conquistas', 'Conquistas']]
+const VIEWS = [['treinar', 'Treinar'], ['treinos', 'Treinos'], ['exercicios', 'Exercícios'], ['evolucao', 'Evolução'], ['relatorio', 'Relatório'], ['corpo', 'Corpo'], ['conquistas', 'Conquistas']]
 export const [title, tab, still] = ['Academia', 'mais', true]
 export const parent = (view = 'treinar') => (view === 'treinar' ? 'mais' : 'academia')
 
@@ -18,8 +24,8 @@ export const parent = (view = 'treinar') => (view === 'treinar' ? 'mais' : 'acad
 let day = ''
 let picked = null // Treino escolhido à mão. Nulo segue o dia da semana.
 let opened = null // Exercício aberto. Nulo abre o primeiro que falta.
+let typing = null // A série que está sendo escrita, com o exercício dela.
 let extras = []
-let rest = null // { ends, most }: quando já dá para começar e, em uma faixa, até quando.
 let won = [] // Conquistas no aviso do alto da tela.
 
 const see = (view, uid = '') => { location.hash = `#/academia/${view}${uid && `/${uid}`}` }
@@ -31,7 +37,7 @@ export function render(place, view = 'treinar', chosen = '') {
   const body = h('div', {})
   const draw = () => {
     clearInterval(ticking)
-    const parts = { treinar, treinos, exercicios, evolucao, corpo: () => bodyParts(draw), conquistas: () => achievementList('gym', done) }
+    const parts = { treinar, treinos, exercicios, evolucao, relatorio: () => report(draw, () => see('corpo')), corpo: () => bodyParts(draw), conquistas: () => achievementList('gym', done) }
     body.replaceChildren(...[news(), ...parts[view in names ? view : 'treinar']()].filter(Boolean))
   }
   /** Depois de registrar algo que pode dar uma conquista. */
@@ -60,6 +66,7 @@ export function render(place, view = 'treinar', chosen = '') {
 
   function treinar() {
     if (day !== dayKey(new Date())) [day, picked, opened, extras] = [dayKey(new Date()), null, null, []]
+    if (going.workout) [picked, opened, going.workout] = [going.workout, null, null]
     const mine = academia.exercises()
     if (!mine.length) {
       return [empty('dumbbell', 'Comece pelos seus exercícios', 'Escolha em uma lista pronta ou crie os seus. Depois monte os treinos da semana.',
@@ -81,16 +88,141 @@ export function render(place, view = 'treinar', chosen = '') {
     picker.setAttribute('aria-label', 'Treino')
     picker.addEventListener('change', () => { [picked, opened] = [picker.value, null]; picker.blur(); draw() })
     const week = academia.week(all)
+    const weekText = h('p', { class: 'text-secondary text-center mt-3' }, week.sets
+      ? `Esta semana: ${count(week.days, 'dia', 'dias')} e ${count(week.sets, 'série', 'séries')}` : 'Nenhuma série nesta semana ainda')
+    const change = academia.workouts().length > 0 && button('Trocar hoje', () => changeDay(cronograma.today()), { class: 'btn btn-secondary text-nowrap' })
+    const training = feito.training(day, workout?.uid ?? null)
+    if (training?.said) return [pending(), finishedCard(training), reposicao.mark() && h('p', { class: 'text-secondary mb-2' }, reposicao.mark()), change, weekText]
+    const before = !training && feito.training(cronograma.shift(day, -1))
+    /** O que fazer depois de mais uma série deste exercício, ou nada quando era a última do treino. */
+    const next = (item) => {
+      const made = item.done.length + 1
+      const following = !item.sets || made < item.sets ? [item, made] : shown.filter((one) => one !== item && one.sets > one.done.length).map((one) => [one, one.done.length])[0]
+      if (!following) return ''
+      const [{ exercise, sets, reps, reps_max }, count] = following
+      return `${count + 1}ª série de ${exercise.name}${sets ? `, meta de ${academia.goalText(exercise.kind, reps, reps_max)}` : ''}`
+    }
     return [
-      h('div', { class: 'mb-3' }, picker),
-      ...(workout ? about(workout) : []),
       resting(),
-      ...shown.map((item) => (item.exercise_id === open ? openCard(item, workout, all) : closedRow(item))),
+      pending(),
+      h('div', { class: 'd-flex gap-2 mb-3' }, h('div', { class: 'flex-fill' }, picker),
+        change),
+      before && !before.said && h('div', { class: 'lista mb-2' }, row({ title: `${before.title} de ontem está salvo`, detail: `${count(before.sets, 'série', 'séries')}. Toque para ver`, end: icon('reports', 20), onclick: () => seeTraining(before.day) })),
+      reposicao.mark() && h('p', { class: 'text-secondary mb-2' }, reposicao.mark()),
+      workout && taskLine(workout),
+      ...(workout ? about(workout) : []),
+      ...shown.map((item) => (item.exercise_id === open ? openCard(item, workout, all, next(item)) : closedRow(item))),
       !shown.length && h('p', { class: 'text-secondary' }, 'Nenhum exercício aqui ainda.'),
       button('Outro exercício', addExtra, { icon: 'plus', class: 'btn btn-secondary w-100' }),
-      h('p', { class: 'text-secondary text-center mt-3' }, week.sets
-        ? `Esta semana: ${count(week.days, 'dia', 'dias')} e ${count(week.sets, 'série', 'séries')}` : 'Nenhuma série nesta semana ainda'),
+      training && h('p', { class: 'text-secondary mt-3 mb-2' }, training.missing.length ? `Ainda falta: ${feito.missingText(training)}.`
+        : training.workout ? 'Você completou tudo o que estava planejado.' : 'As séries já estão salvas.'),
+      training && button('Finalizar treino', () => finish(workout?.uid ?? null), { icon: 'check', class: `btn btn-${training.missing.length ? 'secondary' : 'primary'} w-100` }),
+      weekText,
     ]
+  }
+
+  // O fim do treino
+
+  function finish(workout) {
+    const panel = sheet(`Finalizar ${feito.training(day, workout).title}?`, ...trainingParts(feito.training(day, workout), () => panel.close()),
+      h('p', { class: 'text-secondary mt-3' }, 'A tarefa de hoje deste treino é concluída junto. Dá para reabrir depois.'),
+      h('div', { class: 'acoes acoes-fixas' }, button('Finalizar', async () => {
+        await feito.finish(workout)
+        await descanso.stop()
+        awake?.release()
+        awake = null
+        panel.close()
+        await done()
+        document.querySelector('#app').scrollTop = 0
+      }, { kind: 'primary', icon: 'check' })))
+  }
+
+  const finishedCard = (training) => card(h('h2', {}, `${training.title} finalizado`), ...trainingParts(training),
+    button('Ver relatório', () => see('relatorio'), { icon: 'reports', class: 'btn btn-secondary w-100 mt-3' }),
+    button('Reabrir treino', async () => { await feito.reopen(); draw() }, { icon: 'restore', class: 'btn btn-secondary w-100 mt-2' }))
+
+  function seeTraining(date) {
+    const training = feito.training(date)
+    const panel = sheet(`${training.title}, ${reposicao.brief(date)}`, ...trainingParts(training, () => panel.close()))
+  }
+
+  /** Os números, os recordes, o que faltou e cada série, para corrigir. */
+  const trainingParts = (training, before = () => {}) => [
+    h('div', { class: 'numeros recordes' }, feito.numbers(training).map(([value, text]) => h('div', {}, h('strong', {}, value), h('span', {}, text)))),
+    training.records.length > 0 && h('p', { class: 'mt-3 mb-0' }, `Recordes: ${training.records.map((item) => item.title).join('; ')}`),
+    training.missing.length > 0 && h('p', { class: 'text-secondary mt-3 mb-0' }, `Ficou faltando: ${feito.missingText(training)}`),
+    ...training.done.map(({ exercise, items }) => h('div', { class: 'mt-3' }, h('p', { class: 'mb-2' }, exercise.name),
+      h('div', { class: 'd-flex flex-wrap gap-2' }, items.map((item, index) => h('button', {
+        type: 'button', class: 'opcao', 'aria-label': `Corrigir a ${index + 1}ª série de ${exercise.name}: ${academia.setText(exercise.kind, item)}`, onclick: () => { before(); editSet(exercise, item) },
+      }, `${index + 1}ª  ${academia.setText(exercise.kind, item)}`))))),
+  ].filter(Boolean)
+
+  /** Os treinos que perderam o dia, para fazer em outra data ou dispensar. */
+  function pending() {
+    const [missing, today] = [reposicao.missing(), cronograma.today()]
+    const owed = cronograma.streaks().find((item) => item.key === 'gym')?.owed
+    if (!missing.length) return owed ? h('p', { class: 'text-secondary' }, 'Um treino em um dia livre até domingo ainda cobre a falta desta semana na sequência.') : null
+    const soon = [['Repor hoje', today], ['Repor amanhã', cronograma.shift(today, 1)]]
+    return card(missing.map((item, index) => h('div', { class: index ? 'mt-3' : '' }, h('h2', { class: 'mb-2' }, item.title),
+      h('div', { class: 'acoes flex-wrap mt-0' },
+        ...soon.filter(([, date]) => [academia.workoutOn(date), academia.usualWorkout(date)].every((one) => one?.uid !== item.workout.uid))
+          .map(([text, date]) => button(text, () => changed(reposicao.makeUp(item.workout.uid, item.day, date)))),
+        button('Outra data', () => chooseDate(item)),
+        button('Dispensar', async () => {
+          if (await confirm(`Dispensar ${item.workout.name}?`, 'Ele não será reposto, e a falta conta na sequência.', 'Dispensar')) await changed(reposicao.dismiss(item.day))
+        })))),
+    owed && h('p', { class: 'text-secondary mt-2 mb-0' }, 'Repondo até domingo, a falta não conta na sequência.'))
+  }
+
+  /** Depois de mudar uma data, a tela mostra o treino de hoje, mesmo que outro estivesse escolhido à mão. */
+  async function changed(work) {
+    await work
+    ;[picked, opened] = [null, null]
+    await done()
+    if (reposicao.told().length) toast(reposicao.told().join('. '))
+  }
+
+  const dateInput = (value) => input({ type: 'date', required: true, value })
+
+  function chooseDate(item) {
+    const when = dateInput(cronograma.shift(cronograma.today(), 1))
+    const save = async () => {
+      await changed(reposicao.makeUp(item.workout.uid, item.day, when.value))
+      panel.close()
+    }
+    const panel = sheet(`Repor ${item.workout.name}`, form(save, field('Fazer em', when), null))
+  }
+
+  /** Outro treino em uma data, ou o treino dela em outra. */
+  function changeDay(date) {
+    const [now, mark] = [academia.workoutOn(date), reposicao.mark(date)]
+    const choice = select([...academia.workouts().map((item) => [item.uid, item.name]), ['', 'Descanso']], now?.uid ?? '')
+    const when = dateInput(cronograma.shift(date, 1))
+    const act = (work) => async () => { await changed(work()); panel.close() }
+    const panel = sheet(`Treino de ${date === cronograma.today() ? 'hoje' : `${reposicao.dayName(date)}, ${reposicao.brief(date)}`}`,
+      h('p', { class: 'text-secondary' }, `${mark ? `${mark}. ` : ''}A divisão da semana e os exercícios não mudam.`),
+      academia.setsOn(date).length > 0 && button('Ver o que foi feito', () => { panel.close(); seeTraining(date) }, { icon: 'reports', class: 'btn btn-secondary w-100 mb-3' }),
+      field('Neste dia, fazer', choice),
+      button('Trocar', act(() => reposicao.swap(date, choice.value || null)), { kind: 'primary', icon: 'check', class: 'btn btn-primary w-100' }),
+      now && h('div', { class: 'mt-4' }, field(`Fazer ${now.name} em outra data`, when),
+        button('Passar para essa data', act(() => reposicao.move(date, when.value)), { icon: 'calendar', class: 'btn btn-secondary w-100' })),
+      mark && button('Voltar ao normal', act(() => reposicao.undo(date)), { icon: 'restore', class: 'btn btn-secondary w-100 mt-4' }))
+  }
+
+  /** Cada dia desta semana, com o que mudou e o que está pendente. */
+  const weekCard = () => card(h('h2', {}, 'Esta semana'), reposicao.week().map((item) => row({
+    title: `${item.when}: ${item.title}${item.day === cronograma.today() ? ' (hoje)' : ''}`,
+    detail: item.notes.map((note) => note[0].toUpperCase() + note.slice(1)).join('. '),
+    end: icon('edit', 20), onclick: () => changeDay(item.day),
+  })))
+
+  /** A tarefa que este treino cumpre. */
+  function taskLine(workout) {
+    const found = taskOf(workout.uid)
+    if (!found) return null
+    const { title, status, subtasks: steps } = found.task
+    const state = status === 'done' ? 'concluída' : steps?.length ? `${steps.filter(([, finished]) => finished).length} de ${steps.length} etapas` : 'conclui com o último exercício'
+    return h('p', { class: 'text-secondary mb-2 text-break' }, `Tarefa ${title}: ${state}`)
   }
 
   const about = (workout) => [workout.about && h('p', { class: 'mb-2 text-break texto-livre' }, workout.about),
@@ -105,17 +237,28 @@ export function render(place, view = 'treinar', chosen = '') {
     onclick: () => { opened = item.exercise_id; draw() },
   }))
 
-  function openCard({ exercise, exercise_id: uid, sets, reps, reps_max, done: made }, workout, all) {
+  function openCard({ exercise, exercise_id: uid, sets, reps, reps_max, done: made }, workout, all, next) {
     const last = academia.lastTime(uid, all)
-    const entry = setEntry(exercise.kind, academia.guess(uid, reps ?? 0, all))
+    const way = academia.wayOf(exercise)
+    // Uma série com o peso já baixado não se perde quando a tela muda sozinha, como no fim do descanso.
+    const kept = typing?.uid === uid && typing.way === way && typing.entry.lowered() ? typing.entry.all() : null
+    const entry = setEntry(exercise.kind, kept ?? [academia.guess(uid, reps ?? 0, all)], { way, goal: reps ?? 0 })
+    typing = { uid, way, entry }
     const more = sets && !made.length ? academia.suggestion({ exercise_id: uid, sets, reps, reps_max }, all) : null
     const drawing = academia.drawingOf(exercise)
     const save = async () => {
-      await academia.log(uid, ...entry.values(), workout?.uid ?? null)
+      const { reps: count, weight, drops } = entry.values()
+      await academia.log(uid, count, weight, workout?.uid ?? null, drops)
+      typing = null
       // Ao completar o planejado, o próximo exercício abre sozinho.
       opened = sets && made.length + 1 === sets ? null : uid
-      startRest(exercise)
-      await done()
+      try {
+        // Depois da última série do treino não há o que esperar.
+        await (next ? descanso.start(exercise, next) : descanso.stop())
+        keepAwake()
+      } finally {
+        await done()
+      }
     }
     return card(
       h('div', { class: 'd-flex align-items-center gap-2' }, photo(exercise),
@@ -125,7 +268,8 @@ export function render(place, view = 'treinar', chosen = '') {
       h('p', { class: 'text-secondary mb-1' }, progress({ sets, done: made }) + (sets ? `, meta de ${academia.goalText(exercise.kind, reps, reps_max)}` : '') + restText(exercise)),
       h('p', { class: 'mb-3' }, last ? `Última vez, ${dayText(last.day)}: ${academia.setsText(exercise.kind, last.sets)}` : 'Primeira vez'),
       exercise.notes && h('p', { class: 'mb-3 text-break texto-livre' }, exercise.notes),
-      more && button(`Você completou tudo da última vez. Usar ${academia.weightText(more)}`, () => entry.setWeight(more), { icon: 'up', class: 'btn btn-secondary w-100 mb-3' }),
+      exercise.kind === 'weight' && button(way ? countsText(way) : 'Peso total ou de cada lado?', () => editCounts(exercise), { icon: 'dumbbell', class: 'btn btn-secondary w-100 mb-3' }),
+      more && button(`Você completou tudo da última vez. Usar ${academia.weightText(more, way)}`, () => entry.setWeight(more), { icon: way === academia.ASSIST ? 'down' : 'up', class: 'btn btn-secondary w-100 mb-3' }),
       made.length > 0 && h('div', { class: 'd-flex flex-wrap gap-2 mb-3' }, made.map((item, index) =>
         h('button', { type: 'button', class: 'opcao', 'aria-label': `Corrigir a ${index + 1}ª série: ${academia.setText(exercise.kind, item)}`, onclick: () => editSet(exercise, item) },
           `${index + 1}ª  ${academia.setText(exercise.kind, item)}`))),
@@ -143,15 +287,35 @@ export function render(place, view = 'treinar', chosen = '') {
   function editLoad(exercise, now) {
     const weight = input({ type: 'text', inputmode: 'decimal', value: now ? academia.numberText(now) : '' })
     const panel = sheet(`Carga de ${exercise.name}`, h('form', { onsubmit: (event) => event.preventDefault() },
-      field('Carga de hoje, em kg', weight, 'Ela entra na evolução. Se subir, vira conquista, e dá para desfazer.'),
+      field(exercise.counts ? `Hoje. ${WEIGHTS[exercise.counts] ?? 'Carga (kg)'}` : 'Carga de hoje, em kg', weight, `Ela entra na evolução. Se ${exercise.counts === academia.ASSIST ? 'diminuir' : 'subir'}, vira conquista, e dá para desfazer.`),
       h('div', { class: 'acoes' }, button('Salvar', async () => { await academia.setLoad(exercise.uid, academia.toNumber(weight.value)); panel.close(); await done() }, { kind: 'primary', type: 'submit' }))))
   }
 
+  /** Como o peso é contado. Os números já anotados ficam, e a pessoa diz como eles foram contados. */
+  function editCounts(exercise) {
+    const counts = select(COUNT_OPTIONS, exercise.counts ?? '')
+    const earlier = select([['yes', 'Já era assim'], ['no', 'Era do jeito anterior']], exercise.counts ? 'no' : 'yes')
+    const written = academia.hasWeights(exercise.uid)
+    const save = async () => {
+      await academia.setCounts(exercise.uid, counts.value, written ? earlier.value === 'yes' : undefined)
+      panel.close()
+      await done()
+    }
+    const panel = sheet(`Peso de ${exercise.name}`, form(save, field('O número é', counts),
+      written && field('O que já anotei', earlier, 'Nenhum número muda. Cada jeito de contar tem o próprio recorde, e o volume soma os dois lados.'),
+      h('ul', { class: 'text-secondary ps-3' }, academia.COUNTS.filter(([, , about]) => about).map(([, title, about]) => h('li', {}, `${title}. ${about}.`))), null))
+  }
+
   function editSet(exercise, item) {
-    const entry = setEntry(exercise.kind, item)
+    const entry = setEntry(exercise.kind, academia.partsOf(item), { way: exercise.kind === 'weight' ? academia.countedOf(item) : '' })
     const panel = sheet(exercise.name, entry.element, h('div', { class: 'acoes' },
       button('Apagar série', async () => { await academia.removeSet(item.uid); panel.close(); await done() }, { kind: 'danger', icon: 'delete' }),
-      button('Salvar', async () => { await academia.changeSet(item, ...entry.values()); panel.close(); await done() }, { kind: 'primary' })))
+      button('Salvar', async () => {
+        const { reps, weight, drops } = entry.values()
+        await academia.changeSet(item, reps, weight, drops)
+        panel.close()
+        await done()
+      }, { kind: 'primary' })))
   }
 
   function addExtra() {
@@ -164,46 +328,47 @@ export function render(place, view = 'treinar', chosen = '') {
 
   // Descanso
 
-  function startRest(exercise) {
-    const [least, most] = [exercise.rest_seconds, Math.max(exercise.rest_seconds, exercise.rest_max || 0)]
-    rest = least ? { ends: Date.now() + least * 1000, most: Date.now() + most * 1000 } : null
-    // Com a tela acesa a contagem não para e o aviso chega.
-    if (rest && !awake) navigator.wakeLock?.request('screen').then((lock) => (rest ? (awake = lock) : lock.release())).catch(() => {})
+  /** Com a tela acesa a contagem fica à vista. */
+  function keepAwake() {
+    if (!awake && descanso.current()) navigator.wakeLock?.request('screen').then((lock) => (descanso.current() ? (awake = lock) : lock.release())).catch(() => {})
   }
 
   function endRest() {
-    rest = null
     awake?.release()
     awake = null
     draw()
   }
 
   function resting() {
+    let rest = descanso.current()
     if (!rest) return null
     const clock = h('strong', { class: 'fs-3', role: 'timer' })
     const title = h('span', {}, 'Descanso ')
-    const alarm = (text) => { navigator.vibrate?.([200, 100, 200]); toast(text) }
+    // Quem volta à tela muito depois não precisa do aviso, e o Android já tocou o dele.
+    const alarm = (text, late) => { if (late < 5000) { if (!descanso.androidWarns()) navigator.vibrate?.([200, 100, 200]); toast(text) } }
+    let ready = rest.least <= Date.now()
     const update = () => {
+      const now = Date.now()
       // Em uma faixa, conta primeiro até o menor tempo e depois até o maior.
-      if (rest.ends < rest.most && Date.now() >= rest.ends) {
-        if (Date.now() - rest.ends < 5000) alarm('Já pode começar, se estiver pronto.')
-        rest.ends = rest.most
-        rest.ready = true
+      if (!ready && rest.least < rest.most && now >= rest.least) {
+        ready = true
+        alarm('Já pode começar, se estiver pronto.', now - rest.least)
       }
-      title.textContent = rest.ready ? 'Já pode começar. Até ' : 'Descanso '
-      const left = Math.ceil((rest.ends - Date.now()) / 1000)
-      clock.textContent = `${Math.floor(Math.max(0, left) / 60)}:${String(Math.max(0, left) % 60).padStart(2, '0')}`
-      if (left > 0) return
-      // Quem volta à tela muito depois não precisa do aviso.
-      if (left > -5) alarm('Descanso terminado. Próxima série!')
+      title.textContent = ready ? 'Já pode começar. Até ' : 'Descanso '
+      const left = Math.max(0, Math.ceil(((ready ? rest.most : rest.least) - now) / 1000))
+      clock.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
+      if (now < rest.most) return
+      alarm('Descanso terminado. Próxima série!', now - rest.most)
       clearInterval(ticking)
       setTimeout(endRest)
     }
+    const more = async () => { await descanso.add(30); rest = descanso.current() ?? rest; update() }
     update()
     ticking = setInterval(update, 250)
-    return h('section', { class: 'cartao d-flex align-items-center gap-2 py-2', 'aria-label': 'Descanso' },
-      icon('timer'), h('span', { class: 'flex-fill' }, title, clock),
-      button('+30 s', () => { rest.ends += 30_000; rest.most += 30_000; update() }), button('Pular', endRest))
+    return h('section', { class: 'cartao py-2', 'aria-label': 'Descanso' },
+      h('div', { class: 'd-flex align-items-center gap-2' }, icon('timer'), h('span', { class: 'flex-fill' }, title, clock),
+        button('+30 s', more, { class: 'btn btn-secondary text-nowrap' }), button('Pular', async () => { await descanso.stop(); endRest() })),
+      rest.next && h('p', { class: 'text-secondary m-0' }, `A seguir: ${rest.next}`))
   }
 
   // Treinos
@@ -212,7 +377,7 @@ export function render(place, view = 'treinar', chosen = '') {
     const mine = academia.workouts()
     const add = button('Novo treino', () => editWorkout(), { icon: 'plus', kind: mine.length ? 'secondary' : 'primary', class: `btn btn-${mine.length ? 'secondary' : 'primary'} w-100` })
     if (!mine.length) return [empty('calendar', 'Monte os treinos da semana', 'Dê um nome, escolha os dias e coloque os exercícios. No dia certo ele já abre sozinho.', add)]
-    return [...mine.map((workout) => {
+    return [weekCard(), ...mine.map((workout) => {
       const inside = academia.items(workout.uid)
       return card(
         h('div', { class: 'd-flex align-items-center' }, h('div', { class: 'flex-fill' }, h('h2', { class: 'm-0' }, workout.name),
@@ -285,6 +450,7 @@ export function render(place, view = 'treinar', chosen = '') {
   function exercicios() {
     const mine = academia.exercises()
     const buttons = h('div', { class: 'acoes mt-0 mb-3' }, button('Lista pronta', () => pickReady(draw), { icon: 'tasks' }), button('Criar o meu', () => editExercise(), { icon: 'plus' }),
+      academia.untold().length > 0 && button('Como o peso é contado', () => tellCounts(draw), { icon: 'dumbbell' }),
       academia.misplaced().length > 0 && button('Arrumar grupos', () => fixGroups(draw), { icon: 'category' }))
     // Um grupo de uma versão mais nova do computador ainda aparece aqui.
     const groups = [...new Set([...academia.MUSCLES, ...mine.map((item) => item.muscle)])].map((muscle) => [muscle, mine.filter((item) => item.muscle === muscle)]).filter(([, group]) => group.length)
@@ -294,8 +460,8 @@ export function render(place, view = 'treinar', chosen = '') {
       ...groups.flatMap(([muscle, group]) => [h('h2', { class: 'secao' }, muscle), h('div', { class: 'lista' }, group.map((item) =>
         row({
           picture: listPicture(item), title: item.name,
-          detail: (best.has(item.uid) ? academia.bestText(item.kind, best.get(item.uid).at(-1).value) : kinds[item.kind]) + (item.rest_seconds ? `, descanso de ${academia.restText(item)}` : ''),
-          end: icon('edit', 20), onclick: () => editExercise(item, best.get(item.uid)?.at(-1).value),
+          detail: (best.has(item.uid) ? academia.bestText(item.kind, best.get(item.uid).at(-1).value, best.get(item.uid).at(-1).counted) : kinds[item.kind]) + (item.rest_seconds ? `, descanso de ${academia.restText(item)}` : ''),
+          end: icon('edit', 20), onclick: () => editExercise(item, current(item, best)),
         })))])]
   }
 
@@ -308,6 +474,7 @@ export function render(place, view = 'treinar', chosen = '') {
     const name = input({ value: exercise?.name ?? '', maxlength: 60, required: true })
     const muscle = select(academia.MUSCLES.map((text) => [text, text]), exercise?.muscle ?? academia.MUSCLES[0])
     const kind = select(academia.KINDS, exercise?.kind ?? 'weight')
+    const counts = select(COUNT_OPTIONS, exercise?.counts ?? '')
     const pause = rangeEntry('Descanso, em segundos', exercise?.rest_seconds ?? 90, exercise?.rest_max)
     const drawing = desenhos.drawingPicker(exercise, name)
     const notes = textarea({ value: exercise?.notes ?? '', maxlength: academia.MAX_TEXT, placeholder: 'Ex.: banco na posição 4, ou na máquina' })
@@ -316,6 +483,7 @@ export function render(place, view = 'treinar', chosen = '') {
     const save = async () => {
       const [rest_seconds, rest_max] = pause.ends()
       const uid = await academia.saveExercise({ name: name.value, muscle: muscle.value, kind: kind.value, rest_seconds, rest_max, notes: notes.value, drawing: drawing.value() }, exercise?.uid)
+      if (kind.value === 'weight' && counts.value !== (dados.find(uid).counts ?? '')) await academia.setCounts(uid, counts.value)
       if (picture.value() !== before) await academia.setPhoto(uid, picture.value())
       panel.close()
       draw()
@@ -330,7 +498,7 @@ export function render(place, view = 'treinar', chosen = '') {
       exercise && h('div', { class: 'acoes mt-0 mb-3' },
         exercise.kind === 'weight' && button('Atualizar carga', () => { panel.close(); editLoad(exercise, now) }, { icon: 'dumbbell' }),
         button('Evolução', () => { panel.close(); see('evolucao', exercise.uid) }, { icon: 'reports' })),
-      picture.element, field('Nome', name), field('Grupo muscular', muscle), field('O que anotar', kind),
+      picture.element, field('Nome', name), field('Grupo muscular', muscle), field('O que anotar', kind), field('O peso é', counts),
       pause.element, h('p', { class: 'text-secondary' }, 'A contagem começa depois de cada série. Vazio não conta.'), field('Observações', notes),
       field('Desenho do movimento', drawing.element), drawing.preview,
       exercise && button('Excluir', remove, { kind: 'danger', icon: 'delete' })))
@@ -352,23 +520,26 @@ export function render(place, view = 'treinar', chosen = '') {
     const { kind } = exercise
     const values = bests.get(exercise.uid) ?? []
     const now = values.at(-1)?.value
+    const way = values.at(-1)?.counted ?? ''
+    const helped = way === academia.ASSIST
     const top = [h('div', { class: 'mb-3' }, picker), kind === 'weight' && !exercise.archived_at
-      && button('Atualizar carga', () => editLoad(exercise, now), { icon: 'dumbbell', class: 'btn btn-secondary w-100 mb-3' })]
+      && button('Atualizar carga', () => editLoad(exercise, current(exercise, bests)), { icon: 'dumbbell', class: 'btn btn-secondary w-100 mb-3' })]
     if (!values.length) return [...top, h('p', { class: 'text-secondary' }, 'Nenhuma série deste exercício ainda.')]
     const days = academia.history(exercise.uid, all)
     const estimate = Math.max(0, ...days.map((item) => item.estimate))
-    const name = { weight: 'maior carga', reps: 'mais repetições', time: 'maior tempo' }[kind]
+    const name = helped ? 'menor ajuda' : { weight: 'maior carga', reps: 'mais repetições', time: 'maior tempo' }[kind]
+    const told = { total: ' total', side: ' cada lado', body: ' extra' }[way] ?? '' // No número não cabe.
     const recent = values.slice(-30)
     return [...top,
       card(h('div', { class: 'numeros recordes' }, [
-        [academia.bestText(kind, now), kind === 'weight' ? 'carga atual' : 'última vez'],
-        [academia.bestText(kind, Math.max(...values.map((item) => item.value))), name],
-        estimate && [academia.weightText(Math.round(estimate * 10) / 10), 'máximo estimado'],
+        [academia.bestText(kind, now), helped ? 'ajuda atual' : kind === 'weight' ? `carga atual${told}` : 'última vez'],
+        [academia.bestText(kind, Math[helped ? 'min' : 'max'](...values.map((item) => item.value))), name + told],
+        estimate && [academia.weightText(Math.round(estimate * 10) / 10), `máximo estimado${told}`],
         [String(days.length), days.length === 1 ? 'dia treinado' : 'dias treinados'],
       ].filter(Boolean).map(([value, text]) => h('div', {}, h('strong', {}, value), h('span', {}, text))))),
       recent.length > 1 && card(h('h2', {}, `${name[0].toUpperCase()}${name.slice(1)} por dia`), line(recent.map((item) => item.value)),
         h('div', { class: 'd-flex justify-content-between text-secondary' }, [recent[0], recent.at(-1)].map((item) =>
-          h('span', {}, `${dayText(item.day)}: ${academia.bestText(kind, item.value)}`)))),
+          h('span', {}, `${dayText(item.day)}: ${academia.bestText(kind, item.value, way)}`)))),
       days.length > 0 && h('h2', { class: 'secao' }, 'Últimos treinos'),
       days.length > 0 && h('div', { class: 'lista' }, days.slice(-10).reverse().map((item) => row({ title: dayText(item.day), detail: academia.setsText(kind, item.sets) })))]
   }
@@ -379,6 +550,24 @@ export function render(place, view = 'treinar', chosen = '') {
     awake?.release()
     stop()
   }
+}
+
+const COUNT_OPTIONS = academia.COUNTS.map(([key, title]) => [key, title])
+const countsText = (way) => Object.fromEntries(COUNT_OPTIONS)[way] ?? 'Não informado'
+/** A última carga contada como agora, para começar a próxima. */
+const current = (exercise, bests) => bests.get(exercise.uid)?.findLast((item) => item.counted === academia.wayOf(exercise))?.value
+
+/** Vários exercícios de uma vez. O que o nome sugere já vem escolhido, para a pessoa conferir. */
+function tellCounts(done) {
+  const choices = academia.untold().map(([item, suggested]) => [item, select(COUNT_OPTIONS, suggested)])
+  const save = async () => {
+    for (const [item, choice] of choices) if (choice.value) await academia.setCounts(item.uid, choice.value)
+    panel.close()
+    done()
+  }
+  const panel = sheet('Como o peso é contado', h('p', {}, 'Alguns já vêm com uma sugestão pelo nome. Confira antes de salvar. Os números que você anotou não mudam.'),
+    choices.map(([item, choice]) => field(item.name, choice)),
+    h('div', { class: 'acoes acoes-fixas' }, button('Salvar', save, { kind: 'primary', icon: 'check' })))
 }
 
 /** Escolhe uma foto da galeria ou tira uma agora. */
@@ -406,7 +595,12 @@ function photoPicker(picture) {
 }
 
 /** Os campos de uma série, com botões grandes para ajustar sem abrir o teclado. */
-function setEntry(kind, { weight, reps }) {
+const WEIGHTS = { total: 'Peso total (kg)', side: 'Cada lado (kg)', body: 'Carga extra (kg)', [academia.ASSIST]: 'Ajuda (kg)' }
+/** Quem baixa o peso no meio da série continua a mesma: o que já foi feito fica escrito em cima, e os campos vão para o
+ *  próximo trecho. `parts` são os trechos da série, com um só quando o peso não mudou. */
+function setEntry(kind, parts, { way = '', goal = 0 } = {}) {
+  const before = parts.slice(0, -1)
+  const { weight, reps } = parts.at(-1)
   const stepper = (text, value, step, mode = 'numeric') => {
     const control = input({ type: 'text', inputmode: mode, value: academia.numberText(value), class: 'form-control text-center px-1 fw-semibold', onfocus: () => control.select() })
     const change = (amount) => () => { control.value = academia.numberText(Math.max(0, (academia.toNumber(control.value) || 0) + amount)) }
@@ -419,16 +613,41 @@ function setEntry(kind, { weight, reps }) {
     group.append(minus, control, plus)
     return { control, holder }
   }
-  const fields = kind === 'weight' ? [stepper('Carga (kg)', weight, 2.5, 'decimal'), stepper('Repetições', reps, 1)]
+  const fields = kind === 'weight' ? [stepper(WEIGHTS[way] ?? 'Carga (kg)', weight, 2.5, 'decimal'), stepper('Repetições', reps, 1)]
     : kind === 'reps' ? [stepper('Repetições', reps, 1)]
       : [stepper('Minutos', Math.floor(reps / 60), 1), stepper('Segundos', reps % 60, 5)]
+  const numbers = () => fields.map(({ control }) => academia.toNumber(control.value))
+  const all = () => {
+    const now = numbers()
+    if (kind === 'weight') return [...before, { weight: now[0], reps: now[1] }]
+    return [{ weight: 0, reps: kind === 'reps' ? now[0] : now[0] * 60 + now[1] }]
+  }
+  const put = (part) => { fields[0].control.value = academia.numberText(part.weight); fields[1].control.value = academia.numberText(part.reps); tell() }
+  const lowered = h('div', { class: 'd-flex align-items-center gap-2 mb-2', role: 'status' })
+  const lower = kind === 'weight' && button(way === academia.ASSIST ? 'Aumentei a ajuda' : 'Baixei o peso', () => {
+    const part = all().at(-1)
+    if (!(part.reps >= 1) || !(part.weight >= 0)) throw new Error('Diga quantas repetições você fez antes de mudar o peso.')
+    const left = goal - before.reduce((sum, item) => sum + item.reps, 0)
+    before.push(part)
+    put(academia.nextDrop(part, left, way))
+  }, { icon: 'down', class: 'btn btn-secondary w-100 mt-3' })
+  function tell() {
+    lowered.hidden = !before.length
+    lowered.classList.toggle('d-flex', before.length > 0)
+    if (lower) lower.disabled = before.length >= academia.MAX_DROPS
+    lowered.replaceChildren(h('span', { class: 'flex-fill' }, `Nesta série: ${before.map((item, index) => `${academia.weightText(item.weight, index ? '' : way)} × ${item.reps}`).join(' + ')} +`),
+      iconButton('Voltar ao trecho anterior', 'restore', () => put(before.pop())))
+  }
+  tell()
   return {
-    element: h('div', { class: 'passos' }, fields.map(({ holder }) => holder)),
+    element: h('div', {}, lowered, h('div', { class: 'passos' }, fields.map(({ holder }) => holder)), lower),
     setWeight(value) { fields[0].control.value = academia.numberText(value) },
-    /** Repetições (ou segundos) e carga, na ordem que as regras recebem. */
+    lowered: () => before.length > 0,
+    all,
+    /** Repetições (ou segundos), carga e os trechos com menos peso. */
     values() {
-      const numbers = fields.map(({ control }) => academia.toNumber(control.value))
-      return kind === 'weight' ? [numbers[1], numbers[0]] : kind === 'reps' ? [numbers[0], 0] : [numbers[0] * 60 + numbers[1], 0]
+      const [first, ...drops] = all()
+      return { reps: first.reps, weight: first.weight, drops }
     },
   }
 }

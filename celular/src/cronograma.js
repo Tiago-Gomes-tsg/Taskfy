@@ -1,6 +1,6 @@
 // O cronograma e as sequências, com as mesmas regras de taskfy/core/services/schedule_service.py: mude nos dois.
 // Nada aqui usa a IA nem a internet. Os dias são textos como 2026-12-24, e as horas são minutos do dia.
-import { daysOf as workoutDays, workouts } from './academia.js'
+import { changedDays, daysOf as workoutDays, workouts } from './academia.js'
 import { fold } from './adicionar.js'
 import * as cadernos from './cadernos.js'
 import * as dados from './dados.js'
@@ -24,6 +24,7 @@ const MOST_WAY = 240
 const MOST_WEEKS = 52
 const LEAST_FOCUS = 5 * 60 // Segundos. Menos que isso é um foco começado por engano.
 const CARD_SECONDS = 20
+const WITH_WORKOUT = 'gym|' // Começa a marca do horário de academia que veio com um treino em outra data.
 const LATE_HOURS = 4 // Um estudo de ontem ainda pode ser feito até esta hora.
 const LEAST_SLOT = 15
 const AHEAD = 6 // Quantos dias um estudo que perdeu o lugar procura outro.
@@ -235,6 +236,53 @@ async function keepDate(base, day, starts, ends) {
     const mark = `${base.mark}|${day}`
     await dados.save(await markUid(ITEM, mark), ITEM, { mark, light: 0, travel_light: 0, ...values })
   }
+}
+
+/** O horário da academia em uma data acompanha o treino dela. Nulo é o de sempre. Conta o que mudou.
+ *  O que a pessoa mudou à mão nessa data fica, e também os estudos que ela pôs em um horário. */
+async function _followWorkout(day, happens) {
+  const gym = items().filter((one) => one.kind === 'gym')
+  if (!gym.length || day < today()) return []
+  const marks = gym.map((one) => one.mark)
+  const dated = allItems().filter((one) => one.day === day && marks.includes(one.replaces))
+  const mine = dated.filter((one) => one.mark.startsWith(WITH_WORKOUT))
+  const usual = planejador.onDay(weekly(), weekdayOf(day), day).filter((one) => one.kind === 'gym')
+  const need = dated.length > mine.length || usual.length > 0 === happens ? null : happens
+  if (mine.length && need !== null && mine.every((one) => (one.starts !== one.ends) === need)) return []
+  if (mine.length) await dados.erase(...mine.map((one) => one.uid))
+  if (need === null) return mine.length ? _refit(day, '', null, null, byHand(day)) : []
+  if (!need) {
+    for (const one of usual) await addWorkout(one, day, one.starts, one.starts)
+    await _refresh()
+    return [`${usual[0].title} saiu de ${dayText(day)} no cronograma`]
+  }
+  const [base, held, now] = [gym[0], byHand(day), new Date()]
+  const [before, length] = [base.ready + base.going, (base.ends - base.starts + DAY) % DAY]
+  const [wanted, size] = [base.starts - before, before + length + base.coming]
+  const after = day === today(now) && !activity().gym[day] ? minuteOf(now) : 0
+  const tight = windowsOf(day, false)
+  const free = agenda(day).filter((one) => held.has(one.mark)).reduce((left, one) => planejador.subtract(left, one.start, one.start + one.minutes), tight)
+  const first = planejador.nearest(free, wanted, size, after) ?? planejador.nearest(tight, wanted, size, after) ?? wanted
+  // Os outros estudos abrem espaço, então não atrapalham.
+  const inTheWay = (start) => [...crossingItems(day, start, size), ...crossingStudies(day, start, size, held)]
+  const [there, instead, starts] = [inTheWay(first), inTheWay(wanted), first + before]
+  await addWorkout(base, day, (starts + DAY) % DAY, (starts + length) % DAY)
+  const said = `${base.title} entrou no cronograma de ${dayText(day)}, às ${clock((starts + DAY) % DAY)}`
+  const why = there.length ? `, no mesmo horário de ${there.join(', ')}. Mude um dos dois no Cronograma`
+    : first !== wanted && instead.length ? `, porque às ${clock(base.starts)} tem ${instead.join(', ')}` : ''
+  return [said + why, ...await _refit(day, '', null, null, held)]
+}
+
+async function addWorkout(base, day, starts, ends) {
+  const { kind, title, ready, going, coming, spare, closes } = base
+  const mark = `${WITH_WORKOUT}${base.mark}|${day}`
+  await dados.save(await markUid(ITEM, mark), ITEM, { mark, light: 0, travel_light: 0, kind, title, ready, going, coming, spare, closes, loose: 0, weekdays: '', starts, ends, day, replaces: base.mark })
+}
+
+/** Os estudos de uma data com o horário escolhido pela pessoa. */
+function byHand(day) {
+  const fixed = new Set(weekBlocks(day).filter((one) => one.fixed).map((one) => one.mark))
+  return new Set(agenda(day).filter((one) => isOpen(one) && (one.moved || fixed.has(one.mark.slice(0, one.mark.lastIndexOf('|'))))).map((one) => one.mark))
 }
 
 /** O que cai em um dia ou outro na semana de uma data, e o dia em que está. Primeiro, o mais comum. */
@@ -522,13 +570,13 @@ export function summary() {
 }
 
 /** O que já está nesse horário. É só um aviso: quem decide é a pessoa. */
-export function crossing(day, start, minutes, but = '') {
-  return [
-    ...dayItems(day).filter((part) => part.start < start + minutes && start < part.end).map((part) => `${part.title} (${clock(part.first)} às ${clock(part.last)})`),
-    ...agenda(day).filter((one) => one.mark !== but && isOpen(one) && one.start < start + minutes && start < one.start + one.minutes)
-      .map((one) => `${titleOf(one)} (${clock(one.start)})`),
-  ]
-}
+export const crossing = (day, start, minutes, but = '') => [...crossingItems(day, start, minutes),
+  ...crossingStudies(day, start, minutes, new Set(agenda(day).map((one) => one.mark).filter((mark) => mark !== but)))]
+
+const crossingItems = (day, start, minutes) => dayItems(day).filter((part) => part.start < start + minutes && start < part.end)
+  .map((part) => `${part.title} (${clock(part.first)} às ${clock(part.last)})`)
+const crossingStudies = (day, start, minutes, marks) => agenda(day).filter((one) => marks.has(one.mark) && isOpen(one) && one.start < start + minutes && start < one.start + one.minutes)
+  .map((one) => `${titleOf(one)} (${clock(one.start)})`)
 
 // Os dias
 
@@ -757,7 +805,7 @@ function placeOn(day, minutes, but = '') {
 }
 
 /** Depois que algo mudou em uma data, cada estudo que perdeu o lugar acha outro. Conta o que mudou. */
-async function _refit(day, keep = '', late = null, first = null) {
+async function _refit(day, keep = '', late = null, first = null, held = new Set()) {
   const now = new Date()
   const minute = day === today(now) ? minuteOf(now) : -1 // O que já começou fica.
   const pause = routine().break_minutes
@@ -765,12 +813,12 @@ async function _refit(day, keep = '', late = null, first = null) {
   let [roomy, close] = [windowsOf(day), windows]
   const [waiting, told] = [[], []]
   // Na ordem do dia, para cada um abrir espaço para o anterior.
-  const order = (one) => (one.mark === keep ? -1 : one.start)
+  const order = (one) => (one.mark === keep ? -2 * DAY : held.has(one.mark) ? one.start - DAY : one.start)
   for (const one of agenda(day).filter((item) => isOpen(item) && item.kind === 'study').sort((a, b) => order(a) - order(b))) {
     let { start, minutes } = one
     const inside = windows.some(([first, last]) => first <= start && start + minutes <= last)
     const began = start <= minute && (late === null || start < late) // Se algo foi até mais tarde, o que vinha depois não começou.
-    if (!(one.mark === keep || inside || began)) {
+    if (!(one.mark === keep || held.has(one.mark) || inside || began)) {
       const spot = planejador.findPlace(roomy, close, minutes, Math.min(SHORTEST, minutes), 'any', Math.max(start, minute))
       if (!spot) {
         waiting.push(one)
@@ -1047,6 +1095,22 @@ export function activity() {
 }
 
 /** A geral, uma de cada matéria e a da academia, nesta ordem. Só as ligadas, a menos que se peça `hidden`. */
+/** As datas diferentes da academia, para o planejador. */
+const gymRows = () => changedDays().map((one) => ({ day: one.day, workout: dados.find(one.workout_id) ? one.workout_id : null, rest: one.rest, makes_up: one.makes_up, dismissed: one.dismissed }))
+
+/** Os treinos que perderam o dia e não foram repostos nem dispensados, cada um com a data dele. */
+export function openWorkouts(day = today()) {
+  const mine = workouts()
+  const usual = Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((weekday) => [weekday, mine.find((one) => workoutDays(one).includes(weekday))?.uid ?? null]))
+  const since = Object.fromEntries(mine.map((one) => [one.uid, localDay(one.created_at)]))
+  const trained = Object.fromEntries(Object.keys(activity().gym).map((date) => [date, []]))
+  for (const set of dados.list('gym_set')) if (set.workout_id && localDay(set.done_at) >= shift(day, -30)) trained[localDay(set.done_at)].push(set.workout_id)
+  const off = Array.from({ length: 35 }, (_, step) => shift(mondayOf(day), step - 14)).filter(paused)
+  const all = rules('gym')
+  const follows = all.at(-1)?.follows && !weekly().some((one) => one.kind === 'gym')
+  return planejador.openWorkouts(day, usual, since, gymRows(), trained, off, follows ? all : [])
+}
+
 export function streaks({ hidden = false, day = today() } = {}) {
   const [all, done, studied, breaks] = [rules(), activity(), sessions().filter((one) => !one.gone && one.kind === 'study'), pauses()]
   // Uma semana que ainda não começou pode pedir outros dias, e a regra dela só é guardada quando ela chega.
@@ -1073,14 +1137,18 @@ export function streaks({ hidden = false, day = today() } = {}) {
         extra.push(one.day)
       } else if (one.done_at && localDay(one.done_at) !== one.day) excused.push(one.day) // Feito depois, e conta lá.
     }
+    const moves = key === 'gym' ? planejador.gymMoves(mine.map((one) => ({ ...one, makeup: one.makeup ?? 1 })), gymRows()) : [[], [], []]
+    excused.push(...moves[0])
+    extra.push(...moves[1])
+    const reserved = moves[1].filter((date) => date > day && date <= shift(mondayOf(day), 6)).length
     const off = calendar.map(({ date }) => date).filter((date) => breaks.some((one) => one.first_day <= date && date <= one.last_day))
-    const result = planejador.streak(mine.map((one) => ({ ...one, makeup: key === 'gym' ? one.makeup ?? 1 : 0 })), made, [...excused, ...off], extra.filter((date) => !off.includes(date)), calendar)
+    const result = planejador.streak(mine.map((one) => ({ ...one, makeup: key === 'gym' ? one.makeup ?? 1 : 0 })), made, [...excused, ...off], extra.filter((date) => !off.includes(date)), calendar, moves[2], reserved)
     return [{ key, title, color, rule: mine.at(-1), ...result }]
   })
 }
 
-export const [saveRoutine, answerNo, saveItem, saveItems, removeItem, changeDate, addDate, undoDate, leaveLate, choose] =
-  [_saveRoutine, _answerNo, _saveItem, _saveItems, _removeItem, _changeDate, _addDate, _undoDate, _leaveLate, _choose].map(one)
+export const [saveRoutine, answerNo, saveItem, saveItems, removeItem, changeDate, addDate, undoDate, leaveLate, choose, followWorkout] =
+  [_saveRoutine, _answerNo, _saveItem, _saveItems, _removeItem, _changeDate, _addDate, _undoDate, _leaveLate, _choose, _followWorkout].map(one)
 export const [saveSubject, saveSubjects, removeSubject, rebuild, saveBlock, freeBlock, releaseBlock] =
   [_saveSubject, _saveSubjects, _removeSubject, _rebuild, _saveBlock, _freeBlock, _releaseBlock].map(one)
 export const [refresh, move, delay, finish, taskFor, reopen, skip, record, recordGym, addPause, removePause, setStreak] =

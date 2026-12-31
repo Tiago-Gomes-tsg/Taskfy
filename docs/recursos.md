@@ -39,19 +39,32 @@ Esta é a lista completa. O resumo e a instalação estão no [README](../README
 - Exercícios de uma lista pronta ou criados por você, e treinos com dias da semana. O treino do dia já abre sozinho.
 - Em cada treino: faixa de repetições e de descanso, cardio, duração e gasto estimado, além de uma descrição. Você preenche, ou pede para a IA montar.
 - Registro de cada série com carga e repetições, só repetições ou tempo, ao lado do que você fez da última vez.
+- Finalizar treino mostra as séries, o volume, o tempo, os recordes e o que faltou, e conclui a tarefa do dia. As séries já ficam salvas quando são registradas. O treino finalizado pode ser corrigido ou reaberto, e quem esquece de finalizar não perde nada: o dia que acaba também termina o treino. O resumo de cada dia fica em Treinos, Esta semana.
+- Ao trocar ou repor um treino, a tarefa dele e o horário da academia no Cronograma mudam de dia junto. Se o horário de sempre estiver ocupado, a academia vai para o mais próximo livre, e sem lugar o Taskfy avisa do conflito. Os horários postos à mão ficam onde estão.
+- Cada exercício diz como o peso é contado: total, de cada lado, peso do corpo com carga extra ou ajuda da máquina. A identificação aparece junto do peso, o volume soma os dois lados, e um jeito não se compara com outro nos recordes nem na sugestão de carga. Trocar não muda nenhum número anotado, e a IA ajusta vários de uma vez.
+- **Baixei o peso**: quem reduz a carga no meio da série guarda cada trecho com o próprio peso, como 24 kg × 8 + 18 kg × 4. Continua sendo uma série, o volume soma os trechos, e só o primeiro conta para o recorde e para subir a carga.
 - **Como fazer**: 161 exercícios têm o desenho do início e do fim do movimento, que aparece sozinho pelo nome e funciona sem internet. Se o nome for diferente, você escolhe o desenho ou pede para a IA achar o certo. A sua foto continua à parte.
 - Foto e observações em cada exercício, para reconhecer o aparelho quando esquecer o nome. No celular dá para tirar a foto na hora.
 - Evolução por exercício: carga atual, maior carga, volume, estimativa da carga máxima e últimos treinos. A carga também pode ser anotada sem registrar uma série, e o Taskfy sugere subir quando você completou tudo da última vez.
 - **Conquistas**: cada recorde vira uma, e você cria as suas metas. Se o peso foi digitado errado, Desfazer pede o valor certo e corrige o histórico.
-- **Corpo**: altura, peso, gordura e medidas, com a evolução de cada uma. Ficam só nos seus aparelhos, e a IA não tem acesso a elas.
-- No celular, a mesma academia com botões grandes e contagem de descanso. Funciona sem internet e sincroniza com o computador depois.
+- **Relatório**: a academia e o corpo em um dia, semana, mês ou ano, com dias treinados, séries, volume, tempo, recordes, séries por grupo e cada exercício. Os números aparecem ao lado do período anterior, contado até o mesmo ponto quando o atual ainda não acabou.
+- **Corpo**: uma avaliação corporal por data, com altura, peso, composição, bioimpedância (também por segmento), medidas, dobras cutâneas, saúde, testes físicos e observações. Tudo é opcional, e dá para anotar as antigas. O Taskfy mostra a mudança de cada valor desde a vez anterior e calcula IMC, massa de gordura, massa magra, relações da cintura e soma das dobras.
+- A IA lê e preenche a avaliação corporal quando você pede, por exemplo a partir de um laudo. Os dados ficam nos seus aparelhos, e o que ela lê vai para o serviço de IA que você usa.
+- A tarefa de um treino anda junto com a academia: registrar as séries planejadas marca a etapa do exercício e conclui a tarefa na última, e marcar a etapa registra as séries com a última carga, sem duplicar. Vale para tarefas que já existem, quando as etapas têm o nome dos exercícios, e o agente liga as que têm outros nomes.
+- Faltou em um dia? O treino fica pendente por seis dias, com botões para repor hoje, amanhã ou em outra data, ou dispensar. Em qualquer data dá para fazer outro treino ou descansar, sem mudar a divisão da semana, e voltar ao normal depois. A tarefa do treino, o resumo do dia e a sequência acompanham a troca, e a IA também sabe fazer isso.
+- No celular, a mesma academia com botões grandes e contagem de descanso. Com o aplicativo fechado ou a tela apagada, a contagem segue na notificação, e o celular toca e vibra no fim, com a próxima série. Funciona sem internet e sincroniza com o computador depois.
 
 **Finanças**
 - Gastos e entradas do mês por categoria, contas a vencer (com repetição e parcelas) e metas: juntar um valor ou gastar no máximo tanto por mês.
+- **Quanto ainda dá para gastar**: no mês, e por dia, já sem as contas a pagar e o que você guardou em metas. Com um limite do mês, a conta parte dele. O Taskfy avisa quando um limite passa de 80%.
+- **Nos últimos meses**: quanto você gastou em cada um, e se gastou mais ou menos que no mês anterior até o mesmo dia, com a categoria que mais mudou.
+- **Lançar rápido**: escreva uma linha, como `almoço 25,90 ontem` ou `recebi 1.500 do freela dia 5`, e o Taskfy separa o que foi, o valor, o dia e a categoria.
 - Lance à mão ou importe o extrato que você baixou do banco, em OFX ou CSV. Importar o mesmo período outra vez não repete nada.
 - **Patrimônio**: anote onde está o seu dinheiro, por banco e por tipo (conta, CDB, fundo imobiliário, ações e outros), quanto pôs e quanto vale hoje, e os seus bens, como o computador e o celular. O Taskfy soma tudo e mostra a evolução mês a mês.
+- **Metas com prazo**: diga até que dia quer ter tudo, e a meta mostra quanto guardar por mês.
 - **Metas com história**: cada valor guardado pode ter uma descrição, e cada retirada pede o motivo. Dá para dizer em que lugar o dinheiro da meta está.
 - **Taxas**: Selic, CDI, IPCA e poupança, do Banco Central, com a data. A consulta não leva nada seu, e sem internet ficam os últimos valores.
+- **Bloqueio com senha** (opcional, no cadeado): Finanças só abre com a senha que você criou, no computador e no celular. Ela fecha de novo ao sair da página ou depois de 5 minutos parado. Com o bloqueio ligado, a IA não lê nem lança nada ali, e o resumo do dia não diz o nome das contas. Um código de recuperação, mostrado uma vez, desliga o bloqueio se você esquecer a senha. O bloqueio fecha as telas, mas não criptografa os dados: quem copiar os arquivos do Taskfy ou um backup consegue lê-los.
 - Nada é ligado ao banco e nenhuma senha é pedida. Os dados ficam nos seus aparelhos. Eles só saem se você perguntar das finanças à Irmã Olho, porque a IA escolhida recebe o que foi consultado, ou se fizer o backup no Google Drive.
 
 **GitHub**

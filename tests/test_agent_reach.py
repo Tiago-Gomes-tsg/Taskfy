@@ -96,7 +96,7 @@ LEFT_OUT = {
         "passa senhas de um aparelho para outro":
             "answer_offer give_to given_to gives_to look missing_sign_in names offers promise refused stop_taking takes_from",
     },
-    "body_service": {"dados do corpo não vão para a IA": "history remove save"},
+    "money_lock": {"é a senha de Finanças, que só a pessoa liga, desliga e digita": "change close is_open on open recover turn_off turn_on"},
     "discord_service": {"conecta uma conta": "client_id close configured connect disconnect"},
     "evolution": {
         "são as travas da Autoevolução":
@@ -150,6 +150,7 @@ LEFT_OUT = {
     "world_service": {"guarda uma credencial": "has_norway remove_norway set_norway"},
     # The gym has its own work under way.
     "gym_service": {
+        "registrar_serie guarda e ainda conta para a tarefa": "record",
         "é da página Academia": "bests change_set earned guess misplaced move_item photos remove_item remove_set set_load set_muscle set_photo suggestion undo",
     },
 }  # fmt: skip
@@ -157,6 +158,7 @@ LEFT_OUT = {
 NOT_ASKED = {
     "achievement_service": "fresh",
     "anime_service": "add_folder cover save_position servers session source_page target",  # `add` takes a folder too.
+    "body_service": "before calculated changes days history notes remove remove_day sheet",  # ver_relatorio and anotar_corpo.
     "book_service": "add_file extract_preview last_read sync_library",
     "briefing_service": "greeting text",
     "care_service": "change history volumes warn_limit watch",
@@ -164,9 +166,10 @@ NOT_ASKED = {
     "focus_service": "heartbeat recover suspend",
     "gmail": "available",
     "google_calendar": "available open_event sync_task",  # criar_evento and mudar_evento.
+    "gym_service": "has_weights records swap_of",  # ver_academia says the mark of the day.
     "home_service": "state turn",
     "homework_service": "items",
-    "money_service": "guess",
+    "money_service": "guess save_typed to_pay",  # lancar_dinheiro.
     "notification_service": "backup_completed create google_sync_completed scan_deadlines",
     "obs_service": "recording scenes",
     "profile_service": "get_profile",
@@ -176,10 +179,12 @@ NOT_ASKED = {
     "schedule_service": "block crossing reminders save_subject subject task_for",  # guardar_materias.
     "settings_service": "get get_int",
     "steam_service": "cover folder",
-    "task_service": "follow_up set_status undo upcoming",  # editar_tarefa.
+    "task_service": "follow_up gym_note set_status undo upcoming",  # editar_tarefa.
     "task_template_service": "get list_templates",  # Fixed examples that fill the form.
     "tools_service": "connect device_facts devices facts results",
     "wallpaper_service": "current is_open open_program",
+    "workout_days": "move",  # trocar_treino_do_dia with `repoe`.
+    "workout_tasks": "days_away ended finished forget link_of move note reader task_of ticked trained",  # It follows registrar_serie and marcar_etapa.
     "world_service": "enable enabled route",  # mudar_ajuste.
     "worth_service": "loose",
 }
@@ -192,6 +197,8 @@ FIELDS_LEFT_OUT = {
     "category_service": "create_category.icon_name",
     "flashcard_service": "list_cards.search",
     "gamification_service": "snapshot.dashboard",
+    "workout_days": "swap.makes_up",  # `repoe`, which goes to make_up.
+    "workout_end": "training.workout_id",  # finalizar_treino gives it to finish.
     "gym_service": "exercises.archived last_time.before workout_for.day",
     "achievement_service": "create.earned undo.value",
     "material_service": "use.for_ai",

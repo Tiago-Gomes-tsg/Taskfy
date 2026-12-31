@@ -63,7 +63,7 @@ ALWAYS_ASK = [
 # What reaches other people or the microphone, or deletes for good. In the automatic mode Claude checks the rest by itself.
 TASKFY_ASKS = [f"mcp__taskfy__{name}" for name in ("criar_evento", "mudar_evento", "usar_rotina", "limpar_disco", "ligar_na_casa", "controlar_discord_e_obs")]
 # Never allowed for a whole conversation with one answer.
-ONE_BY_ONE = {f"mcp__taskfy__{name}" for name in ("apagar", "apagar_serie", "energia", "fechar_janela")} | set(TASKFY_ASKS)
+ONE_BY_ONE = {f"mcp__taskfy__{name}" for name in ("apagar", "energia", "fechar_janela")} | set(TASKFY_ASKS)
 
 
 # What a light conversation keeps of Claude Code: reading what the person attached and the internet. The tool that asks

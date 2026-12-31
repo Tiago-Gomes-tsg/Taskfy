@@ -2,6 +2,7 @@
 import { fold } from '../adicionar.js'
 import * as cronograma from '../cronograma.js'
 import * as dados from '../dados.js'
+import * as reposicao from '../reposicao.js'
 import { localIso } from '../tempo.js'
 
 const { DATA, FOCUS, LIMITS, clock, daysOf, duration } = cronograma
@@ -87,7 +88,7 @@ export function addTools(tool, text, number) {
         const day = cronograma.shift(first, step)
         const special = step === 0 || cronograma.weekdayOf(day) === 0 ? cronograma.special(day) : []
         lines.push(`${capital(cronograma.dayText(day))} (${day})${cronograma.paused(day) ? ', em pausa' : ''}:`, ...(special.length ? [`- esta semana é diferente das outras: ${special.join(', ')}`] : []), ...cronograma.daysOff(day).map(([name, other]) => `- ${name}: não tem ${other}`),
-          ...cronograma.either(day).filter((part) => part.days.includes(day)).map((part) => `- ${part.item.title}, um dia ou outro, nesta semana: ${part.chosen ? cronograma.dayText(part.chosen) : 'não tem'}`), ...cronograma.agenda(day).map((item) =>
+          ...cronograma.either(day).filter((part) => part.days.includes(day)).map((part) => `- ${part.item.title}, um dia ou outro, nesta semana: ${part.chosen ? cronograma.dayText(part.chosen) : 'não tem'}`), ...[reposicao.about(day)].filter(Boolean).map((workout) => `- academia: ${workout}`), ...cronograma.agenda(day).map((item) =>
           `- [${item.mark}] ${clock(item.start)}, ${item.minutes} min: ${cronograma.titleOf(item)}${item.done_at ? ' [feito]' : item.skipped_at ? ' [pulado]' : ''}`))
       }
       lines.push('Sequências:', ...cronograma.streaks().map((item) =>

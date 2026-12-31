@@ -81,7 +81,7 @@ class WorthPanel(QObject):
         self.page.content.addLayout(thirds)
         if len(found.history) > 1:
             chart = LineChart("Patrimônio no fim de cada mês")
-            chart.set_rows([(_month_text(month), cents, money_text(cents)) for month, cents in found.history])
+            chart.set_rows([(month_text(month), cents, money_text(cents)) for month, cents in found.history])
             add(card("Evolução", chart)[0])
         halves = QHBoxLayout()
         halves.setSpacing(12)
@@ -334,7 +334,7 @@ def _day_text(day: str) -> str:
     return f"{day[8:]}/{day[5:7]}/{day[:4]}"
 
 
-def _month_text(month: str) -> str:
+def month_text(month: str) -> str:
     return f"{SHORT_MONTHS[int(month[5:]) - 1]}/{month[2:4]}"
 
 

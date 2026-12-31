@@ -17,6 +17,7 @@ from taskfy import __version__
 from taskfy.app.config import AppConfig
 from taskfy.core.errors import TaskfyError, ValidationError
 from taskfy.core.quick_add import parse_quick_task
+from taskfy.core.services.money_lock import AI_REFUSED
 from taskfy.core.services.world_service import LAYERS
 from taskfy.core.text import fold
 from taskfy.core.time_utils import format_due
@@ -311,6 +312,12 @@ HARMLESS = (
     "trocar_papel_de_parede", "foco", "abrir_tela", "abrir_livro", "assistir_anime", "mudar_aparencia",
     "tocar_celular", "mudar_voz", "lembrar",
 )  # fmt: skip
+# What a password in Finanças closes to every AI.
+OF_MONEY = {
+    "ver_financas", "lancar_dinheiro", "criar_conta_a_pagar", "marcar_conta_paga", "criar_meta", "guardar_na_meta",
+    "ver_patrimonio", "anotar_patrimonio", "atualizar_patrimonio", "editar_financas", "importar_extrato",
+}  # fmt: skip
+MONEY_DELETABLE = {"conta_a_pagar", "meta", "patrimonio", "lancamento", "guardado", "movimento"}
 FREE = tuple(tool["name"] for tool in TOOLS if tool["annotations"]["readOnlyHint"]) + HARMLESS + STUDY_HARMLESS
 
 
@@ -322,6 +329,8 @@ class ToolBox(MoreTools, GoogleTools, NoteTools, StudyTools, CareTools, Schedule
     def call(self, name: str, arguments: dict) -> str:
         if name not in {tool["name"] for tool in TOOLS}:
             raise ValidationError(f"Ferramenta desconhecida: {name}")
+        if (name in OF_MONEY or (name == "apagar" and arguments.get("tipo") in MONEY_DELETABLE)) and self.services.money_lock.on():
+            raise ValidationError(AI_REFUSED)  # Also while the person has the page open.
         if name in IN_WINDOW:
             return self._window(name, arguments)
         return getattr(self, name)(**arguments)
@@ -355,7 +364,11 @@ class ToolBox(MoreTools, GoogleTools, NoteTools, StudyTools, CareTools, Schedule
         return f"Tarefa {task.id} criada: {task.title}" + (f" ({', '.join(parsed.chips)})" if parsed.chips else "")
 
     def concluir_tarefa(self, id: int) -> str:  # noqa: A002
-        return f"Tarefa concluída: {self.services.task_service.complete_task(int(id)).title}"
+        service = self.services.task_service
+        before = service.get(int(id)).status
+        title = service.complete_task(int(id)).title
+        note = service.gym_note(int(id)) if before != "done" else ""
+        return f"Tarefa concluída: {title}" + (f". {note}" if note else "")
 
     def reagendar_tarefa(self, id: int, dia: str) -> str:  # noqa: A002
         task = self.services.task_service.reschedule(int(id), date.fromisoformat(dia) if dia.strip() else None)

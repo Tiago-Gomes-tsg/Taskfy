@@ -189,7 +189,8 @@ public class EscutaService extends Service {
     private Notification aviso() {
         Intent off = new Intent(this, EscutaService.class).setAction(DESLIGAR);
         return new Notification.Builder(this, CANAL)
-            .setSmallIcon(R.drawable.ic_ligacao)
+            .setSmallIcon(R.drawable.ic_aviso)
+            .setColor(getColor(R.color.ic_launcher_background))
             .setContentTitle(descanso.isEmpty() ? "Esperando “Irmã Olho”" : "Microfone desligado por enquanto")
             .setContentText(descanso.isEmpty() ? "Microfone ligado, sem internet. Nada é gravado." : descanso + ". Volta a ouvir sozinha.")
             .setContentIntent(abrir(false))
@@ -304,7 +305,8 @@ public class EscutaService extends Service {
             return;
         }
         Notification notice = new Notification.Builder(this, CHAMOU)
-            .setSmallIcon(R.drawable.ic_ligacao)
+            .setSmallIcon(R.drawable.ic_aviso)
+            .setColor(getColor(R.color.ic_launcher_background))
             .setContentTitle("Você me chamou?")
             .setContentText("Toque para falar.")
             .setContentIntent(abrir(true))

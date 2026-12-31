@@ -1,10 +1,11 @@
-// A parte Corpo da Academia: altura, peso e medidas.
+// A parte Corpo da Academia: as avaliações, com altura, peso, medidas e o que mais a pessoa quiser anotar.
 import * as corpo from '../corpo.js'
-import { button, card, confirm, empty, field, h, icon, input, row, sheet } from '../tela.js'
+import { button, card, confirm, empty, field, h, icon, input, row, sheet, textarea, toast } from '../tela.js'
 import { dayKey } from '../tempo.js'
 
-const ABOUT = 'Estes dados ficam só nos seus aparelhos. A IA não tem acesso a eles.'
-const dayText = (day) => day.split('-').reverse().join('/')
+const ABOUT = 'Estes dados ficam nos seus aparelhos. A IA só lê quando você pede, e o que ela lê vai para o serviço de IA que você usa.'
+const { dayText } = corpo
+let draft = null // O que foi escrito e ainda não foi salvo, se o painel fechar sem querer.
 
 /** Uma linha com os valores. Ela não começa no zero, para que um ganho pequeno apareça. */
 export function line(values) {
@@ -16,28 +17,55 @@ export function line(values) {
 }
 
 /** Desde a primeira vez em que foi anotada. */
-function change(key, values) {
-  const [first, last] = [values[0], values.at(-1)]
-  if (values.length === 1) return `Em ${dayText(last.day)}`
-  const gain = last.value - first.value
-  return gain ? `${gain > 0 ? '+' : '−'}${corpo.sizeText(key, Math.abs(gain))} desde ${dayText(first.day)}` : `Igual a ${dayText(first.day)}`
+const change = (key, values) => (values.length === 1 ? `Em ${dayText(values[0].day)}` : corpo.gainText(key, values[0], values.at(-1).value).replace(/^i/, 'I'))
+const count = (day) => {
+  const total = Object.keys(corpo.sheetOf(day)).length
+  return [total && `${total} ${total === 1 ? 'medida' : 'medidas'}`, corpo.notes()[day] && 'observações'].filter(Boolean).join(' e ')
 }
 
 export function body(draw) {
   const all = corpo.history()
-  const keys = corpo.SIZES.map((item) => item.key).filter((key) => all[key])
-  if (!keys.length) return [empty('profile', 'Seus dados físicos', `Anote altura, peso e as medidas que quiser, e veja como elas mudam. ${ABOUT}`, button('Anotar medidas', () => edit(all, draw), { kind: 'primary', icon: 'plus' }))]
+  const days = corpo.days()
+  const add = (title) => button(title, () => edit(draw), { kind: 'primary', icon: 'plus', class: 'btn btn-primary w-100 mb-3' })
+  if (!days.length) return [empty('profile', 'Sua avaliação corporal', `Anote peso, medidas, dobras, bioimpedância ou só o que você tiver, e veja como tudo muda. ${ABOUT}`, button('Nova avaliação', () => edit(draw), { kind: 'primary', icon: 'plus' }))]
   const index = corpo.massIndex(all)
-  const main = keys.filter((key) => ['height', 'weight', 'fat'].includes(key)).map((key) => [corpo.sizeText(key, all[key].at(-1).value), corpo.sizeOf(key).title.toLowerCase()])
+  const main = ['height', 'weight', 'fat', 'muscle_mass'].filter((key) => all[key]).map((key) => [corpo.sizeText(key, all[key].at(-1).value), corpo.sizeOf(key).title.toLowerCase()])
   if (index) main.push([String(index).replace('.', ','), 'IMC'])
   return [
     main.length > 0 && card(h('div', { class: 'numeros recordes' }, main.map(([value, text]) => h('div', {}, h('strong', {}, value), h('span', {}, text))))),
-    button('Atualizar medidas', () => edit(all, draw), { kind: 'primary', icon: 'edit', class: 'btn btn-primary w-100 mb-3' }),
-    h('div', { class: 'lista' }, keys.map((key) => row({
-      title: `${corpo.sizeOf(key).title}: ${corpo.sizeText(key, all[key].at(-1).value)}`, detail: change(key, all[key]), end: icon('reports', 20), onclick: () => see(key, draw),
-    }))),
+    add('Nova avaliação'),
+    h('h2', { class: 'secao' }, 'Avaliações'),
+    h('div', { class: 'lista' }, days.slice(0, 5).map((day) => row({ title: dayText(day), detail: count(day), end: icon('right', 20), onclick: () => seeDay(day, draw) }))),
+    days.length > 5 && button(`Ver as ${days.length}`, () => seeDays(days, draw), { class: 'btn btn-secondary w-100 mt-2' }),
+    ...corpo.PARTS.filter(([, sizes]) => sizes.some(({ key }) => all[key])).flatMap(([title, sizes]) => [
+      h('h2', { class: 'secao' }, title),
+      h('div', { class: 'lista' }, sizes.filter(({ key }) => all[key]).map(({ key, title: name }) => row({
+        title: `${name}: ${corpo.sizeText(key, all[key].at(-1).value)}`, detail: change(key, all[key]), end: icon('reports', 20), onclick: () => see(key, draw),
+      }))),
+    ]),
     h('p', { class: 'text-secondary mt-3' }, `${ABOUT}${index ? ' O IMC não separa músculo de gordura.' : ''}`),
   ]
+}
+
+function seeDays(days, draw) {
+  const panel = sheet('Avaliações', h('div', { class: 'lista' }, days.map((day) => row({ title: dayText(day), detail: count(day), onclick: () => { panel.close(); seeDay(day, draw) } }))))
+}
+
+function seeDay(day, draw) {
+  const made = corpo.calculated(day)
+  const note = corpo.notes()[day]
+  const remove = async () => {
+    if (!(await confirm('Excluir esta avaliação?', `Tudo o que foi anotado em ${dayText(day)} sai de todos os seus aparelhos.`, 'Excluir'))) return
+    await corpo.removeDay(day)
+    panel.close()
+    draw()
+  }
+  const panel = sheet(`Avaliação de ${dayText(day)}`,
+    h('div', { class: 'lista' }, corpo.changes(day, day).map((item) => row({ title: `${item.size.title}: ${item.value}`, detail: item.gain || 'Primeira vez' }))),
+    made.length > 0 && h('h3', { class: 'secao' }, 'Calculado com esses valores'),
+    made.length > 0 && h('div', { class: 'lista' }, made.map(([title, value]) => row({ title: `${title}: ${value}` }))),
+    note && h('h3', { class: 'secao' }, 'Observações'), note && h('p', { class: 'texto-livre' }, note),
+    h('div', { class: 'acoes acoes-fixas' }, button('Excluir', remove, { icon: 'delete' }), button('Editar', () => { panel.close(); edit(draw, day) }, { kind: 'primary', icon: 'edit' })))
 }
 
 function see(key, draw) {
@@ -57,19 +85,45 @@ function see(key, draw) {
     }))))
 }
 
-function edit(all, draw) {
-  const height = all.height?.at(-1).value
-  const day = input({ type: 'date', value: dayKey(new Date()), max: dayKey(new Date()), required: true })
-  const fields = corpo.SIZES.map((size) => [size, input({ type: 'text', inputmode: 'decimal', value: size.key === 'height' && height ? String(height).replace('.', ',') : '' })])
+const written = (value) => (value === undefined ? '' : String(value).replace('.', ','))
+
+function edit(draw, start = draft?.day ?? dayKey(new Date())) {
+  const kept = draft?.day === start ? draft : null
+  const day = input({ type: 'date', value: start, max: dayKey(new Date()), required: true })
+  const fields = new Map(corpo.SIZES.map(({ key }) => [key, input({ type: 'text', inputmode: 'decimal' })]))
+  const note = textarea({ maxlength: corpo.MAX_NOTE, placeholder: 'Quem avaliou, o aparelho usado, como você estava' })
+  let [known, about] = [{}, '']
+  /** O que já havia no dia aparece. O que a pessoa escreveu fica, mesmo trocando a data. */
+  const load = () => {
+    const [sheetNow, noteNow] = [corpo.sheetOf(day.value), corpo.notes()[day.value] ?? '']
+    for (const [key, control] of fields) if (control.value.trim() === written(known[key])) control.value = written(sheetNow[key])
+    if (note.value.trim() === about) note.value = noteNow
+    ;[known, about] = [sheetNow, noteNow]
+  }
+  load()
+  if (kept) {
+    for (const [key, value] of Object.entries(kept.typed)) fields.get(key).value = value
+    note.value = kept.note
+    toast('Continuando o que você não salvou')
+  }
+  day.addEventListener('change', () => day.value && load())
+  const typed = () => Object.fromEntries([...fields].filter(([key, control]) => control.value.trim() !== written(known[key])).map(([key, control]) => [key, control.value.trim()]))
+  let saved = false
   const save = async () => {
-    const values = Object.fromEntries(fields.filter(([, control]) => control.value.trim()).map(([{ key }, control]) => [key, Number(control.value.trim().replace(',', '.'))]))
-    if (Object.keys(values).length > 1 && values.height === height) delete values.height // Só estava à vista.
-    await corpo.save(values, day.value)
+    const values = Object.fromEntries(Object.entries(typed()).map(([key, value]) => [key, value ? Number(value.replace(',', '.')) : null]))
+    await corpo.save(values, day.value, note.value.trim() === about ? null : note.value)
+    saved = true
     panel.close()
     draw()
   }
-  const panel = sheet('Atualizar medidas', h('form', { onsubmit: (event) => event.preventDefault() },
-    h('p', { class: 'text-secondary' }, 'Preencha só o que você mediu. O que ficar vazio não muda.'), field('Dia', day),
-    h('div', { class: 'medidas' }, fields.map(([{ title, unit }, control]) => field(`${title} (${unit})`, control))),
+  const panel = sheet('Avaliação corporal', h('form', { onsubmit: (event) => event.preventDefault() },
+    h('p', { class: 'text-secondary' }, 'Tudo é opcional: preencha só o que você tem. Apagar um valor tira ele desse dia.'), field('Dia', day),
+    corpo.PARTS.map(([title, sizes], index) => h('details', { class: 'parte', open: index === 0 || sizes.some(({ key }) => fields.get(key).value) }, h('summary', {}, title),
+      h('div', { class: 'medidas' }, sizes.map(({ key, title: name, unit }) => field(`${name} (${unit})`, fields.get(key)))))),
+    field('Observações', note),
     h('div', { class: 'acoes acoes-fixas' }, button('Salvar', save, { kind: 'primary', type: 'submit' }))))
+  panel.dialog.addEventListener('close', () => {
+    const left = typed()
+    draft = !saved && (Object.keys(left).length || note.value.trim() !== about) ? { day: day.value, typed: left, note: note.value } : null
+  })
 }

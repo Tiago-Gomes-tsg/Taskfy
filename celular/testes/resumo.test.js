@@ -6,6 +6,7 @@ import * as conexao from '../src/conexao.js'
 import * as dados from '../src/dados.js'
 import * as financas from '../src/financas.js'
 import * as regras from '../src/regras.js'
+import * as reposicao from '../src/reposicao.js'
 import * as resumo from '../src/resumo.js'
 import { addDays, dayKey, localIso } from '../src/tempo.js'
 import { startBridge, startPc } from './pc.js'
@@ -60,6 +61,12 @@ test('o celular diz as mesmas frases do computador', async () => {
   const seen = new Set()
   for (let day = 0; day < 7; day += 1) seen.add((await same(new Date(addDays(noon, day).setHours(9)))).gym)
   assert.ok(seen.size >= 4, [...seen].join('\n'))
+  const [workout] = academia.workouts()
+  const free = [1, 2, 3].map(day).find((date) => academia.workoutOn(date)?.uid !== workout.uid)
+  await reposicao.swap(free, workout.uid, day(-1))
+  await conexao.sync()
+  assert.match((await same(new Date(`${free}T09:00`))).gym, /“Treino A”.*, para repor o de /)
+  await reposicao.undo(free)
   await academia.saveWorkout('Treino A', [], academia.workouts()[0].uid)
 
   for (const task of regras.tasks()) await regras.complete(task.uid)

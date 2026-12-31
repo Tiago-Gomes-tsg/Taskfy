@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from sqlite3 import Row
 
@@ -478,6 +479,7 @@ class GymExercise:
     rest_max: int  # The end of the range, or 0.
     notes: str
     drawing: str  # Its key, "" to follow the name or "-" for none.
+    counts: str  # How the weight is told: total, side, body, assist, or "" when the person did not say.
     archived_at: str | None
     created_at: str
     updated_at: str
@@ -538,11 +540,49 @@ class GymSet:
     weight: float
     reps: int
     done_at: str
+    counts: str  # As in the table.
+    drops: str  # What was done after lowering the weight, without resting: "15x4 10x3".
+    created_at: str
+    updated_at: str
+    counted: str = ""  # How this weight was told: its own way, or the one of the exercise.
+
+    @property
+    def parts(self) -> list[tuple[float, int]]:
+        """The weight and the repetitions of each part. Only the first one was done with the greatest weight."""
+        found = re.findall(r"(?:^| )(\d+(?:\.\d+)?)x(\d+)(?= |$)", self.drops)
+        return [(self.weight, self.reps), *((float(weight), int(reps)) for weight, reps in found)]
+
+    @classmethod
+    def from_row(cls, row: Row) -> GymSet:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class GymDay:
+    id: int
+    day: str
+    workout_id: int | None
+    rest: int
+    makes_up: str | None
+    dismissed: int
     created_at: str
     updated_at: str
 
     @classmethod
-    def from_row(cls, row: Row) -> GymSet:
+    def from_row(cls, row: Row) -> GymDay:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class GymEnd:
+    id: int
+    day: str
+    workout_id: int | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Row) -> GymEnd:
         return cls(**dict(row))
 
 
@@ -552,11 +592,26 @@ class GymLoad:
     exercise_id: int
     day: str
     weight: float
+    counts: str
+    created_at: str
+    updated_at: str
+    counted: str = ""
+
+    @classmethod
+    def from_row(cls, row: Row) -> GymLoad:
+        return cls(**dict(row))
+
+
+@dataclass(slots=True)
+class BodyNote:
+    id: int
+    day: str
+    note: str
     created_at: str
     updated_at: str
 
     @classmethod
-    def from_row(cls, row: Row) -> GymLoad:
+    def from_row(cls, row: Row) -> BodyNote:
         return cls(**dict(row))
 
 
@@ -643,6 +698,7 @@ class MoneyGoal:
     category: str
     created_at: str
     updated_at: str
+    due: str = ""  # When it should be all there.
 
     @classmethod
     def from_row(cls, row: Row) -> MoneyGoal:

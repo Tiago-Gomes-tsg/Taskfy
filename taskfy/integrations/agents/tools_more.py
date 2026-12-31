@@ -9,26 +9,36 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from taskfy.core.errors import NotFoundError, TaskfyError, ValidationError
 from taskfy.core.recurrence import RECURRENCE_LABELS
 from taskfy.core.services.achievement_service import AREAS, number_text
+from taskfy.core.services.body_service import size_by_name
 from taskfy.core.services.gym_service import (
+    ASSIST,
+    COUNTS,
+    MAX_DROPS,
     MUSCLES,
     NO_DRAWING,
+    done_text,
     drawing_by_name,
     drawing_of,
     drawings,
     goal_text,
     plan_text,
     rest_text,
-    set_text,
     time_text,
     weight_text,
 )
-from taskfy.core.services.money_service import REPEATS, categories, money_text
+from taskfy.core.services.money_service import (
+    REPEATS,
+    categories,
+    money_text,
+)
+from taskfy.core.services.money_service import goal_text as money_goal_text
+from taskfy.core.services.money_service import plan_text as money_plan_text
 from taskfy.core.services.workshop_service import TOOLS as WORKSHOP
 from taskfy.core.services.worth_service import kinds as worth_kinds
 from taskfy.core.statement import parse_cents
@@ -40,6 +50,12 @@ DAYS = ("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
 AREA_NAMES = {fold(name): key for key, name in AREAS.items()}
 STATES = {"a_fazer": "todo", "em_andamento": "in_progress", "pausada": "paused", "concluida": "done", "arquivada": "archived"}
 KINDS = {"carga": "weight", "repeticoes": "reps", "tempo": "time"}
+WAYS = {"total": "total", "cada_lado": "side", "corpo": "body", "ajuda": ASSIST, "nao_informado": ""}
+WAY_TEXT = ("Como o número do peso é contado: total (barra, máquina), cada_lado (halteres, um braço por vez), corpo (peso do corpo, o número é só a "
+            "carga extra) ou ajuda (máquina que ajuda, menos é melhor)")
+DROPS = {"type": "array", "maxItems": MAX_DROPS, "items": {"type": "object", "required": ["carga", "repeticoes"], "properties": {
+    "carga": {"type": "number", "description": "Carga mais leve, em kg"}, "repeticoes": number("Repetições feitas com ela")}}}  # fmt: skip
+PERIODS = {"dia": "day", "semana": "week", "mes": "month", "ano": "year"}
 EVERY = {"nunca": "", "semana": "week", "mes": "month", "ano": "year"}
 TESTS = {"processador": "cpu", "memoria": "memory", "disco": "disk", "internet": "network"}
 WORLD = {
@@ -47,7 +63,7 @@ WORLD = {
 }  # fmt: skip
 DELETABLE = (
     "tarefa", "categoria", "prioridade", "caderno", "fonte", "nota_do_caderno", "baralho", "cartao", "livro", "catalogo", "anime",
-    "treino", "exercicio", "conquista", "conta_a_pagar", "lancamento", "meta", "guardado", "patrimonio", "movimento", "rotina",
+    "treino", "exercicio", "serie", "conquista", "conta_a_pagar", "lancamento", "meta", "guardado", "patrimonio", "movimento", "rotina",
 )  # fmt: skip
 MOVES = ("entrou", "saiu", "vale")
 PLACES = {fold(item["name"]): item["key"] for item in worth_kinds()}
@@ -74,7 +90,11 @@ TOOLS = [
     tool("criar_categoria", "Cria uma categoria ou uma prioridade de tarefas.", False, ("nome",),
          nome=text("Nome"), cor=text("Cor em hexadecimal, como #FF79A8"), prioridade=flag("Verdadeiro para criar uma prioridade"),
          importancia=number("De uma prioridade. A maior vem primeiro"), descricao=text("De uma prioridade")),
-    tool("ver_relatorio", "Resume tarefas, foco, estudo, nível e conquistas.", True),
+    tool("ver_relatorio", "Mostra um relatório. Sem área: tarefas, foco, estudo, nível e conquistas. Academia: treinos, séries, volume, recordes e mudanças do corpo em um "
+         "dia, semana, mês ou ano, com o período anterior. Corpo: a avaliação corporal, com peso, composição, bioimpedância, medidas, dobras, saúde e testes físicos.", True,
+         area=text("Vazio é o geral", "academia", "corpo"), periodo=text("Só na academia. Vazio é semana", *PERIODS),
+         dia=text("AAAA-MM-DD. Na academia, uma data do período. No corpo, a avaliação desse dia; vazio traz o último valor de tudo"),
+         medida=text("Só no corpo: o nome de uma medida, para ver todos os valores dela")),
     tool("listar_cartoes", "Lista os cartões de um baralho, com id.", True, ("baralho",),
          baralho=text("Nome do baralho"), so_para_hoje=flag("Só os que estão para revisar"), arquivados=flag("Só os arquivados")),
     tool("editar_cartao", "Muda um cartão de estudo: a pergunta, a resposta, o baralho ou se está arquivado.", False, ("id",),
@@ -86,18 +106,27 @@ TOOLS = [
     tool("marcar_episodio", "Marca um episódio de anime como visto ou não visto.", False, ("anime", "episodio"),
          anime=number("Id mostrado por listar_animes"), episodio=number("Número do episódio"),
          visto=flag("Falso para desmarcar")),
-    tool("ver_academia", "Mostra o treino de hoje, os treinos, o que já foi feito hoje e o resumo da semana.", True),
+    tool("anotar_corpo", "Anota uma avaliação corporal, de hoje ou de uma data que passou. Só o que a pessoa mediu ou o que está no laudo dela: não estime nem complete. "
+         "Um valor novo no mesmo dia fica no lugar do anterior. Se o nome da medida não existir, a resposta traz a lista de todas.", False,
+         medidas={"type": "array", "maxItems": 90, "items": {"type": "object", "required": ["medida"], "properties": {
+             "medida": text("Nome, como Peso, Cintura, Gordura corporal ou Dobra do tríceps"),
+             "valor": {"type": "number", "description": "Em kg, cm, %, mm ou na unidade da tela. Sem valor, apaga o que havia nesse dia"}}}},
+         dia=text("AAAA-MM-DD. Vazio é hoje"), observacoes=text("Observações da avaliação, até 2000 letras. Trocam as desse dia")),
+    tool("ver_academia", "Mostra o treino de hoje, os treinos, o que já foi feito hoje e o resumo da semana.", True,
+         dia=text("AAAA-MM-DD, para ver só o que foi feito nesse dia: séries, volume, tempo e recordes")),
     tool("historico_do_exercicio", "Mostra as cargas e repetições de um exercício ao longo dos dias.", True, ("exercicio",),
          exercicio=text("Nome do exercício")),
     tool("registrar_serie", "Registra uma série feita agora na Academia.", False, ("exercicio", "repeticoes"),
          exercicio=text("Nome do exercício, como em ver_academia"),
          repeticoes=number("Repetições, ou segundos nos exercícios de tempo"),
-         carga={"type": "number", "description": "Carga em kg"}),
-    tool("corrigir_serie", "Corrige uma série registrada hoje na Academia.", False, ("exercicio",),
+         carga={"type": "number", "description": "Carga em kg, contada como o exercício diz em ver_academia. Não some nem divida por dois"},
+         reducoes=DROPS | {"description": "Quando a pessoa baixou o peso no meio da série, sem descansar: o que fez depois, em ordem. carga e "
+                           "repeticoes ficam só com o primeiro trecho. Entre uma série e outra não é redução: registre outra série"}),
+    tool("corrigir_serie", "Corrige uma série registrada na Academia, de hoje ou de outro dia.", False, ("exercicio",),
          exercicio=text("Nome do exercício"), numero=number("Qual série de hoje, a partir de 1. Vazio é a última"),
-         repeticoes=number("Repetições certas, ou segundos"), carga={"type": "number", "description": "Carga certa em kg"}),
-    tool("apagar_serie", "Apaga uma série registrada hoje na Academia. Não volta.", False, ("exercicio",), destructive=True,
-         exercicio=text("Nome do exercício"), numero=number("Qual série de hoje, a partir de 1. Vazio é a última")),
+         repeticoes=number("Repetições certas, ou segundos"), carga={"type": "number", "description": "Carga certa em kg"},
+         reducoes=DROPS | {"description": "Os trechos feitos depois de baixar o peso nessa série. Vazio, [], tira todos. Sem informar, ficam como estão"},
+         dia=text("AAAA-MM-DD. Vazio é hoje")),
     tool("ver_desenhos", "Mostra os desenhos de como fazer cada exercício, com início e fim do movimento, que já vêm no Taskfy e "
          "funcionam sem internet. Um exercício com nome conhecido mostra o seu sozinho. Sem busca nem músculo, conta qual aparece "
          "em cada exercício da pessoa e quais estão sem.", True,
@@ -108,10 +137,17 @@ TOOLS = [
          exercicio=text("Nome do exercício"), novo_nome=text("Para mudar o nome. O histórico continua"),
          musculo=text("Grupo muscular", *MUSCLES), tipo=text("Como é medido. Não muda depois de registrar séries", *KINDS),
          descanso=number("Descanso em segundos. Em uma faixa, o menor número"), descanso_max=number("Fim da faixa, como 120 em 90 s a 2 min"),
+         peso=text(WAY_TEXT, *WAYS), anteriores=flag("Use junto de peso. Ver contar_peso"),
          observacao=text("Observação"), carga_de_hoje={"type": "number", "description": "Anota a carga em kg, sem registrar uma série"},
          desenho=text("Chave de ver_desenhos, automatico para seguir o nome, ou nenhum"),
          foto=text("Caminho completo de uma imagem do computador, ou nenhuma para tirar a foto"),
          trocar_foto=flag("A pessoa pediu para trocar ou tirar a foto que ela já pôs")),
+    tool("contar_peso", "Diz como o peso de um ou de vários exercícios é contado, de uma vez. Nenhum número anotado muda, só o que ele quer dizer. "
+         "Não adivinhe pelo nome: se a pessoa não disse, mostre a sua proposta e pergunte.", False, ("exercicios",),
+         exercicios={"type": "array", "maxItems": 60, "items": {"type": "object", "required": ["nome", "peso"], "properties": {
+             "nome": text("Nome do exercício, como em ver_academia"), "peso": text(WAY_TEXT, *WAYS)}}},
+         anteriores=flag("Verdadeiro: o que já foi anotado também era contado assim. Falso: o que já foi anotado fica com o jeito anterior, e o novo vale daqui em "
+                         "diante. Sem informar: a primeira escolha vale para tudo, e uma troca vale só daqui em diante")),
     tool("montar_treino", "Cria um treino, ou muda o treino que já tem esse nome e acrescenta exercícios a ele. "
          "Exercícios que não existem são criados. O que não for informado fica como está. Cada informação tem o seu campo: "
          "não escreva faixa, descanso, cardio, duração ou calorias no nome nem na observação.", False, ("nome",),
@@ -123,7 +159,7 @@ TOOLS = [
          exercicios={"type": "array", "maxItems": 30, "items": {
              "type": "object", "required": ["nome"], "properties": {
                  "nome": text("Nome do exercício"), "musculo": text("Grupo muscular. Muda o do exercício que já existe", *MUSCLES),
-                 "tipo": text("Como é medido, se for novo", *KINDS), "series": number("Séries"),
+                 "tipo": text("Como é medido, se for novo", *KINDS), "peso": text(WAY_TEXT, *WAYS), "series": number("Séries"),
                  "repeticoes": number("Repetições, ou segundos. Em uma faixa, o menor número"),
                  "repeticoes_max": number("Fim da faixa, como 12 em 8 a 12"),
                  "descanso": number("Descanso entre as séries, em segundos. Em uma faixa, o menor número"),
@@ -131,6 +167,21 @@ TOOLS = [
                  "observacao": text("Observação do exercício, como: ou na máquina")}}},
          tirar=texts("Exercícios que saem do treino. Continuam na lista, com o histórico", 30),
          ordem=texts("Nomes dos exercícios na ordem em que são feitos. Os que faltarem ficam no fim", 30)),
+    tool("ligar_treino", "Liga uma tarefa que já existe a um treino da academia, sem recriar, ou cria a tarefa dele. Depois disso, registrar as séries marca as etapas, e marcar uma etapa registra as séries. "
+         "As etapas ficam com o nome dos exercícios, e as que faltam entram no fim. Antes, veja os nomes em ver_academia e as etapas da tarefa; se o treino ou um exercício não existir, crie com montar_treino.", False, ("treino",),
+         treino=text("Nome do treino, como em ver_academia"), tarefa=number("Id da tarefa que já existe. Vazio cria uma nova"),
+         trocas={"type": "array", "maxItems": 50, "description": "Etapas da tarefa com outro nome, e qual exercício do treino cada uma é", "items": {
+             "type": "object", "required": ["etapa", "exercicio"], "properties": {
+                 "etapa": text("Nome da etapa, como está na tarefa"), "exercicio": text("Nome do exercício na academia")}}},
+         prazo=text("AAAA-MM-DD, ou AAAA-MM-DDTHH:MM com a hora"), repete=text("Repetição", "nunca", *RECURRENCE_LABELS)),
+    tool("trocar_treino_do_dia", "Muda o treino da academia em uma data só, sem mexer na divisão da semana nem nos exercícios. Serve para repor um treino pendente, adiar o de um dia ou descansar. "
+         "Se o treino pedido estiver pendente, a troca já conta como a reposição dele. A tarefa ligada ao treino e o horário da academia no cronograma mudam de dia junto. Chame uma vez para cada data: em “hoje faço o A, amanhã o B”, são duas. Veja antes os pendentes em ver_academia.", False, ("dia",),
+         dia=text("AAAA-MM-DD"), treino=text("Nome do treino, como em ver_academia, ou descanso"),
+         repoe=text("AAAA-MM-DD do dia que perdeu esse treino, para escolher qual repor ou para adiar um que ainda vem. Vazio repõe o pendente mais antigo dele"),
+         desfazer=flag("Tira a troca e a dispensa dessa data, que volta ao normal"), dispensar=flag("Não repõe mais o treino pendente dessa data. Ela conta como falta na sequência")),
+    tool("finalizar_treino", "Diz que o treino de hoje acabou, conclui a tarefa dele e mostra o resumo. As séries já ficam salvas quando são registradas, e o fim do dia também termina o treino. "
+         "Use quando a pessoa disser que terminou. Se faltou alguma série, conte a ela.", False,
+         treino=text("Nome do treino, como em ver_academia. Vazio é o que tem mais séries hoje"), reabrir=flag("Reabre o treino de hoje que foi finalizado, para continuar")),
     tool("ver_conquistas", "Mostra as conquistas ganhas, as metas em andamento e as medidas que podem contar uma meta nova.", True,
          area=text("Vazio mostra todas", *AREA_NAMES)),
     tool("criar_conquista", "Cria uma conquista com meta, para motivar a pessoa. Ela é ganha sozinha quando a medida chega à "
@@ -145,7 +196,7 @@ TOOLS = [
          valor_certo={"type": "number", "description": "Em um recorde, o valor certo daquele dia. Vazio volta para o anterior"}),
     tool("marcar_conquista", "Marca que a pessoa conseguiu uma meta sem medida, que só ela pode dizer que alcançou.", False, ("titulo",),
          titulo=text("Nome completo, como em ver_conquistas")),
-    tool("ver_financas", "Mostra o mês em dinheiro: entradas, gastos por categoria, lançamentos, contas a vencer e metas.", True,
+    tool("ver_financas", "Mostra o mês em dinheiro: entradas, gastos por categoria, quanto ainda dá para gastar por dia, a comparação com o mês anterior, lançamentos, contas a vencer e metas.", True,
          mes=text("Mês, como 2026-12. Vazio é o atual"), busca=text("Palavras para filtrar os lançamentos")),
     tool("lancar_dinheiro", "Anota um gasto ou uma entrada em Finanças. Não move dinheiro.", False, ("tipo", "titulo", "valor"),
          tipo=text("O que é", "gasto", "entrada"), titulo=text("Descrição"), valor=text("Valor em reais, como 25,90"),
@@ -160,7 +211,8 @@ TOOLS = [
          dia=text("Dia do pagamento, como 2026-12-24. Vazio é hoje")),
     tool("criar_meta", "Cria uma meta: juntar um valor, ou um limite de gastos por mês.", False, ("tipo", "valor"),
          tipo=text("O que é", "juntar", "limite"), valor=text("Valor em reais"), nome=text("Nome, para juntar"),
-         categoria=text("Categoria do limite. Vazio vale para tudo", *categories())),
+         categoria=text("Categoria do limite. Vazio vale para tudo", *categories()),
+         prazo=text("Para juntar: até que dia a pessoa quer ter tudo, como 2027-06-30. Vazio é sem prazo")),
     tool("guardar_na_meta", "Anota quanto a pessoa guardou em uma meta de juntar. Não move dinheiro.", False, ("meta", "valor"),
          meta=text("Nome da meta"), valor=text("Valor em reais. Negativo tira da meta"),
          descricao=text("De onde veio o dinheiro, ou o motivo da retirada, que é obrigatório para tirar"),
@@ -206,15 +258,15 @@ TOOLS = [
          formato=text("Para images_convert: jpg, png ou webp. Para audio_convert: wav ou flac")),
     tool("apagar", "Apaga algo do Taskfy. Tarefas vão para a Lixeira; o resto não volta. O nome precisa ser o do item.",
          False, ("tipo", "nome"), True,
-         tipo=text("O que é", *DELETABLE), nome=text("Nome completo do item"),
-         id=number("Id, quando houver mais de um com o mesmo nome. De um guardado ou movimento, sempre"),
-         dentro_de=text("De uma fonte ou nota_do_caderno, o nome do Caderno. De um cartao, o do baralho. De um movimento, o do lugar")),
+         tipo=text("O que é", *DELETABLE), nome=text("Nome completo do item. De uma serie da academia, o do exercício"),
+         id=number("Id, quando houver mais de um com o mesmo nome. De um guardado ou movimento, sempre. De uma serie, qual do dia, a partir de 1; vazio é a última"),
+         dentro_de=text("De uma fonte ou nota_do_caderno, o nome do Caderno. De um cartao, o do baralho. De um movimento, o do lugar. De uma serie, o dia, AAAA-MM-DD; vazio é hoje")),
 ]  # fmt: skip
 TITLES = {
     "resumo_do_dia": "Ver o resumo do dia",
     "ver_tarefa": "Ver uma tarefa", "editar_tarefa": "Mudar uma tarefa", "marcar_etapa": "Marcar etapa da tarefa",
     "listar_lixeira": "Ver a Lixeira", "restaurar_tarefa": "Restaurar uma tarefa",
-    "listar_categorias": "Ver as categorias", "criar_categoria": "Criar categoria", "ver_relatorio": "Ver o relatório",
+    "listar_categorias": "Ver as categorias", "criar_categoria": "Criar categoria", "ver_relatorio": "Ver o relatório", "anotar_corpo": "Anotar avaliação corporal",
     "listar_cartoes": "Ver os cartões", "editar_cartao": "Mudar um cartão", "progresso_do_livro": "Mudar o progresso do livro",
     "listar_animes": "Ver os animes", "marcar_episodio": "Marcar episódio de anime", "ver_academia": "Ver a academia",
     "historico_do_exercicio": "Ver o histórico do exercício", "registrar_serie": "Registrar série na academia",
@@ -223,9 +275,9 @@ TITLES = {
     "ver_patrimonio": "Ver o patrimônio", "anotar_patrimonio": "Anotar no patrimônio",
     "atualizar_patrimonio": "Atualizar o patrimônio",
     "ver_conquistas": "Ver as conquistas", "criar_conquista": "Criar conquista", "desfazer_conquista": "Desfazer conquista",
-    "marcar_conquista": "Marcar conquista como alcançada", "corrigir_serie": "Corrigir série na academia", "apagar_serie": "Apagar série da academia",
-    "ver_desenhos": "Ver os desenhos dos exercícios", "editar_exercicio": "Mudar um exercício",
-    "ver_github": "Ver o GitHub", "montar_treino": "Montar treino", "ver_mundo": "Consultar o globo", "definir_meu_lugar": "Escolher meu lugar no globo",
+    "marcar_conquista": "Marcar conquista como alcançada", "corrigir_serie": "Corrigir série na academia",
+    "contar_peso": "Dizer como o peso é contado", "ver_desenhos": "Ver os desenhos dos exercícios", "editar_exercicio": "Mudar um exercício",
+    "ver_github": "Ver o GitHub", "montar_treino": "Montar treino", "ligar_treino": "Ligar tarefa a um treino", "trocar_treino_do_dia": "Trocar o treino de um dia", "finalizar_treino": "Finalizar o treino", "ver_mundo": "Consultar o globo", "definir_meu_lugar": "Escolher meu lugar no globo",
     "ver_seguranca": "Ver a proteção do computador", "testar_computador": "Testar o computador",
     "listar_backups": "Ver as cópias de segurança", "fazer_backup": "Fazer cópia de segurança",
     "exportar_tarefas": "Exportar as tarefas", "usar_oficina": "Usar a Oficina", "apagar": "Apagar",
@@ -311,7 +363,8 @@ class MoreTools:
         service = self.services.task_service
         step = only(nome, list(service.list_subtasks(int(tarefa))), lambda item: item.title, "Etapa")
         service.set_subtask_completed(step.id, bool(feita))
-        return f"Etapa {'concluída' if feita else 'reaberta'}: {step.title}"
+        note = service.gym_note(int(tarefa)) if feita and not step.completed else ""
+        return f"Etapa {'concluída' if feita else 'reaberta'}: {step.title}" + (f". {note}" if note else "")
 
     def listar_lixeira(self) -> str:
         tasks = self.services.task_service.list_tasks(only_deleted=True, sort_by="updated")
@@ -333,7 +386,12 @@ class MoreTools:
             return f"Prioridade criada: {made.name}"
         return f"Categoria criada: {self.services.category_service.create_category(nome, cor).name}"
 
-    def ver_relatorio(self) -> str:
+    def ver_relatorio(self, area: str = "", periodo: str = "", dia: str = "", medida: str = "") -> str:
+        day, body = _date_of(dia) if dia else None, self.services.body_service
+        if area == "academia":
+            return "\n".join(self.services.gym_report.report(PERIODS[periodo or "semana"], day).lines())
+        if area == "corpo":
+            return "\n".join(body.measure_lines(medida) if medida else body.day_lines(day) if day else body.latest_lines())
         work, play = self.services.analytics_service.dashboard(), self.services.gamification_service.snapshot()
         won = [item["title"] for item in play["achievements"] if item.get("unlocked")]
         return "\n".join((
@@ -390,21 +448,33 @@ class MoreTools:
 
     # Gym
 
-    def ver_academia(self) -> str:
+    def anotar_corpo(self, medidas: list[dict] | None = None, dia: str = "", observacoes: str | None = None) -> str:
+        body, day = self.services.body_service, _date_of(dia) if dia else local_today()
+        values = {size_by_name(item["medida"]).key: item.get("valor") for item in medidas or []}
+        body.save({key: None if value is None else float(value) for key, value in values.items()}, day, observacoes)
+        return "Anotado. " + "\n".join(body.day_lines(day))
+
+    def ver_academia(self, dia: str = "") -> str:
+        if dia:
+            return self._training_of(_date_of(dia))
         gym = self.services.gym_service
         exercises = {item.id: item for item in gym.exercises()}
+        days = self.services.workout_days
         today, lines = gym.workout_for(), []
         for workout in gym.workouts():
-            days = ", ".join(DAYS[day] for day in workout.days) or "sem dia"
-            lines.append(f"Treino {workout.name} ({days})" + (", é o de hoje" if today and workout.id == today.id else ""))
+            weekdays = ", ".join(DAYS[day] for day in workout.days) or "sem dia"
+            lines.append(f"Treino {workout.name} ({weekdays})" + (", é o de hoje" if today and workout.id == today.id else ""))
             lines += [text for text in (workout.about, plan_text(workout)) if text]
             for item, exercise in gym.items(workout.id):
                 before = gym.last_time(exercise.id)
                 last = f", última vez {self._sets(exercise, before.sets)}" if before else ""
                 plan = goal_text(exercise.kind, item.reps, item.reps_max)
                 rest = f", descanso de {rest_text(exercise)}" if exercise.rest_seconds else ""
+                way = f", peso contado como {COUNTS.get(exercise.counts, COUNTS['']).lower()}" if exercise.counts else ""
                 notes = f" Observação: {exercise.notes}" if exercise.notes else ""
-                lines.append(f"- {exercise.name} ({exercise.muscle}): {item.sets} × {plan}{rest}{last}.{notes}")
+                lines.append(f"- {exercise.name} ({exercise.muscle}): {item.sets} × {plan}{rest}{way}{last}.{notes}")
+        if untold := [item.name for item, _suggested in gym.untold()]:
+            lines.append(f"Sem dizer como o peso é contado: {'; '.join(untold)}")
         planned = {exercise.id for workout in gym.workouts() for _item, exercise in gym.items(workout.id)}
         if others := [f"{item.name} ({item.muscle})" for item in exercises.values() if item.id not in planned]:
             lines.append(f"Fora dos treinos: {'; '.join(others)}")
@@ -414,51 +484,79 @@ class MoreTools:
         week = gym.week()
         muscles = ", ".join(f"{name} {count}" for name, count in week.muscles)
         lines.append(f"Hoje: {'; '.join(done) or 'nada registrado'}")
+        if done:
+            lines.append(f"O treino de hoje está {'finalizado' if gym.end_of(local_today()) else 'em aberto'}")
         lines.append(f"Semana: {week.days} dias, {week.sets} séries, {weight_text(week.volume)}" + (f" ({muscles})" if muscles else ""))
+        lines.append(f"Hoje é {days.mark()}" if days.mark() else "Hoje não tem troca de treino")
+        lines.append("Esta semana e as trocas seguintes:")
+        lines += [f"- {item.day.isoformat()} ({item.when}): {'; '.join([item.title, *item.notes])}" for item in days.week()]
+        missing = "; ".join(f"{item.workout.name}, de {item.day.isoformat()}" for item in days.missing())
+        lines.append(f"Treinos pendentes: {missing or 'nenhum'}")
+        for task, link in self.services.workout_tasks.linked():
+            steps = f"{sum(step.completed for step, _exercise in link.steps)} de {len(link.steps)} etapas" if link.steps else "sem etapas"
+            loose = [step.title for step, exercise in link.steps if not exercise]
+            lines.append(f"Tarefa {task.id} ligada ao treino {link.workout.name if link.workout else 'livre'}: {task.title}, {steps}"
+                         + (f". Etapas que não são exercícios da academia: {'; '.join(loose)}" if loose else ""))  # fmt: skip
         return "\n".join(lines)
 
     @staticmethod
     def _sets(exercise, sets) -> str:
-        return ", ".join(set_text(exercise.kind, item.weight, item.reps) for item in sets)
+        return ", ".join(done_text(exercise.kind, item) for item in sets)
 
     def historico_do_exercicio(self, exercicio: str) -> str:
         gym = self.services.gym_service
         exercise = only(exercicio, gym.exercises(), _named, "Exercício")
         lines = []
         for day in sorted(gym.history(exercise.id), key=lambda item: item.day, reverse=True)[:30]:
-            best = f", carga máxima estimada {weight_text(day.estimate)}" if day.estimate else ""
+            best = f", carga máxima estimada {weight_text(day.estimate, exercise.counts)}" if day.estimate else ""
             lines.append(f"{day.day:%d/%m/%Y}: {self._sets(exercise, day.sets)}{best}")
         return "\n".join([exercise.name, *lines]) if lines else f"{exercise.name}: nada registrado ainda."
 
-    def registrar_serie(self, exercicio: str, repeticoes: int, carga: float = 0) -> str:
+    def registrar_serie(self, exercicio: str, repeticoes: int, carga: float = 0, reducoes: list[dict] | None = None) -> str:
         gym = self.services.gym_service
         exercise = only(exercicio, gym.exercises(), _named, "Exercício")
         today = gym.workout_for()
         planned = today and any(item.id == exercise.id for _plan, item in gym.items(today.id))
-        gym.log(exercise.id, int(repeticoes), float(carga), today.id if planned else None)
-        return f"Registrado em {exercise.name}: {set_text(exercise.kind, float(carga), int(repeticoes))}"
+        made = gym.log(exercise.id, int(repeticoes), float(carga), today.id if planned else None, _parts(reducoes))
+        done = next(item for item in gym.today()[exercise.id] if item.id == made)
+        return f"Registrado em {exercise.name}: {done_text(exercise.kind, done)}"
 
-    def _set_of_today(self, name: str, position: int | None):
+    def _set_of(self, name: str, position: int | None, dia: str):
         gym = self.services.gym_service
         exercise = only(name, gym.exercises(), _named, "Exercício")
-        sets = gym.today().get(exercise.id, [])
+        day = _date_of(dia) if dia else local_today()
+        sets = gym.sets_on(day).get(exercise.id, [])
         position = len(sets) if position is None else int(position)
         if not 1 <= position <= len(sets):
-            raise NotFoundError(f"{exercise.name} tem {len(sets)} séries hoje.")
+            raise NotFoundError(f"{exercise.name} tem {len(sets)} séries {f'em {day:%d/%m/%Y}' if dia else 'hoje'}.")
         return exercise, sets[position - 1], position
 
-    def corrigir_serie(self, exercicio: str, numero: int | None = None, repeticoes: int | None = None, carga: float | None = None) -> str:
-        exercise, item, position = self._set_of_today(exercicio, numero)
-        if repeticoes is None and carga is None:
-            raise ValidationError("Diga as repetições ou a carga certa.")
+    def corrigir_serie(
+        self,
+        exercicio: str,
+        numero: int | None = None,
+        repeticoes: int | None = None,
+        carga: float | None = None,
+        reducoes: list[dict] | None = None,
+        dia: str = "",
+    ) -> str:
+        exercise, item, position = self._set_of(exercicio, numero, dia)
+        if repeticoes is None and carga is None and reducoes is None:
+            raise ValidationError("Diga as repetições, a carga ou as reduções certas.")
         reps, weight = item.reps if repeticoes is None else int(repeticoes), item.weight if carga is None else float(carga)
-        self.services.gym_service.change_set(item, reps, weight)
-        return f"{position}ª série de {exercise.name} corrigida: {set_text(exercise.kind, weight, reps)}"
+        gym = self.services.gym_service
+        gym.change_set(item, reps, weight, None if reducoes is None else _parts(reducoes))
+        _exercise, item, position = self._set_of(exercise.name, position, dia)
+        return f"{position}ª série de {exercise.name} corrigida: {done_text(exercise.kind, item)}"
 
-    def apagar_serie(self, exercicio: str, numero: int | None = None) -> str:
-        exercise, item, position = self._set_of_today(exercicio, numero)
-        self.services.gym_service.remove_set(item.id)
-        return f"Apagada a {position}ª série de {exercise.name}: {set_text(exercise.kind, item.weight, item.reps)}"
+    def contar_peso(self, exercicios: list[dict], anteriores: bool | None = None) -> str:
+        gym = self.services.gym_service
+        wanted = [(only(str(one["nome"]), gym.exercises(), _named, "Exercício"), _way(one["peso"])) for one in exercicios]
+        if wrong := [exercise.name for exercise, _counts in wanted if exercise.kind != "weight"]:
+            raise ValidationError(f"Não usam carga: {', '.join(wrong)}.")
+        for exercise, counts in wanted:
+            gym.set_counts(exercise.id, counts, anteriores)
+        return "Peso contado assim: " + "; ".join(f"{exercise.name}, {COUNTS[counts].lower()}" for exercise, counts in wanted)
 
     def ver_desenhos(self, busca: str = "", musculo: str = "") -> str:
         gym = self.services.gym_service
@@ -487,11 +585,14 @@ class MoreTools:
         foto: str = "",
         trocar_foto: bool = False,
         carga_de_hoje: float | None = None,
+        peso: str | None = None,
+        anteriores: bool | None = None,
         **mudancas,
     ) -> str:
         if unknown := set(mudancas) - {"musculo", "descanso", "descanso_max", "observacao"}:
             raise ValidationError(f"Campos desconhecidos: {', '.join(sorted(unknown))}.")
         gym = self.services.gym_service
+        counts = None if peso is None else _way(peso)
         drawing, picture = self._drawing_key(desenho), None
         known = next((item for item in gym.exercises() if fold(item.name) == fold(exercicio.strip())), None)
         if foto.strip():
@@ -505,11 +606,14 @@ class MoreTools:
         gym.save_exercise(novo_nome.strip() or now.name, now.muscle, KINDS.get(tipo, now.kind), now.rest_seconds, made, drawing=drawing)
         if foto.strip():
             gym.set_photo(made, picture)
+        if counts is not None:
+            gym.set_counts(made, counts, anteriores)
         if carga_de_hoje is not None:
             gym.set_load(made, float(carga_de_hoje))
         now = gym.exercise(made)
         shown = drawing_of(now)
         rest = f", descanso de {rest_text(now)}" if now.rest_seconds else ""
+        rest += f", {COUNTS[now.counts].lower()}" if counts else ""
         return f"{now.name} ({now.muscle}){rest} {'mudado' if known else 'criado'}. Desenho: {shown.name if shown else 'nenhum'}."
 
     @staticmethod
@@ -524,6 +628,69 @@ class MoreTools:
         if not found:
             raise NotFoundError(f"Não existe o desenho “{wanted}”. Use uma chave de ver_desenhos.")
         return found.key
+
+    def ligar_treino(
+        self, treino: str, tarefa: int | None = None, trocas: list[dict] | None = None, prazo: str | None = None, repete: str | None = None
+    ) -> str:
+        from taskfy.integrations.agents.tools_manage import task_changes
+
+        gym, tasks = self.services.gym_service, self.services.task_service
+        workout = only(treino, gym.workouts(), _named, "Treino")
+        swaps = [(str(one["etapa"]), only(str(one["exercicio"]), gym.exercises(), _named, "Exercício")) for one in trocas or []]
+        changes = task_changes(prazo, repete)
+        due = changes.get("due_datetime") or (tarefa and prazo is None and tasks.get(int(tarefa)).due_datetime)
+        if changes.get("recurrence_rule") and not due:
+            raise ValidationError("Uma tarefa que se repete precisa de um prazo. Informe o prazo também.")
+        task = self.services.workout_tasks.connect(workout, int(tarefa) if tarefa else None, swaps, **({} if tarefa else changes))
+        if tarefa and changes:
+            task = tasks.update_task(task.id, changes)
+        steps = tasks.list_subtasks(task.id)
+        return f"Tarefa {task.id} ligada ao treino {workout.name}: {task.title}. Etapas: {'; '.join(step.title for step in steps)}"
+
+    def trocar_treino_do_dia(
+        self, dia: str, treino: str = "", repoe: str = "", desfazer: bool = False, dispensar: bool = False
+    ) -> str:
+        days, gym = self.services.workout_days, self.services.gym_service
+        day = _date_of(dia)
+        if bool(treino.strip()) + bool(desfazer) + bool(dispensar) != 1:
+            raise ValidationError("Diga o treino do dia, ou peça para desfazer ou dispensar. Uma coisa por vez.")
+        if dispensar:
+            found = days.dismiss(day)
+            return f"Dispensado: {found.workout.name}, de {day:%d/%m/%Y}. A falta conta na sequência."
+        if desfazer:
+            changed = days.undo(day)
+            workout = gym.workout_for(day)
+            return f"{'Voltou ao normal' if changed else 'Já estava normal'}: {day:%d/%m/%Y}, {workout.name if workout else 'sem treino'}.{self._told_schedule()}"
+        workout = None if fold(treino.strip()) == "descanso" else only(treino, gym.workouts(), _named, "Treino")
+        if repoe and workout:
+            origin = _date_of(repoe)
+            due = gym.usual_workout(origin)
+            if not due or due.id != workout.id:
+                raise ValidationError(f"O treino de {origin:%d/%m/%Y} não é {workout.name}.")
+            days.make_up(workout.id, origin, day)
+        else:
+            days.swap(day, workout.id if workout else None)
+        mark = days.mark(day)
+        missing = "; ".join(f"{item.workout.name}, de {item.day:%d/%m}" for item in days.missing())
+        return f"{day:%d/%m/%Y}: {workout.name if workout else 'descanso'}{f' ({mark})' if mark else ''}. Pendentes: {missing or 'nenhum'}.{self._told_schedule()}"
+
+    def _told_schedule(self) -> str:
+        told = self.services.workout_days.told
+        return f" No cronograma: {'; '.join(told)}." if told else ""
+
+    def finalizar_treino(self, treino: str = "", reabrir: bool = False) -> str:
+        end = self.services.workout_end
+        if reabrir:
+            return "O treino de hoje está aberto de novo. A tarefa dele continua concluída." if end.reopen() else "O treino de hoje não estava finalizado."
+        workout = only(treino, self.services.gym_service.workouts(), _named, "Treino") if treino.strip() else None
+        training = end.finish(workout.id if workout else None)
+        return "\n".join([f"{training.title} finalizado.", *training.lines()])
+
+    def _training_of(self, day: date) -> str:
+        training = self.services.workout_end.training(day)
+        if not training:
+            return f"Nenhuma série em {day:%d/%m/%Y}."
+        return "\n".join([f"{training.title}, {day:%d/%m/%Y}, {'finalizado' if training.finished else 'em aberto'}", *training.lines()])
 
     def montar_treino(
         self,
@@ -541,6 +708,8 @@ class MoreTools:
         if wrong:
             raise ValidationError(f"Dias: {', '.join(DAYS)}.")
         wanted = [item for item in exercicios or [] if str(item.get("nome", "")).strip()]
+        for item in wanted:
+            _way(item.get("peso") or "nao_informado")  # Refused before anything changes.
         current = next((item for item in gym.workouts() if fold(item.name) == fold(nome.strip())), None)
         days = [DAYS.index(fold(day)) for day in dias] if dias is not None else current.days if current else []
         ends = {"cardio": "cardio", "duracao": "minutes", "calorias": "calories"}
@@ -562,6 +731,8 @@ class MoreTools:
             name = str(item["nome"]).strip()
             exercise = next((known.id for known in gym.exercises() if fold(known.name) == fold(name)), None)
             exercise = self._save_exercise(name, item, exercise)
+            if item.get("peso") is not None:
+                gym.set_counts(exercise, _way(item["peso"]))
             before = inside.get(exercise)
             sets = int(item.get("series") or (before.sets if before else 3))
             if "repeticoes" in item or "repeticoes_max" in item or not before:
@@ -678,6 +849,12 @@ class MoreTools:
         lines = [f"{month}: entrou {money_text(total.entered)}, saiu {money_text(total.spent)}, "
                  f"diferença {money_text(total.entered - total.spent)}"]  # fmt: skip
         lines += [f"- {name}: {money_text(cents)}" for name, cents in total.categories]
+        if month == local_today().isoformat()[:7]:
+            title, amount, details = money_plan_text(money.plan())
+            lines += [f"{title}: {amount}. {details}".strip() if title else details, *money.limit_warnings()]
+        lines += [text] if (text := money.compared(month)) else []
+        if len(history := money.history(month)) > 1:
+            lines.append("Gastos de cada mês: " + ", ".join(f"{name} {money_text(cents)}" for name, cents in history))
         lines.append("Lançamentos:")
         lines += [f"- [{item.id}] {item.day}, {item.title} ({item.category}): {money_text(item.cents)}" for item in found[:SHOWN]]
         lines += [f"(e mais {len(found) - SHOWN})"] if len(found) > SHOWN else [] if found else ["- nenhum"]
@@ -690,8 +867,7 @@ class MoreTools:
         lines.append("Metas:")
         goals = money.goals()
         for item in goals:
-            month_only = " neste mês" if item.goal.kind == "limit" else ""
-            lines.append(f"- {item.goal.name}: {money_text(item.cents)} de {money_text(item.goal.cents)}{month_only}")
+            lines.append(f"- {item.goal.name}: {money_goal_text(item)}")
             lines += [
                 f"  - [{saving.id}] {saving.day}: {money_text(saving.cents, plus=True)}" + (f", {saving.note}" if saving.note else "")
                 for saving in money.savings(item.goal.id)[:LAST_SAVINGS]
@@ -727,12 +903,14 @@ class MoreTools:
             + (f" A próxima vence em {following.due}." if following else "")
         )
 
-    def criar_meta(self, tipo: str, valor: str, nome: str = "", categoria: str = "") -> str:
+    def criar_meta(self, tipo: str, valor: str, nome: str = "", categoria: str = "", prazo: str = "") -> str:
         kinds = {"juntar": "save", "limite": "limit"}
         if tipo not in kinds:
             raise ValidationError("O tipo é juntar ou limite.")
         cents = abs(parse_cents(valor))
-        self.services.money_service.save_goal(kinds[tipo], cents, nome, categoria)
+        if tipo == "limite" and prazo.strip():
+            raise ValidationError("Só uma meta de juntar tem prazo.")
+        self.services.money_service.save_goal(kinds[tipo], cents, nome, categoria, due=prazo.strip())
         return f"Meta criada: {money_text(cents)}"
 
     def guardar_na_meta(self, meta: str, valor: str, descricao: str = "", onde: str = "", dia: str = "") -> str:
@@ -971,6 +1149,10 @@ class MoreTools:
             "lancamento": (money.money.every_entry, "title", money.remove_entry),
             "rotina": (services.routine_service.routines, "name", services.routine_service.remove),
         }  # fmt: skip
+        if tipo == "serie":
+            exercise, item, position = self._set_of(nome, id, dentro_de)
+            gym.remove_set(item.id)
+            return f"Apagada a {position}ª série de {exercise.name}: {done_text(exercise.kind, item)}"
         if tipo in ("guardado", "movimento"):
             return self._remove_money(tipo, nome, id, dentro_de)
         if tipo not in kinds:
@@ -997,6 +1179,24 @@ class MoreTools:
             raise NotFoundError("Informe o id, como em ver_financas ou, com o lugar, em ver_patrimonio.")
         (money.remove_saving if kind == "guardado" else worth.remove_move)(item_id)
         return f"Apagado: {money_text(found.cents, plus=True)}, em {found.day}"
+
+
+def _way(text: str) -> str:
+    key = fold(str(text).strip()).replace(" ", "_")
+    if key not in WAYS:
+        raise ValidationError(f"O peso é contado como: {', '.join(WAYS)}.")
+    return WAYS[key]
+
+
+def _parts(drops: list[dict] | None) -> list[tuple[float, int]]:
+    return [(float(item["carga"]), int(item["repeticoes"])) for item in drops or []]
+
+
+def _date_of(text: str) -> date:
+    try:
+        return date.fromisoformat(str(text).strip())
+    except ValueError:
+        raise ValidationError(f"“{text}” não é uma data. Use AAAA-MM-DD, como 2026-12-24.") from None
 
 
 def _picture(path: str) -> bytes:

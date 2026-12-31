@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QVBoxLayout
 
 from taskfy.core.errors import TaskfyError
-from taskfy.core.time_utils import format_due
+from taskfy.core.time_utils import format_due, local_today
 from taskfy.ui.components.agent_eye import AgentEye
 from taskfy.ui.components.widgets import (
     ElidedLabel,
@@ -147,6 +147,8 @@ class GymBlock(ListBlock):
         workout = self.services.gym_service.workout_for()
         done = sum(len(sets) for sets in self.services.gym_service.today().values())
         detail = "1 série" if done == 1 else f"{done} séries"
+        if (swap := self.services.gym_service.swap_of(local_today())) and swap.makes_up:
+            detail = f"Reposição, {detail}"
         lines = [(workout.name if workout else "Treino livre", detail, lambda: self.page_requested.emit("gym"), 0)]
         self.show_lines(lines if workout or done else [], "Hoje não há treino marcado.")
 

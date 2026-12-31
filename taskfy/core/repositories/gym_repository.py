@@ -1,8 +1,23 @@
 from __future__ import annotations
 
-from taskfy.core.models.entities import GymExercise, GymItem, GymLoad, GymSet, GymWorkout
+from taskfy.core.models.entities import (
+    GymDay,
+    GymEnd,
+    GymExercise,
+    GymItem,
+    GymLoad,
+    GymSet,
+    GymWorkout,
+)
 from taskfy.core.repositories.base import BaseRepository
 from taskfy.core.time_utils import utc_now_iso
+
+# With how each weight was told: its own way, when it has one, or the one of the exercise.
+WEIGHTS = (
+    "SELECT done.*, CASE done.counts WHEN '' THEN exercise.counts WHEN '-' THEN '' ELSE done.counts END AS counted "
+    "FROM {} done JOIN gym_exercises exercise ON exercise.id = done.exercise_id"
+)
+SETS, LOADS = WEIGHTS.format("gym_sets"), WEIGHTS.format("gym_loads")
 
 
 class GymRepository(BaseRepository):
@@ -81,14 +96,14 @@ class GymRepository(BaseRepository):
     def sets(self, exercise_id: int | None = None) -> list[GymSet]:
         """From the oldest to the newest."""
         if exercise_id is None:
-            return self._all(GymSet, "SELECT * FROM gym_sets ORDER BY done_at, id")
+            return self._all(GymSet, f"{SETS} ORDER BY done.done_at, done.id")
         return self._all(
-            GymSet, "SELECT * FROM gym_sets WHERE exercise_id = ? ORDER BY done_at, id", exercise_id
+            GymSet, f"{SETS} WHERE done.exercise_id = ? ORDER BY done.done_at, done.id", exercise_id
         )
 
     def sets_since(self, moment: str) -> list[GymSet]:
         return self._all(
-            GymSet, "SELECT * FROM gym_sets WHERE done_at >= ? ORDER BY done_at, id", moment
+            GymSet, f"{SETS} WHERE done.done_at >= ? ORDER BY done.done_at, done.id", moment
         )
 
     def save_set(self, set_id: int | None, **values) -> int:
@@ -104,8 +119,8 @@ class GymRepository(BaseRepository):
 
     def loads(self, exercise_id: int | None = None) -> list[GymLoad]:
         if exercise_id is None:
-            return self._all(GymLoad, "SELECT * FROM gym_loads ORDER BY day")
-        return self._all(GymLoad, "SELECT * FROM gym_loads WHERE exercise_id = ? ORDER BY day", exercise_id)
+            return self._all(GymLoad, f"{LOADS} ORDER BY done.day")
+        return self._all(GymLoad, f"{LOADS} WHERE done.exercise_id = ? ORDER BY done.day", exercise_id)
 
     def save_load(self, load_id: int | None, **values) -> int:
         if load_id is None:
@@ -115,6 +130,48 @@ class GymRepository(BaseRepository):
 
     def delete_load(self, load_id: int) -> None:
         self._delete("gym_loads", load_id)
+
+    def mark_weights(self, exercise_id: int, counts: str, *, only_loose: bool) -> None:
+        """How the weights already written were told. The loose ones are those that follow the exercise."""
+        with self.scope() as connection:
+            for table in ("gym_sets", "gym_loads"):
+                connection.execute(
+                    f"UPDATE {table} SET counts = ?, updated_at = ? WHERE exercise_id = ? AND counts <> ? AND (? = 0 OR counts = '')",
+                    (counts, utc_now_iso(), exercise_id, counts, int(only_loose)),
+                )
+
+    # Dates that are different
+
+    def days(self) -> list[GymDay]:
+        return self._all(GymDay, "SELECT * FROM gym_days ORDER BY day")
+
+    def save_day(self, day: str, **values) -> None:
+        now = utc_now_iso()
+        with self.scope() as connection:
+            connection.execute("INSERT OR IGNORE INTO gym_days (day, created_at, updated_at) VALUES (?, ?, ?)", (day, now, now))
+            connection.execute(
+                f"UPDATE gym_days SET {', '.join(f'{name} = ?' for name in values)}, updated_at = ? WHERE day = ?", (*values.values(), now, day)
+            )
+
+    def delete_day(self, day: str) -> None:
+        with self.scope() as connection:
+            connection.execute("DELETE FROM gym_days WHERE day = ?", (day,))
+
+    # Dates whose training is over
+
+    def ends(self) -> list[GymEnd]:
+        return self._all(GymEnd, "SELECT * FROM gym_ends ORDER BY day")
+
+    def save_end(self, day: str, workout_id: int | None) -> None:
+        now = utc_now_iso()
+        with self.scope() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO gym_ends (day, workout_id, created_at, updated_at) VALUES (?, ?, ?, ?)", (day, workout_id, now, now)
+            )
+
+    def delete_end(self, day: str) -> None:
+        with self.scope() as connection:
+            connection.execute("DELETE FROM gym_ends WHERE day = ?", (day,))
 
     # Photos
 

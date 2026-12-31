@@ -19,6 +19,7 @@ from threading import Event, Thread
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import cronograma_de_teste  # noqa: E402
+import reposicao_de_teste  # noqa: E402
 
 from taskfy.app.bootstrap import build_services  # noqa: E402
 from taskfy.app.config import AppConfig  # noqa: E402
@@ -27,10 +28,11 @@ from taskfy.core.bases import Base, Shelf, as_text, set_property  # noqa: E402
 from taskfy.core.errors import NotFoundError, TaskfyError  # noqa: E402
 from taskfy.core.notebook_text import split, split_note  # noqa: E402
 from taskfy.core.quick_add import parse_quick_task  # noqa: E402
-from taskfy.core.services import gym_service  # noqa: E402
+from taskfy.core.quick_entry import parse_entry  # noqa: E402
+from taskfy.core.services import body_service, gym_report, gym_service  # noqa: E402
 from taskfy.core.services.briefing_service import agenda_text, mail_text, weather_text  # noqa: E402
 from taskfy.core.services.github_service import read_alerts, read_projects, read_tasks  # noqa: E402
-from taskfy.core.services.money_service import next_due  # noqa: E402
+from taskfy.core.services.money_service import goal_text, next_due, plan_text  # noqa: E402
 from taskfy.core.services.rates_service import read as read_rate  # noqa: E402
 from taskfy.core.services.worth_service import held_text  # noqa: E402
 from taskfy.core.statement import parse_cents, read_statement, typed_amount  # noqa: E402
@@ -780,6 +782,8 @@ def main() -> None:
                     [t.title, t.status, t.recurrence_rule]
                     for t in services.task_service.list_tasks()
                 ]
+            if command == "workout_days":
+                return reposicao_de_teste.answer(services, value)
             if command == "schedule":
                 return cronograma_de_teste.answer(services, value)
             if command == "devices":
@@ -911,6 +915,14 @@ def main() -> None:
                 ]
             if command == "next_due":
                 return [next_due(*item) for item in value]
+            lock = services.money_lock
+            if command == "lock":
+                return _try(lambda item: getattr(lock, item[0])(*item[1:]), value)
+            if command == "money_typed":
+                return [_try(lambda item: list(parse_entry(item[0], date.fromisoformat(item[1]))), item) for item in value]
+            if command == "money_plan":
+                texts = [[money.compared(month), money.history(month)] for month in value]
+                return [plan_text(money.plan()), money.limit_warnings(), texts, [goal_text(item) for item in money.goals()]]
             if command == "money_import":
                 money.import_lines(read_statement(value.encode()).lines)
                 return None
@@ -935,7 +947,7 @@ def main() -> None:
                 return [tone.speed, tone.pitch, tone.robot]
             if command == "gym_fill":
                 bench = gym.save_exercise("Supino reto", "Peito")
-                workout = gym.save_workout("Treino A", [0, 3])
+                workout = gym.save_workout("Treino A", [1, 4])
                 gym.add_item(workout, bench, 4, 8)
                 gym.log(bench, 10, 40, workout)
                 return ["Supino reto", "Treino A"]
@@ -957,6 +969,45 @@ def main() -> None:
                 )
             if command == "gym_names":
                 return [getattr(gym_service.drawing_by_name(name), "key", None) for name in value]
+            if command == "gym_end":
+                step, offset = value
+                end = services.workout_end
+                if step != "see":
+                    end.finish() if step == "finish" else end.reopen()
+                found = end.training(gym_service.local_today() + timedelta(days=offset))
+                return found and [found.title, found.said, found.finished, found.sets, found.minutes, round(found.volume, 3), found.lines()]
+            if command == "body_report":
+                body, days = services.body_service, [date.fromisoformat(day) for day in value]
+                return {
+                    "parts": [[title, [[size.key, size.title, size.unit, size.least, size.most] for size in sizes]] for title, sizes in body_service.PARTS],
+                    "reports": [[services.gym_report.report(kind, day).lines() for kind, _title in gym_report.KINDS] for day in days],
+                    "bars": [[list(map(list, services.gym_report.report(kind, day).bars)) for kind, _title in gym_report.KINDS] for day in days],
+                    "sheets": [body.day_lines(day) for day in days],
+                    "latest": body.latest_lines(),
+                    "days": [day.isoformat() for day in body.days()],
+                }
+            if command == "body_save":
+                day, values, note = value
+                return services.body_service.save(values, date.fromisoformat(day), note)
+            if command == "gym_counts":
+                for name, counts, earlier in value:
+                    gym.set_counts(next(item.id for item in gym.exercises() if item.name == name), counts, earlier)
+                return None
+            if command == "gym_weights":
+                bests = gym.bests()
+                plans = {item.exercise_id: item for w in gym.workouts() for item, _exercise in gym.items(w.id)}
+                return sorted(
+                    [
+                        item.name, item.counts, gym_service.counts_by_name(item.name), list(gym.guess(item.id, 10)),
+                        gym.suggestion(plans[item.id]) if item.id in plans else None,
+                        [[best.value, best.counted] for best in bests.get(item.id, [])],
+                        [[day.best, round(day.volume, 3), round(day.estimate, 3), gym_service.sets_text(item.kind, day.sets)] for day in gym.history(item.id)],
+                        sorted([load.weight, load.counts] for load in gym.gym.loads(item.id)),
+                    ]
+                    for item in gym.exercises()
+                ), sorted([item.title, item.detail] for item in services.achievement_service.earned("gym"))  # fmt: skip
+            if command == "gym_drops":
+                return [[list(gym_service.next_drop(*item)), gym_service._drops("weight", item[3], item[0], [(max(0, item[0] - 1.25), 3)]) if item[3] != "assist" and item[0] else ""] for item in value]
             if command == "gym_more":
                 return [
                     sorted([item.day, item.weight] for item in gym.gym.loads()),

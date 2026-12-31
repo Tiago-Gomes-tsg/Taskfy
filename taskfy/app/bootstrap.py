@@ -20,6 +20,7 @@ from taskfy.core.repositories.flashcard_repository import FlashcardRepository
 from taskfy.core.repositories.focus_repository import FocusRepository
 from taskfy.core.repositories.gym_repository import GymRepository
 from taskfy.core.repositories.material_repository import MaterialRepository
+from taskfy.core.repositories.money_lock_repository import MoneyLockRepository
 from taskfy.core.repositories.money_repository import MoneyRepository
 from taskfy.core.repositories.notebook_repository import NotebookRepository
 from taskfy.core.repositories.notification_repository import NotificationRepository
@@ -50,10 +51,12 @@ from taskfy.core.services.flashcard_service import FlashcardService
 from taskfy.core.services.focus_service import FocusService
 from taskfy.core.services.gamification_service import GamificationService
 from taskfy.core.services.github_service import GithubService
+from taskfy.core.services.gym_report import GymReport
 from taskfy.core.services.gym_service import GymService
 from taskfy.core.services.home_service import HomeService
 from taskfy.core.services.homework_service import HomeworkService
 from taskfy.core.services.material_service import MaterialService
+from taskfy.core.services.money_lock import MoneyLock
 from taskfy.core.services.money_service import MoneyService
 from taskfy.core.services.notebook_service import NotebookService
 from taskfy.core.services.obs_service import ObsService
@@ -73,6 +76,9 @@ from taskfy.core.services.task_template_service import TaskTemplateService
 from taskfy.core.services.tools_service import ToolsService
 from taskfy.core.services.voice_service import VoiceService
 from taskfy.core.services.wallpaper_service import WallpaperService
+from taskfy.core.services.workout_days import WorkoutDays
+from taskfy.core.services.workout_end import WorkoutEnd
+from taskfy.core.services.workout_tasks import WorkoutTasks
 from taskfy.core.services.workshop_service import WorkshopService
 from taskfy.core.services.world_service import WorldService
 from taskfy.core.services.worth_service import WorthService
@@ -110,13 +116,18 @@ class Services:
     notebook_service: NotebookService
     gamification_service: GamificationService
     gym_service: GymService
+    workout_tasks: WorkoutTasks
+    workout_days: WorkoutDays
+    workout_end: WorkoutEnd
     achievement_service: AchievementService
     material_service: MaterialService
     homework_service: HomeworkService
     study_review: StudyReview
     body_service: BodyService
+    gym_report: GymReport
     schedule_service: ScheduleService
     money_service: MoneyService
+    money_lock: MoneyLock
     worth_service: WorthService
     rates_service: RatesService
     github_service: GithubService
@@ -223,8 +234,10 @@ def build_services(config: AppConfig | None = None) -> Services:
     tools_service.connect(link)
     workshop_service = WorkshopService(config.data_dir / "programs", settings_service)
     achievement_service = AchievementService(AchievementRepository(config.db_path))
+    body_service = BodyService(BodyRepository(config.db_path))
     gym_service = GymService(GymRepository(config.db_path), achievement_service)
     money_service = MoneyService(MoneyRepository(config.db_path))
+    money_lock = MoneyLock(MoneyLockRepository(config.db_path))
     world_service = WorldService(settings_service, config.data_dir / "mundo")
     security_service = SecurityService(
         SecurityRepository(config.db_path), settings_service, flashcard_service, config.data_dir / "scripts"
@@ -242,6 +255,7 @@ def build_services(config: AppConfig | None = None) -> Services:
     study_review = StudyReview(StudyReviewRepository(config.db_path), homework_service, material_service)
     study_review.measure(achievement_service)
     agent_service.kept_from_ai = material_service.kept_from_ai
+    workout_tasks = WorkoutTasks(task_service, gym_service)
     schedule_service = ScheduleService(StudyRepository(config.db_path), task_service, gym_service, notebook_service)
     notification_service.quiet = schedule_service.task_ids
     homework_service.free_slots = schedule_service.free_slots
@@ -267,6 +281,7 @@ def build_services(config: AppConfig | None = None) -> Services:
             tasks=task_service,
             gym=gym_service,
             money=money_service,
+            money_lock=money_lock,
             cards=flashcard_service,
             books=book_service,
             security=security_service,
@@ -287,10 +302,15 @@ def build_services(config: AppConfig | None = None) -> Services:
         study_review=study_review,
         gamification_service=gamification_service,
         gym_service=gym_service,
+        workout_tasks=workout_tasks,
+        workout_days=WorkoutDays(gym_service, schedule_service, workout_tasks),
+        workout_end=WorkoutEnd(gym_service, workout_tasks),
         achievement_service=achievement_service,
-        body_service=BodyService(BodyRepository(config.db_path)),
+        body_service=body_service,
+        gym_report=GymReport(gym_service, body_service),
         schedule_service=schedule_service,
         money_service=money_service,
+        money_lock=money_lock,
         worth_service=WorthService(money_service.money),
         rates_service=RatesService(settings_service),
         github_service=github_service,

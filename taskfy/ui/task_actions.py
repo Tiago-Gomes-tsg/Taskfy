@@ -23,6 +23,7 @@ class TaskActions(QObject):
 
     data_changed = Signal()
     focus_requested = Signal(int)
+    gym_requested = Signal(int)
 
     def __init__(self, services, window):
         super().__init__(window)
@@ -73,6 +74,8 @@ class TaskActions(QObject):
         following = self.tasks.follow_up(task_id) if status == "done" else None
         if following:
             message += f" Próxima: {format_moment(following.due_datetime)}."
+        if status == "done" and (note := self.tasks.gym_note(task_id)):
+            message += f" {note}"
         self._changed(message, before)
 
     def reschedule(self, task_id: int, day: date | None) -> None:
@@ -156,6 +159,9 @@ class TaskActions(QObject):
 
         def leave(action: str) -> None:
             overlay.close()
+            if action == "gym":
+                self.gym_requested.emit(dialog.workout_id)
+                return
             self.run(action, task_id)
 
         dialog.action_requested.connect(leave)

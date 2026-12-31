@@ -8,6 +8,10 @@
 .barra > span { display: block; height: 100%; border-radius: 4px; background: var(--primary); }
 .gasto { margin-bottom: 12px; }
 .gasto > div:first-child { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.valor small { color: var(--muted); font-weight: 400; }
+.rapido { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.rapido input { flex: 1; min-width: 0; }
+.codigo { font: 600 1.25rem/1.6 monospace; text-align: center; overflow-wrap: anywhere; user-select: all; }
 /* Patrimônio: o total, a evolução e as taxas. */
 .patrimonio { margin-bottom: 16px; }
 .patrimonio strong { display: block; font-size: 1.75rem; overflow-wrap: anywhere; }

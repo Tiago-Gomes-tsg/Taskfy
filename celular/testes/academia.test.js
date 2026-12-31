@@ -7,6 +7,8 @@ import * as conexao from '../src/conexao.js'
 import * as conquistas from '../src/conquistas.js'
 import * as corpo from '../src/corpo.js'
 import * as dados from '../src/dados.js'
+import * as feito from '../src/treino_feito.js'
+import { dayKey } from '../src/tempo.js'
 import * as voz from '../src/voz/voz.js'
 import { startBridge, startPc } from './pc.js'
 
@@ -35,7 +37,7 @@ test('os treinos e as séries vão e voltam', async () => {
   // O mesmo nome nos dois aparelhos é o mesmo exercício.
   assert.equal(academia.exercises().length, 1)
   const [mine] = academia.workouts()
-  assert.deepEqual([mine.name, academia.daysOf(mine)], [workout, [0, 3]])
+  assert.deepEqual([mine.name, academia.daysOf(mine)], [workout, [1, 4]])
   assert.deepEqual(academia.items(mine.uid).map((item) => [item.exercise.name.toLowerCase(), item.sets, item.reps]), [[bench.toLowerCase(), 4, 8]])
 
   await academia.log(uid, 6, 45, mine.uid)
@@ -168,32 +170,32 @@ test('medidas, foto, carga e metas chegam iguais ao computador', async () => {
 test('faixa, descanso, observação e plano do treino chegam iguais ao computador', async () => {
   const { run } = await import('../src/agente/ferramentas.js')
   await run('montar_treino', {
-    nome: 'Treino C', dias: ['Sexta'], descricao: 'Foco em pernas', cardio: 10, cardio_max: 15, duracao: 65, duracao_max: 85, calorias: 390, calorias_max: 690,
-    exercicios: [{ nome: 'Rosca de punho', series: 3, repeticoes: 12, repeticoes_max: 15, descanso: 150, observacao: 'Ou na polia' }],
+    nome: 'Circuito', dias: ['Terça'], descricao: 'Foco em equilíbrio', cardio: 5, cardio_max: 20, duracao: 40, duracao_max: 55, calorias: 200, calorias_max: 310,
+    exercicios: [{ nome: 'Flexão de punho', musculo: 'Antebraço', series: 3, repeticoes: 9, repeticoes_max: 14, descanso: 105, observacao: 'Com calma' }],
   })
-  await run('montar_treino', { nome: 'treino c', exercicios: [{ nome: 'rosca de punho', series: 4 }] })
+  await run('montar_treino', { nome: 'circuito', exercicios: [{ nome: 'flexão de punho', series: 4 }] })
   const workout = academia.workouts().find((item) => item.about)
   const [item] = academia.items(workout.uid)
-  assert.deepEqual([item.sets, item.reps, item.reps_max, academia.daysOf(workout)], [4, 12, 15, [4]])
-  assert.equal(academia.planText(workout), 'Cardio de 10 a 15 min, duração de 65 a 85 min, gasto estimado de 390 a 690 kcal')
-  assert.match(await run('ver_academia', {}), /Rosca de punho \(Antebraço\): 4 × 12 a 15 rep\., descanso de 2min 30s\. Observação: Ou na polia/)
+  assert.deepEqual([item.sets, item.reps, item.reps_max, academia.daysOf(workout)], [4, 9, 14, [1]])
+  assert.equal(academia.planText(workout), 'Cardio de 5 a 20 min, duração de 40 a 55 min, gasto estimado de 200 a 310 kcal')
+  assert.match(await run('ver_academia', {}), /Flexão de punho \(Antebraço\): 4 × 9 a 14 rep\., descanso de 1min 45s\. Observação: Com calma/)
   await assert.rejects(academia.planItem(item.uid, 3, 12, 8), /segundo número/)
   await conexao.sync()
   const there = (await pc.run('gym_plans')).find(([, about]) => about)
-  assert.deepEqual(there, ['treino c', 'Foco em pernas', 10, 15, 65, 85, 390, 690, [['Rosca de punho', 'Antebraço', 150, 'Ou na polia', 12, 15]]])
+  assert.deepEqual(there, ['circuito', 'Foco em equilíbrio', 5, 20, 40, 55, 200, 310, [['Flexão de punho', 'Antebraço', 105, 'Com calma', 9, 14]]])
 })
 
 test('o desenho e a faixa de descanso chegam iguais ao computador', async () => {
   const { run } = await import('../src/agente/ferramentas.js')
-  const names = [...academia.drawings.values()].flatMap((item) => [item.name, ...item.words]).concat('Remada curvada ou na máquina', 'SUPINO RETO HALTER', 'Supino guilhotina', 'Aparelho azul', '')
+  const names = [...academia.drawings.values()].flatMap((item) => [item.name, ...item.words]).concat('Agachamento ou no hack', 'SUPINO RETO HALTER', 'Supino guilhotina', 'Aparelho azul', '')
   assert.deepEqual(names.map((name) => academia.drawingByName(name)?.key ?? null), await pc.run('gym_names', names))
-  assert.match(await run('editar_exercicio', { exercicio: 'Aparelho azul', musculo: 'Peito', desenho: 'pec-deck', descanso: 90, descanso_max: 120 }), /1min 30s a 2min salvo\. Desenho: Crucifixo na máquina/)
+  assert.match(await run('editar_exercicio', { exercicio: 'Aparelho azul', musculo: 'Peito', desenho: 'pec-deck', descanso: 80, descanso_max: 110 }), /1min 20s a 1min 50s salvo\. Desenho: Crucifixo na máquina/)
   const uid = academia.exercises().find((item) => item.name === 'Aparelho azul').uid
   await conexao.sync()
   const there = (await pc.run('gym_drawings')).find(([name]) => name === 'Aparelho azul')
-  assert.deepEqual(there, ['Aparelho azul', 'pec-deck', 90, 120, 'pec-deck'])
+  assert.deepEqual(there, ['Aparelho azul', 'pec-deck', 80, 110, 'pec-deck'])
   await academia.saveExercise({ name: 'Aparelho azul', muscle: 'Peito', rest_seconds: 60 }, uid) // O que não é dito fica.
-  assert.deepEqual([dados.find(uid).drawing, academia.restText(dados.find(uid))], ['pec-deck', '1min a 2min'])
+  assert.deepEqual([dados.find(uid).drawing, academia.restText(dados.find(uid))], ['pec-deck', '1min a 1min 50s'])
   await assert.rejects(academia.saveExercise({ name: 'Aparelho azul', muscle: 'Peito', drawing: 'nada' }, uid), /não existe/)
   await assert.rejects(academia.saveExercise({ name: 'Aparelho azul', muscle: 'Peito', rest_seconds: 120, rest_max: 60 }, uid), /segundo número/)
   await run('editar_exercicio', { exercicio: 'Aparelho azul', desenho: 'nenhum' })
@@ -222,9 +224,9 @@ test('a IA do celular alcança o que a tela da academia faz', async () => {
 })
 
 test('os exercícios antigos recebem a sugestão do grupo novo', async () => {
-  for (const [name, muscle] of [['Encolhimento', 'Costas'], ['Panturrilha em pé', 'Pernas'], ['Encolhimento abdominal', 'Abdômen']]) await academia.saveExercise({ name, muscle })
+  for (const [name, muscle] of [['Encolhimento com barra', 'Costas'], ['Panturrilha unilateral', 'Pernas'], ['Encolhimento abdominal', 'Abdômen']]) await academia.saveExercise({ name, muscle })
   const found = academia.misplaced()
-  assert.deepEqual(found.map(([item, muscle]) => [item.name, muscle]), [['Encolhimento', 'Trapézio'], ['Panturrilha em pé', 'Panturrilha']])
+  assert.deepEqual(found.map(([item, muscle]) => [item.name, muscle]), [['Encolhimento com barra', 'Trapézio'], ['Panturrilha unilateral', 'Panturrilha']])
   await academia.setMuscle(found[0][0].uid, found[0][1])
   assert.equal(academia.misplaced().length, 1)
 })
@@ -237,8 +239,108 @@ test('os grupos e as faixas são os mesmos do computador', () => {
   assert.deepEqual(Object.fromEntries(academia.PLANS.map(([key, , , limit]) => [key, limit])), JSON.parse(most))
 })
 
-test('as medidas do corpo são as mesmas do computador', () => {
-  const source = fs.readFileSync(new URL('../../taskfy/core/services/body_service.py', import.meta.url), 'utf8')
-  const there = [...source.matchAll(/Size\("(\w+)", "([^"]+)", "([^"]+)", (\d+), (\d+)\)/g)].map(([, ...item]) => item.join())
-  assert.deepEqual(corpo.SIZES.map((item) => Object.values(item).join()), there)
+/** O que cada aparelho calcula sobre os pesos, para comparar um com o outro. */
+function weights() {
+  const bests = academia.bests()
+  const plans = new Map(academia.workouts().flatMap((workout) => academia.items(workout.uid)).map((item) => [item.exercise_id, item]))
+  const round = (value) => Math.round(value * 1000) / 1000
+  const order = (one, other) => (one[0] < other[0] ? -1 : one[0] > other[0] ? 1 : one[1] < other[1] ? -1 : 1)
+  return [
+    academia.exercises().map(({ uid, name, kind, counts }) => [
+      name, counts ?? '', academia.countsByName(name), Object.values(academia.guess(uid, 10)), plans.has(uid) ? academia.suggestion(plans.get(uid)) : null,
+      (bests.get(uid) ?? []).map((item) => [item.value, item.counted]),
+      academia.history(uid).map((item) => [item.best, round(item.volume), round(item.estimate), academia.setsText(kind, item.sets)]),
+      dados.list('gym_load').filter((item) => item.exercise_id === uid).map((item) => [item.weight, item.counts ?? '']).sort(order),
+    ]).sort(order),
+    conquistas.earned('gym').map((item) => [item.title, item.detail]).sort(order),
+  ]
+}
+
+test('cada jeito de contar o peso dá as mesmas contas no celular e no computador', async () => {
+  const { run } = await import('../src/agente/ferramentas.js')
+  for (const uid of [...dados.list('gym_set'), ...dados.list('gym_load')].map((item) => item.uid)) await dados.erase(uid)
+  const names = ['Rosca com halter', 'Agachamento com barra', 'Barra fixa', 'Graviton', 'Remada articulada']
+  const workout = await academia.saveWorkout('Pesos', [])
+  const uids = []
+  for (const name of names) {
+    uids.push(await academia.saveExercise({ name, muscle: 'Costas' }))
+    await academia.addItem(workout, uids.at(-1), 2, 8)
+  }
+  assert.deepEqual(names.map(academia.countsByName), ['side', 'total', '', 'assist', ''])
+  let seed = 7
+  const pick = (size) => { seed = (seed * 48271) % 2147483647; return seed % size }
+  const ways = ['total', 'side', 'body', 'assist', '']
+  for (let round = 0; round < 6; round += 1) {
+    for (const [index, uid] of uids.entries()) {
+      for (let count = 0; count < 3; count += 1) {
+        const made = await academia.logOnly(uid, 5 + pick(6), 10 + pick(9) * 2.5)
+        if (pick(3) === 0) {
+          const set = dados.find(made)
+          const change = academia.countedOf(set) === 'assist' ? 5 : -5
+          await academia.changeSet(set, set.reps, set.weight, [{ weight: set.weight + change, reps: 4 }, { weight: set.weight + change * 1.5, reps: 2 }])
+        }
+        await dados.save(made, 'gym_set', { done_at: daysAgo(1 + pick(12) + (index * 10 + count + round * 100) / 86400) })
+      }
+      if (pick(2)) await academia.setLoad(uid, 10 + pick(9) * 2.5)
+      const before = academia.history(uid).flatMap((item) => item.sets.map((set) => [set.weight, set.reps, set.drops]))
+      if (round % 2) await academia.setCounts(uid, ways[pick(5)], [true, false, undefined][pick(3)])
+      assert.deepEqual(academia.history(uid).flatMap((item) => item.sets.map((set) => [set.weight, set.reps, set.drops])), before)
+    }
+    await conexao.sync()
+    if (round % 2 === 0) {
+      await pc.run('gym_counts', names.map((name) => [name, ways[pick(5)], [true, false, null][pick(3)]]))
+      await conexao.sync()
+    }
+    assert.deepEqual(weights(), await pc.run('gym_weights'), `rodada ${round}`)
+  }
+  const drops = Array.from({ length: 60 }, () => [pick(400) * 0.5, 1 + pick(12), pick(16), ways[pick(5)]])
+  const there = await pc.run('gym_drops', drops)
+  assert.deepEqual(drops.map(([weight, reps, goal, way]) => Object.values(academia.nextDrop({ weight, reps }, goal, way))), there.map(([next]) => next))
+
+  // A IA ajusta vários de uma vez e registra a redução.
+  await run('contar_peso', { exercicios: names.slice(0, 2).map((nome) => ({ nome, peso: 'cada_lado' })), anteriores: true })
+  assert.deepEqual(uids.slice(0, 2).map((uid) => dados.find(uid).counts), ['side', 'side'])
+  assert.match(await run('registrar_serie', { exercicio: 'Rosca com halter', repeticoes: 6, carga: 13, reducoes: [{ carga: 9, repeticoes: 5 }] }), /13 kg cada lado × 6 \+ 9 kg × 5/)
+  assert.match(await run('corrigir_serie', { exercicio: 'Rosca com halter', repeticoes: 7 }), /13 kg cada lado × 7 \+ 9 kg × 5/)
+  assert.match(await run('corrigir_serie', { exercicio: 'Rosca com halter', reducoes: [] }), /13 kg cada lado × 7$/)
+  await assert.rejects(run('registrar_serie', { exercicio: 'Rosca com halter', repeticoes: 6, carga: 13, reducoes: [{ carga: 15, repeticoes: 5 }] }), /mais leve/)
+  await assert.rejects(run('contar_peso', { exercicios: [{ nome: 'Rosca com halter', peso: 'metade' }] }), /inválido em peso/)
+  await run('editar_exercicio', { exercicio: 'Barra fixa', peso: 'corpo' })
+  await run('montar_treino', { nome: 'Pesos', exercicios: [{ nome: 'Graviton', peso: 'ajuda' }] })
+  await run('editar_exercicio', { exercicio: 'Remada articulada', peso: 'nao_informado' })
+  const seen = await run('ver_academia', {})
+  assert.match(seen, /Graviton .*peso contado como ajuda da máquina/)
+  assert.match(seen, /Sem dizer como o peso é contado: .*Remada articulada/)
+  await conexao.sync()
+  assert.deepEqual(weights(), await pc.run('gym_weights'))
+})
+
+test('o fim do treino, o resumo e a reabertura são iguais nos dois lados', async () => {
+  const { run } = await import('../src/agente/ferramentas.js')
+  const day = (offset) => dayKey(new Date(Date.now() + offset * 86400000))
+  const mine = (offset) => {
+    const found = feito.training(day(offset))
+    return found && [found.title, found.said, found.finished, found.sets, found.minutes, Math.round(found.volume * 1000) / 1000, feito.lines(found)]
+  }
+  const same = async () => {
+    await conexao.sync()
+    for (let offset = -14; offset <= 0; offset += 1) assert.deepEqual(mine(offset), await pc.run('gym_end', ['see', offset]), `dia ${offset}`)
+  }
+  await run('montar_treino', { nome: 'Fim', dias: [], exercicios: [{ nome: 'Puxador azul', musculo: 'Costas', series: 2, repeticoes: 9 }, { nome: 'Remo azul', musculo: 'Costas', series: 1, repeticoes: 9 }] })
+  const [workout, exercise] = [academia.workouts().find((item) => item.name === 'Fim'), academia.exercises().find((item) => item.name === 'Puxador azul')]
+  await academia.log(exercise.uid, 9, 33, workout.uid)
+  await same()
+  const said = await run('finalizar_treino', { treino: 'fim' })
+  assert.match(said, /^Treino Fim finalizado[^]*Ficou faltando: Puxador azul \(1 de 2 séries\); Remo azul \(0 de 1 séries\)/)
+  assert.match(await run('ver_academia', {}), /O treino de hoje está finalizado/)
+  await same()
+  assert.equal(mine(0)[1], true)
+  await pc.run('gym_end', ['reopen', 0])
+  await conexao.sync()
+  assert.deepEqual([mine(0)[1], mine(0)[2]], [false, false])
+  await pc.run('gym_end', ['finish', 0])
+  await same()
+  assert.match(await run('ver_academia', { dia: day(0) }), /finalizado/)
+  assert.match(await run('finalizar_treino', { reabrir: true }), /aberto de novo/)
+  await same()
 })

@@ -3,6 +3,7 @@ import * as conexao from '../conexao.js'
 import * as cronograma from '../cronograma.js'
 import * as dados from '../dados.js'
 import * as ia from '../ia.js'
+import * as reposicao from '../reposicao.js'
 import { button, card, chips, confirm, count, empty, field, h, icon, iconButton, input, row, safeColor, select, sheet, toast } from '../tela.js'
 import { FREE_NIGHT, inWeek, isFreeNight } from '../planejador.js'
 import { prepare } from './conversa.js'
@@ -248,6 +249,7 @@ export function render(place, view = 'dia') {
       day >= today && cronograma.paused(day) && h('p', { class: 'text-secondary' }, 'Este dia está em pausa: não há estudo e nenhuma sequência se perde.'),
       ...eitherCards(cronograma.either(day).filter((one) => one.days.includes(day))),
       h('div', { class: 'linha-do-dia' }, parts),
+      !cronograma.dayItems(day).some((part) => part.kind === 'gym') && reposicao.about(day) && h('p', { class: 'text-secondary' }, `Academia: ${reposicao.about(day)}, sem horário marcado.`),
       ...cronograma.daysOff(day).map(([name, other]) => h('p', { class: 'text-secondary' }, `${name}: neste dia não tem ${other}.`)),
       ...cronograma.calledOff(day).map((item) => h('div', { class: 'd-flex align-items-center text-secondary' }, h('span', { class: 'flex-fill' }, `${item.title}: neste dia não tem`), button('Desfazer', change(cronograma.undoDate, item.uid)))),
       !sessions.length && h('p', { class: 'vazio' }, 'Nenhum estudo marcado para este dia. Descansar também faz parte.'),
@@ -274,7 +276,9 @@ export function render(place, view = 'dia') {
     if (part.first >= 0 && part.start !== part.first) about.push(`${part.kind === 'sleep' ? 'desacelera' : item.ready ? 'começa a se arrumar' : 'sai'} às ${clock(((part.start % DAY) + DAY) % DAY)}`)
     if (item.coming && part.kind !== 'sleep') about.push(`volta às ${clock(part.end % DAY)}`)
     if (item.spare) about.push(`folga de ${duration(item.spare)}`)
-    if (part.changed) about.push('só neste dia')
+    const workout = part.kind === 'gym' && reposicao.about(seen.day)
+    if (workout) about.splice(1, 0, workout)
+    if (part.changed && !(workout && reposicao.mark(seen.day))) about.push('só neste dia')
     return row({ title: part.title, detail: about.join(', '), onclick: seen.day >= seen.today ? () => itemMenu(part) : null })
   }
 

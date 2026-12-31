@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import shutil
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -47,6 +47,7 @@ class TaskService:
         self.attachments_dir = attachments_dir
         # Completed repeating task -> the task created for its next date.
         self._follow_ups: dict[int, int] = {}
+        self.workouts = None  # The link with the gym. See workout_tasks.py.
 
     def list_tasks(
         self,
@@ -146,6 +147,8 @@ class TaskService:
         current = self.get(task_id)
         if current.status == status:
             return current
+        if status == TaskStatus.DONE.value and self.workouts:
+            self.workouts.finished(current)
         self.tasks.update_status(task_id, status)
         if status == TaskStatus.DONE.value and current.recurrence_rule:
             self._schedule_next(current)
@@ -156,7 +159,10 @@ class TaskService:
         """Create the next task of a repetition. The rule moves to it, so reopening never duplicates."""
         now = local_now()
         due = parse_iso(task.due_datetime or task.end_datetime)
-        following = next_occurrence((due or end_of_day(now.date())).astimezone(), task.recurrence_rule, now)
+        usual = (due or end_of_day(now.date())).astimezone()
+        if away := self.workouts.days_away(task) if self.workouts and due else 0:
+            usual = (usual.replace(tzinfo=None) - timedelta(days=away)).astimezone()
+        following = next_occurrence(usual, task.recurrence_rule, now)
         if not following:
             return None
         start = parse_iso(task.start_datetime)
@@ -182,6 +188,8 @@ class TaskService:
 
     def undo(self, before: Task) -> Task:
         """Put status, dates and repetition back to how they were in `before`."""
+        if self.workouts and before.status != TaskStatus.DONE.value and self.get(before.id).status == TaskStatus.DONE.value:
+            self.workouts.forget(before.id)
         if copy_id := self._follow_ups.pop(before.id, None):
             self.tasks.permanent_delete(copy_id)
         fields = ("status", "completed_at", "archived_at", "deleted_at", "recurrence_rule")
@@ -236,8 +244,15 @@ class TaskService:
         return self.subtasks.list_for_task(task_id)
 
     def set_subtask_completed(self, subtask_id: int, completed: bool) -> None:
+        before = self.subtasks.get(subtask_id)
         self.subtasks.set_completed(subtask_id, completed)
+        if before and completed and not before.completed and self.workouts:
+            self.workouts.ticked(before)
         self.activity.record("subtask_completed" if completed else "subtask_reopened", "subtask", subtask_id)
+
+    def gym_note(self, task_id: int) -> str:
+        """What the last tick of this task wrote in the gym, or nothing."""
+        return self.workouts.note(task_id) if self.workouts else ""
 
     def _validate(self, data: dict, *, partial: bool = False) -> dict:
         clean = dict(data)

@@ -21,14 +21,16 @@ function used(files) {
 }
 const exported = (name) => new Set([...read(`${name}.js`).matchAll(/^export (?:async )?(?:function\*?|const|let) (\[[^\]]+\]|\w+)/gm)].flatMap(([, names]) => names.match(/\w+/g)))
 
-const MODULES = ['academia', 'anime', 'bases', 'cadernos', 'catalogo', 'conexao', 'conquistas', 'cronograma', 'estudos', 'financas', 'foco', 'github', 'google', 'notas', 'patrimonio', 'persona', 'regras', 'resumo', 'taxas']
+const MODULES = ['academia', 'anime', 'bases', 'bloqueio', 'cadernos', 'catalogo', 'conexao', 'conquistas', 'corpo', 'cronograma', 'estudos', 'financas', 'foco', 'github', 'google', 'notas', 'patrimonio', 'persona', 'planejar', 'regras', 'resumo', 'taxas']
 // O que fica com a pessoa, ou só mostra algo na tela.
 const FORA = {
   // A Academia tem um trabalho próprio em andamento.
-  academia: 'MUSCLES PLANS MAX_TEXT KINDS missing misplaced setMuscle photoOf setPhoto removeItem moveItem workoutFor changeSet removeSet today history lastTime week setLoad guess suggestion bests toNumber numberText weightText bestText setsText',
+  academia: 'MUSCLES PLANS MAX_TEXT KINDS missing misplaced setMuscle photoOf setPhoto removeItem moveItem workoutFor changeSet removeSet today history lastTime week setLoad guess suggestion bests toNumber numberText weightText bestText setsText MAX_DROPS wayOf countedOf hasWeights partsOf nextDrop',
   // O vídeo na tela, e a senha do Jellyfin.
   anime: 'outside savePosition signIn streamOf',
   // escrever_nota faz o resto, com o texto da base inteira.
+  // A senha de Finanças só a pessoa liga, desliga e digita.
+  bloqueio: 'isOpen close open turnOn change turnOff recover',
   bases: 'KINDS bare nameOf one discard starting add store rename change editable',
   // Ela responde na própria conversa, e lê com entriesForAi. noteOf só diz na tela se a nota ainda existe.
   cadernos: 'askAi ask around entries noteOf',
@@ -37,6 +39,8 @@ const FORA = {
   // Quais aparelhos entram e saem é a pessoa quem decide.
   conexao: 'isOnline syncing deviceName readInvitation join askToJoin forget broughtBy takenOut keepOut bringBack awayAddress ask showScreen sync filesChanged',
   conquistas: 'fresh',
+  // anotar_corpo sem valor tira uma medida, e ver_relatorio mostra o resto.
+  corpo: 'PARTS SIZES MAX_NOTE sizeOf dayText history notes days sheetOf calculated changes gainText massIndex sizeText remove removeDay',
   // guardar_materias usa outra função.
   cronograma: 'EVERY_DAY weekdayOf minutesOf crossing saveSubject taskFor',
   // setForAi e setSourceForAi são a marca Só para mim.
@@ -51,6 +55,8 @@ const FORA = {
   // escrever_nota faz o resto. A memória é ligada pela pessoa.
   notas: 'WIKI LINK TAG splitFront outsideCode isAddress toggleTask nameOf folderOf about all one follow backlinks edges daily FOLDER memoryOn memories',
   patrimonio: 'heldText',
+  // Ela lança com lancar_dinheiro.
+  planejar: 'saveTyped toPay',
   persona: 'DEFAULT LONGEST heard',
   // A ordem e os grupos são de quem olha a lista.
   regras: 'reopen dueOnly nextInterval reviewsToday sameAnswer choicesFor SORTS byDay isOpen',

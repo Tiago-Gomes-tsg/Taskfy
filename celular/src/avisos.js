@@ -106,7 +106,7 @@ export function problems(state) {
 }
 
 /** As telas que um aviso ou um widget abre. */
-export const PAGES = ['tarefas', 'cronograma', 'foco', 'hoje']
+export const PAGES = ['tarefas', 'cronograma', 'foco', 'hoje', 'academia']
 
 export function start() {
   // Quem toca em um aviso ou em um widget cai na tela dele.

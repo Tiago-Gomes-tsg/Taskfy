@@ -59,6 +59,7 @@ class Kind:
 
 
 VOICE = "voice"
+LOCK = "money_lock"
 STUDY = "study_routine"
 SOURCE = "source"
 ENTRY = "entry"
@@ -69,6 +70,7 @@ MAX_SOURCE = 8_000_000  # characters: a record must fit in one request
 KINDS = (
     Kind("profile", "local_profile", only=("name", "photo", "updated_at", "created_at")),
     Kind(VOICE, "voice_tone"),
+    Kind(LOCK, "money_lock"),
     Kind("category", "categories", key="name"),
     Kind("priority", "priorities", key="name"),
     Kind(
@@ -117,8 +119,11 @@ KINDS = (
         parents={"exercise_id": "gym_exercise", "workout_id": "gym_workout"},
     ),
     Kind("gym_load", "gym_loads", key="day", key_in="exercise_id", parents={"exercise_id": "gym_exercise"}),
+    Kind("gym_day", "gym_days", key="day", parents={"workout_id": "gym_workout"}),
+    Kind("gym_end", "gym_ends", key="day", parents={"workout_id": "gym_workout"}),
     Kind("gym_photo", "gym_photos", key="exercise_id", parents={"exercise_id": "gym_exercise"}),
     Kind("body_measure", "body_measures", key="mark"),
+    Kind("body_note", "body_notes", key="day"),
     Kind("achievement", "achievements"),
     # The mark is the same for a line of a statement imported on two devices, so it is one entry.
     Kind("money_entry", "money_entries", key="mark"),
@@ -151,7 +156,7 @@ ADDRESSES = {
 }
 # The rows of a series from a folder stay on their computer, so an episode that arrives never has a path.
 PATH = re.compile(r"\s*([a-z]:|[\\/]|file:)", re.IGNORECASE)
-MOMENTS = ("due", "day", "planned_day", "since", "first_day", "last_day")  # And the columns that end in `_at` or `_datetime`.
+MOMENTS = ("due", "day", "planned_day", "since", "first_day", "last_day", "makes_up")  # And the columns that end in `_at` or `_datetime`.
 YEARS = range(1970, 2201)  # Outside of it the calendar of some system fails.
 COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 PLAIN_COLOR = "#7a8594"
@@ -438,7 +443,7 @@ class _Session:
 
     def _uid_for(self, kind: Kind, local_id: str, data: dict) -> str:
         """The same thing gets the same uid on devices that never met, whenever that can be told."""
-        if kind.name in ("profile", VOICE, STUDY):  # Only one of each.
+        if kind.name in ("profile", VOICE, STUDY, LOCK):  # Only one of each.
             return make_uid(kind.name)
         if kind.name == "task" and (row := self.main.execute(
             "SELECT mark FROM study_sessions WHERE task_id = ?", (local_id,)

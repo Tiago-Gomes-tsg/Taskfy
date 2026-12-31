@@ -47,6 +47,11 @@ def _count(number: int, one: str, many: str) -> str:
     return f"{number} {one if number == 1 else many}"
 
 
+def _when(day: date, today: date) -> str:
+    """The weekday when it is near, or the date."""
+    return WEEKDAYS[day.weekday()] if abs((today - day).days) < 7 else f"{day:%d/%m}"
+
+
 def _name(text: str) -> str:
     text = " ".join(text.split())
     return f"“{text if len(text) <= LONGEST_NAME else text[:LONGEST_NAME].rstrip() + '…'}”"
@@ -119,9 +124,10 @@ def mail_text(mails: list[Mail]) -> str:
 
 
 class BriefingService:
-    def __init__(self, *, tasks, money, gym, cards, books, security, profile, world, settings, google_calendar, gmail):
+    def __init__(self, *, tasks, money, money_lock, gym, cards, books, security, profile, world, settings, google_calendar, gmail):
         self.google_calendar, self.gmail = google_calendar, gmail
         self.tasks, self.money, self.gym, self.cards, self.books = tasks, money, gym, cards, books
+        self.money_lock = money_lock
         self.security, self.profile, self.world, self.settings = security, profile, world, settings
 
     def greeting(self, now: datetime | None = None) -> str:
@@ -217,6 +223,9 @@ class BriefingService:
     def _bills(self, now: datetime) -> Line | None:
         """Only names: the amounts are not said aloud."""
         today, waiting = now.date(), self.money.bills()
+        if self.money_lock.on():
+            near = waiting and (date.fromisoformat(waiting[0].due) - today).days <= BILLS_AHEAD
+            return Line("bills", "Você tem contas para ver em Finanças.") if near else None
         late = [bill for bill in waiting if bill.due < today.isoformat()]
         due = [bill for bill in waiting if bill.due == today.isoformat()]
         if late:
@@ -236,11 +245,16 @@ class BriefingService:
         if not any(workout.days for workout in self.gym.workouts()):
             return None
         done = sum(len(sets) for sets in self.gym.today().values())
+        if end := self.gym.end_of(now.date()):
+            name = next((_name(item.name) for item in self.gym.workouts() if item.id == end.workout_id), "o treino")
+            return Line("gym", f"Você finalizou {name} hoje, com {_count(done, 'série', 'séries')}.")
+        swap = self.gym.swap_of(now.date())
+        again = f", para repor o de {_when(date.fromisoformat(swap.makes_up), now.date())}" if swap and swap.makes_up else ""
         if workout := self.gym.workout_for(now.date()):
             if done:
-                return Line("gym", f"Você já fez {_count(done, 'série', 'séries')} hoje. O treino é {_name(workout.name)}.")
+                return Line("gym", f"Você já fez {_count(done, 'série', 'séries')} hoje. O treino é {_name(workout.name)}{again}.")
             size = len(self.gym.items(workout.id))
-            return Line("gym", f"Hoje é dia de {_name(workout.name)}" + (f", com {_count(size, 'exercício', 'exercícios')}." if size else "."))
+            return Line("gym", f"Hoje é dia de {_name(workout.name)}" + (f", com {_count(size, 'exercício', 'exercícios')}" if size else "") + f"{again}.")
         for ahead in range(1, 8):
             day = now.date() + timedelta(days=ahead)
             if workout := self.gym.workout_for(day):

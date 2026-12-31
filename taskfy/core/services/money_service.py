@@ -11,6 +11,7 @@ from uuid import uuid4
 from taskfy.app.config import project_root
 from taskfy.core.errors import NotFoundError, ValidationError
 from taskfy.core.models.entities import MoneyBill, MoneyEntry, MoneyGoal, MoneySaving
+from taskfy.core.quick_entry import parse_entry
 from taskfy.core.repositories.money_repository import MoneyRepository
 from taskfy.core.statement import LONGEST_TITLE, MOST_CENTS, Line
 from taskfy.core.text import fold
@@ -24,6 +25,12 @@ REPEATS = {"": "Não repete", "week": "Toda semana", "month": "Todo mês", "year
 GOALS = {"save": "Juntar dinheiro", "limit": "Gastar no máximo, por mês"}
 NEAR = timedelta(days=3)  # A payment may reach the statement some days later.
 MOST_TIMES = 480
+PAST_MONTHS = 6
+CLOSE = 80  # From this share of a limit on, the month warns about it.
+MONTHS = (
+    "janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro",
+    "dezembro",
+)  # fmt: skip
 ENTRIES, BILLS, GOAL_TABLE, SAVINGS = "money_entries", "money_bills", "money_goals", "money_savings"
 PLACES, MOVES = "money_places", "money_moves"
 
@@ -46,6 +53,18 @@ class Imported:
 class Progress:
     goal: MoneyGoal
     cents: int  # Put together, or spent this month.
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    """What can still be spent in this month. The base is the limit of the month, or else what entered in it."""
+
+    left: int  # Negative when it is already missing.
+    days: int  # With today.
+    limited: bool
+    to_pay: int
+    saved: int  # Put in goals this month. A limit does not count it.
+    unknown: int  # Bills without an amount.
 
 
 @cache
@@ -92,6 +111,11 @@ class MoneyService:
         else:
             self.entry(entry_id)
         return self.money.save(ENTRIES, entry_id, **values)
+
+    def save_typed(self, text: str) -> MoneyEntry:
+        """Write down a line such as `almoço 25,90 ontem`."""
+        title, cents, day = parse_entry(text, local_today())
+        return self.entry(self.save_entry(title, cents, day))
 
     def remove_entry(self, entry_id: int) -> None:
         if self.entry(entry_id).bank:
@@ -150,6 +174,80 @@ class MoneyService:
                 spent[item.category] = spent.get(item.category, 0) - item.cents
         ordered = sorted(spent.items(), key=lambda pair: (-pair[1], fold(pair[0])))
         return Month(entered, sum(spent.values()), ordered)
+
+    # How the month goes
+
+    def to_pay(self) -> tuple[int, int]:
+        """What the bills ask until the end of this month, with the late ones, and how many have no amount."""
+        month, cents, unknown = local_today().isoformat()[:7], 0, 0
+        for bill in self.bills():
+            due, times = bill.due, bill.times
+            while due and due[:7] <= month and bill.category != APART:
+                cents, unknown = cents + bill.cents, unknown + (not bill.cents)
+                due = "" if times == 1 else next_due(due, bill.repeats, bill.month_day)
+                times = max(0, times - 1)
+        return cents, unknown
+
+    def plan(self) -> Plan | None:
+        """Nothing while there is neither a limit of the month nor money that entered."""
+        today = local_today()
+        month = today.isoformat()[:7]
+        now, (to_pay, unknown) = self.month(month), self.to_pay()
+        limit = next((goal.cents for goal in self.money.goals() if goal.kind == "limit" and not goal.category), 0)
+        if not limit and not now.entered:
+            return None
+        put = sum(item.cents for item in self.money.savings() if item.day[:7] == month and not item.counted)
+        saved = 0 if limit else max(0, put)
+        left = (limit or now.entered) - now.spent - to_pay - saved
+        days = monthrange(today.year, today.month)[1] - today.day + 1
+        return Plan(left, days, bool(limit), to_pay, saved, unknown)
+
+    def compared(self, month: str) -> str:
+        """Against the month before it. While the month is not over, both go up to the day of today."""
+        today = local_today().isoformat()
+        earlier = month_before(month)
+        last = today[8:] if month == today[:7] else "31"
+        now, before = self._spent(month, last), self._spent(earlier, last)
+        if month > today[:7] or not before:
+            return ""
+        change = sum(now.values()) - sum(before.values())
+        name = MONTHS[int(earlier[5:]) - 1]
+        start = f"Até o dia {int(last)}, você gastou" if month == today[:7] else "Você gastou"
+        if not change:
+            return f"{start} o mesmo que em {name}."
+        sign, word = (1, "a mais") if change > 0 else (-1, "a menos")
+        moved = {key: (now.get(key, 0) - before.get(key, 0)) * sign for key in now | before}
+        most = min(moved, key=lambda key: (-moved[key], fold(key)))
+        text = f"{start} {money_text(abs(change))} {word} que em {name}."
+        return f"{text} A maior diferença foi em {most}, com {money_text(moved[most])} {word}."
+
+    def _spent(self, month: str, last: str) -> dict[str, int]:
+        spent: dict[str, int] = {}
+        for item in self.entries(month):
+            if item.cents < 0 and item.category != APART and item.day[8:] <= last:
+                spent[item.category] = spent.get(item.category, 0) - item.cents
+        return spent
+
+    def history(self, month: str) -> list[tuple[str, int]]:
+        """What was spent in each of the last months, from the first that has something."""
+        found = []
+        for _step in range(PAST_MONTHS):
+            found.append((month, self.month(month).spent))
+            month = month_before(month)
+        while found and not found[-1][1]:
+            found.pop()
+        return found[::-1]
+
+    def limit_warnings(self) -> list[str]:
+        found = []
+        for item in self.goals():
+            share = _share(item)
+            if item.goal.kind != "limit" or share < CLOSE:
+                continue
+            over = item.cents - item.goal.cents
+            text = f"passou {money_text(over)}" if over > 0 else f"já foram {share}%"
+            found.append(f"{item.goal.name}: {text}.")
+        return found
 
     # Bills
 
@@ -233,8 +331,13 @@ class MoneyService:
             for goal in self.money.goals()
         ]
 
-    def save_goal(self, kind: str, cents: int, name: str = "", category: str = "", goal_id: int | None = None) -> int:
-        """The name of a limit comes from its category. An empty category is everything spent in the month."""
+    def save_goal(
+        self, kind: str, cents: int, name: str = "", category: str = "", goal_id: int | None = None, due: str = ""
+    ) -> int:
+        """The name of a limit comes from its category. An empty category is everything spent in the month.
+
+        `due` is the day to have it all by, only for what is being put together.
+        """
         if kind not in GOALS:
             raise ValidationError("Escolha o tipo da meta.")
         if kind == "limit":
@@ -242,10 +345,14 @@ class MoneyService:
             name = f"Limite de {category}" if category else "Limite do mês"
         else:
             category = ""
-        name = check_name(name)
+        name, due = check_name(name), check_day(due) if due and kind == "save" else ""
+        before = next((item.due for item in self.money.goals() if item.id == goal_id), "")
+        if due and due != before and due <= local_today().isoformat():
+            raise ValidationError("O prazo da meta precisa ser um dia depois de hoje.")
         if any(fold(item.name) == fold(name) and item.id != goal_id for item in self.money.goals()):
             raise ValidationError("Já existe uma meta com esse nome.")
-        return self.money.save(GOAL_TABLE, goal_id, name=name, kind=kind, cents=abs(check_amount(cents)), category=category)
+        cents = abs(check_amount(cents))
+        return self.money.save(GOAL_TABLE, goal_id, name=name, kind=kind, cents=cents, category=category, due=due)
 
     def remove_goal(self, goal_id: int) -> None:
         self.money.remove_goal(goal_id)
@@ -332,6 +439,59 @@ def next_due(due: str, repeats: str, month_day: int) -> str:
     months = day.year * 12 + day.month - 1 + (1 if repeats == "month" else 12)
     year, month = divmod(months, 12)
     return date(year, month + 1, min(month_day, monthrange(year, month + 1)[1])).isoformat()
+
+
+def month_before(month: str) -> str:
+    year, number = divmod(int(month[:4]) * 12 + int(month[5:]) - 2, 12)
+    return f"{year:04d}-{number + 1:02d}"
+
+
+def plan_text(plan: Plan | None) -> tuple[str, str, str]:
+    """A title, the amount, and how it was found."""
+    if not plan:
+        return "", "", (
+            "Lance o que entrou neste mês, ou crie em Metas um limite para tudo o que você gasta, "
+            "para ver quanto ainda dá para gastar por dia."
+        )  # fmt: skip
+    missing = "Passou do limite do mês" if plan.limited else "Falta para fechar o mês"
+    title = "Ainda dá para gastar neste mês" if plan.left >= 0 else missing
+    facts = []
+    if plan.left > 0:
+        each = money_text(plan.left // plan.days)
+        facts.append(f"São {each} por dia, nos {plan.days} dias que restam." if plan.days > 1 else "Hoje é o último dia.")
+    taken = [f"{money_text(plan.to_pay)} de contas a pagar"] if plan.to_pay else []
+    taken += [f"{money_text(plan.saved)} guardados em metas"] if plan.saved else []
+    if taken:
+        facts.append(f"Já descontei {' e '.join(taken)}.")
+    if plan.unknown:
+        facts.append("Falta contar 1 conta sem valor." if plan.unknown == 1 else f"Falta contar {plan.unknown} contas sem valor.")
+    return title, money_text(abs(plan.left)), " ".join(facts)
+
+
+def _share(item: Progress) -> int:
+    """The half goes up, as on the phone."""
+    return (item.cents * 200 + item.goal.cents) // (2 * item.goal.cents)
+
+
+def goal_text(item: Progress) -> str:
+    share = _share(item)
+    text = f"{money_text(item.cents)} de {money_text(item.goal.cents)}, {share}%"
+    left = item.goal.cents - item.cents
+    if item.goal.kind == "save":
+        return f"{text}. " + (f"Faltam {money_text(left)}.{_pace(item.goal.due, left)}" if left > 0 else "Você chegou lá.")
+    return f"{text} neste mês. " + (f"Ainda cabem {money_text(left)}." if left >= 0 else f"Passou {money_text(-left)}.")
+
+
+def _pace(due: str, left: int) -> str:
+    """How much to put aside each month, to have it all on the day."""
+    if not due:
+        return ""
+    today, day = local_today(), date.fromisoformat(due)
+    if day < today:
+        return f" O prazo era {day:%d/%m/%Y}."
+    months = max(1, (day.year - today.year) * 12 + day.month - today.month)
+    each = "" if months == 1 else " por mês"
+    return f" Para ter tudo até {day:%d/%m/%Y}, guarde {money_text(-(-left // months))}{each}."
 
 
 def money_text(cents: int, *, plus: bool = False) -> str:

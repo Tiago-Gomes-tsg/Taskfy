@@ -43,7 +43,8 @@ TOOLS = [
          repete=text("De uma conta", *EVERY), vezes=number("De uma conta: quantas faltam. 0 é sem fim"),
          descricao=text("De um guardado ou movimento"), tipo_de_lugar=text("De um lugar", *(item["name"] for item in worth_kinds())),
          banco=text("De um lugar"), detalhe=text("De um lugar"),
-         onde=text("De uma meta: o lugar onde está o que ela já tem sem lugar. De um guardado: onde ele fica")),
+         onde=text("De uma meta: o lugar onde está o que ela já tem sem lugar. De um guardado: onde ele fica"),
+         prazo=text("De uma meta de juntar: até que dia ter tudo, como 2027-06-30. nenhum tira o prazo")),
     tool("importar_extrato", "Traz para Finanças os lançamentos de um extrato OFX ou CSV das pastas compartilhadas. O que já está lá não se repete.",
          False, ("arquivo",), arquivo=text(SHARED), inverter=flag("Verdadeiro se no arquivo os gastos são positivos")),
     tool("buscar_no_catalogo", "Procura livros, mangás e HQs nos catálogos livres da Estante. Sem catalogo, lista os catálogos.", True, online=True,
@@ -202,7 +203,7 @@ class ManageTools:
     def editar_financas(self, tipo: str, nome: str, id: int | None = None, valor: str | None = None, **fields) -> str:  # noqa: A002
         allowed = {
             "lancamento": {"novo_nome", "dia", "categoria"}, "conta": {"novo_nome", "dia", "categoria", "repete", "vezes"},
-            "meta": {"novo_nome", "categoria", "onde"}, "guardado": {"dia", "descricao", "onde"},
+            "meta": {"novo_nome", "categoria", "onde", "prazo"}, "guardado": {"dia", "descricao", "onde"},
             "lugar": {"novo_nome", "tipo_de_lugar", "banco", "detalhe"}, "movimento": {"dia", "descricao"},
         }  # fmt: skip
         if tipo not in allowed:
@@ -242,10 +243,13 @@ class ManageTools:
     def _money_meta(self, name: str, _id: int | None, cents: int | None, fields: dict) -> str:
         money = self.services.money_service
         before = only(name, [item.goal for item in money.goals()], _named, "Meta")
-        if cents is not None or "novo_nome" in fields or "categoria" in fields:
+        due = fields.get("prazo", before.due).strip()
+        if before.kind == "limit" and due:
+            raise ValidationError("Só uma meta de juntar tem prazo.")
+        if cents is not None or {"novo_nome", "categoria", "prazo"} & set(fields):
             money.save_goal(
                 before.kind, before.cents if cents is None else cents, fields.get("novo_nome", before.name),
-                fields.get("categoria", before.category), before.id,
+                fields.get("categoria", before.category), before.id, "" if fold(due) == "nenhum" else due,
             )  # fmt: skip
         if "onde" in fields:
             money.place_goal(before.id, self._money_place(fields["onde"]).id)

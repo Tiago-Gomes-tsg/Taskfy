@@ -420,7 +420,9 @@ CREATE TABLE IF NOT EXISTS agent_usage (
 CREATE INDEX IF NOT EXISTS idx_agent_usage_created ON agent_usage(created_at);
 
 -- `rest_max` is the end of the range of rest, or 0. `drawing` is one of resources/exercicios.json: empty follows the
--- name of the exercise, and "-" is none.
+-- name of the exercise, and "-" is none. `counts` is how the weight is told: total, side, body or assist, and empty when
+-- the person did not say. A set or a load follows its exercise, unless it keeps the way it was told when that changed: "-"
+-- is one nobody said.
 CREATE TABLE IF NOT EXISTS gym_exercises (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
@@ -430,6 +432,7 @@ CREATE TABLE IF NOT EXISTS gym_exercises (
     rest_max INTEGER NOT NULL DEFAULT 0,
     notes TEXT NOT NULL DEFAULT '',
     drawing TEXT NOT NULL DEFAULT '',
+    counts TEXT NOT NULL DEFAULT '',
     archived_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -466,7 +469,8 @@ CREATE TABLE IF NOT EXISTS gym_items (
 
 CREATE INDEX IF NOT EXISTS idx_gym_items_workout ON gym_items(workout_id, position);
 
--- One row per set done. In an exercise measured by time, `reps` has the seconds.
+-- One row per set done. In an exercise measured by time, `reps` has the seconds. When the weight was lowered in the middle
+-- of the set, `drops` has what came after, such as "15x4 10x3": it is still one set.
 CREATE TABLE IF NOT EXISTS gym_sets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     exercise_id INTEGER NOT NULL REFERENCES gym_exercises(id) ON DELETE CASCADE,
@@ -474,6 +478,8 @@ CREATE TABLE IF NOT EXISTS gym_sets (
     weight REAL NOT NULL DEFAULT 0,
     reps INTEGER NOT NULL,
     done_at TEXT NOT NULL,
+    counts TEXT NOT NULL DEFAULT '',
+    drops TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -487,9 +493,31 @@ CREATE TABLE IF NOT EXISTS gym_loads (
     exercise_id INTEGER NOT NULL REFERENCES gym_exercises(id) ON DELETE CASCADE,
     day TEXT NOT NULL,
     weight REAL NOT NULL,
+    counts TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE (exercise_id, day)
+);
+
+-- What is different on one date only: another workout, a rest, or a missed workout that was let go.
+CREATE TABLE IF NOT EXISTS gym_days (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day TEXT NOT NULL UNIQUE,
+    workout_id INTEGER REFERENCES gym_workouts(id) ON DELETE SET NULL,
+    rest INTEGER NOT NULL DEFAULT 0,
+    makes_up TEXT, -- The date of the workout that this one is in the place of.
+    dismissed INTEGER NOT NULL DEFAULT 0, -- The workout of this date will not be made up for.
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- The person said that the training of this date was over. The sets do not depend on it.
+CREATE TABLE IF NOT EXISTS gym_ends (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day TEXT NOT NULL UNIQUE,
+    workout_id INTEGER REFERENCES gym_workouts(id) ON DELETE SET NULL, -- Empty when it was none of them.
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
 -- A small JPEG in base64, apart from the exercise so that the lists do not carry it.
@@ -508,6 +536,15 @@ CREATE TABLE IF NOT EXISTS body_measures (
     measure TEXT NOT NULL,
     day TEXT NOT NULL,
     value REAL NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- What the person or who measured them wrote about the assessment of a day.
+CREATE TABLE IF NOT EXISTS body_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day TEXT NOT NULL UNIQUE,
+    note TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -567,13 +604,15 @@ CREATE TABLE IF NOT EXISTS money_bills (
     updated_at TEXT NOT NULL
 );
 
--- `kind` is save, for an amount to put together, or limit, for the most to spend in a month.
+-- `kind` is save, for an amount to put together, or limit, for the most to spend in a month. `due` is the day to have
+-- it all by, or empty.
 CREATE TABLE IF NOT EXISTS money_goals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL DEFAULT 'save',
     cents INTEGER NOT NULL,
     category TEXT NOT NULL DEFAULT '',
+    due TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -612,6 +651,15 @@ CREATE TABLE IF NOT EXISTS money_savings (
     note TEXT NOT NULL DEFAULT '',
     place_id INTEGER REFERENCES money_places(id) ON DELETE SET NULL,
     counted INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- The optional password of Finanças: only hashes, with salt, of it and of the recovery code. Empty is without password.
+CREATE TABLE IF NOT EXISTS money_lock (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    secret TEXT NOT NULL DEFAULT '',
+    recovery TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -821,6 +869,10 @@ NEW_COLUMNS = (
     ("gym_exercises", "notes", "TEXT NOT NULL DEFAULT ''"),
     ("gym_exercises", "rest_max", "INTEGER NOT NULL DEFAULT 0"),
     ("gym_exercises", "drawing", "TEXT NOT NULL DEFAULT ''"),
+    ("gym_exercises", "counts", "TEXT NOT NULL DEFAULT ''"),
+    ("gym_sets", "counts", "TEXT NOT NULL DEFAULT ''"),
+    ("gym_sets", "drops", "TEXT NOT NULL DEFAULT ''"),
+    ("gym_loads", "counts", "TEXT NOT NULL DEFAULT ''"),
     ("gym_items", "reps_max", "INTEGER NOT NULL DEFAULT 0"),
     ("gym_workouts", "about", "TEXT NOT NULL DEFAULT ''"),
     ("gym_workouts", "cardio", "INTEGER NOT NULL DEFAULT 0"),
@@ -834,6 +886,7 @@ NEW_COLUMNS = (
     ("agent_threads", "light", "INTEGER NOT NULL DEFAULT 0"),
     ("notebook_sources", "for_ai", "INTEGER NOT NULL DEFAULT 1"),
     ("notebook_sources", "material", "TEXT NOT NULL DEFAULT ''"),
+    ("money_goals", "due", "TEXT NOT NULL DEFAULT ''"),
     ("money_savings", "note", "TEXT NOT NULL DEFAULT ''"),
     ("money_savings", "place_id", "INTEGER REFERENCES money_places(id) ON DELETE SET NULL"),
     ("money_savings", "counted", "INTEGER NOT NULL DEFAULT 0"),

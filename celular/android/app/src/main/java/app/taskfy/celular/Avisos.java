@@ -143,7 +143,8 @@ final class Avisos {
     private static void mostrar(Context context, Lembretes.Aviso one) {
         canal(context);
         Notification notice = new NotificationCompat.Builder(context, CANAL)
-            .setSmallIcon(R.drawable.ic_ligacao)
+            .setSmallIcon(R.drawable.ic_aviso)
+            .setColor(context.getColor(R.color.ic_launcher_background))
             .setContentTitle(one.titulo)
             .setContentText(one.texto)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(one.texto))

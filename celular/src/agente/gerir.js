@@ -148,9 +148,11 @@ export function addTools(tool, text, number, { named, short }) {
       const item = named(financas.bills(), name, 'Conta')
       await financas.saveBill({ title: novo_nome ?? item.title, cents: valor ? reais(valor) : item.cents, due: dia ?? item.due, repeats: repete ? EVERY[repete] : item.repeats, times: vezes ?? item.times, category: categoria ?? item.category }, item.uid)
     },
-    async meta(name, id, { novo_nome, valor, categoria, onde }) {
+    async meta(name, id, { novo_nome, valor, categoria, onde, prazo }) {
       const item = goalNamed(name)
-      if (novo_nome ?? valor ?? categoria) await financas.saveGoal({ kind: item.kind, cents: valor ? reais(valor) : item.cents, name: novo_nome ?? item.name, category: categoria ?? item.category }, item.uid)
+      const due = (prazo ?? item.due ?? '').trim()
+      if (item.kind === 'limit' && due) throw new Error('Só uma meta de juntar tem prazo.')
+      if (novo_nome ?? valor ?? categoria ?? prazo) await financas.saveGoal({ kind: item.kind, cents: valor ? reais(valor) : item.cents, name: novo_nome ?? item.name, category: categoria ?? item.category, due: fold(due) === 'nenhum' ? '' : due }, item.uid)
       if (onde) await financas.placeGoal(item.uid, placeNamed(onde).uid)
     },
     async guardado(name, id, { valor, dia, descricao, onde }) {
@@ -173,7 +175,7 @@ export function addTools(tool, text, number, { named, short }) {
     },
   }
   const MONEY_PARTS = {
-    lancamento: ['novo_nome', 'valor', 'dia', 'categoria'], conta: ['novo_nome', 'valor', 'dia', 'categoria', 'repete', 'vezes'], meta: ['novo_nome', 'valor', 'categoria', 'onde'],
+    lancamento: ['novo_nome', 'valor', 'dia', 'categoria'], conta: ['novo_nome', 'valor', 'dia', 'categoria', 'repete', 'vezes'], meta: ['novo_nome', 'valor', 'categoria', 'onde', 'prazo'],
     guardado: ['valor', 'dia', 'descricao', 'onde'], lugar: ['novo_nome', 'tipo_de_lugar', 'banco', 'detalhe'], movimento: ['valor', 'dia', 'descricao'],
   }
 
@@ -183,6 +185,7 @@ export function addTools(tool, text, number, { named, short }) {
       id: text('De um lancamento ou guardado, como em ver_financas. De um movimento, como em ver_patrimonio'), novo_nome: text('Novo nome'), valor: text('Em reais. Negativo é gasto, retirada ou saída'), dia: text('Dia ou vencimento, como 2026-12-24'),
       categoria: text('Categoria', ...financas.CATEGORIES), repete: text('De uma conta', ...Object.keys(EVERY)), vezes: number('De uma conta: quantas faltam. 0 é sem fim'), descricao: text('De um guardado ou movimento'),
       tipo_de_lugar: text('De um lugar', ...patrimonio.KINDS.map(nameOf)), banco: text('De um lugar'), detalhe: text('De um lugar'), onde: text('Lugar onde fica o dinheiro de uma meta ou de um guardado'),
+      prazo: text('De uma meta de juntar: até que dia ter tudo, como 2027-06-30. nenhum tira o prazo'),
     }, ['tipo', 'nome'],
     async ({ tipo, nome, id = '', ...fields }) => {
       only(fields, MONEY_PARTS[tipo], tipo)

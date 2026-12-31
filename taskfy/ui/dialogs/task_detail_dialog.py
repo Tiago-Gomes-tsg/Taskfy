@@ -54,6 +54,7 @@ class TaskDetailDialog(QWidget):
             )
         )
         self.initial_focus = self.complete_button
+        self.workout_id = 0
         self.refresh()
 
     def refresh(self) -> None:
@@ -84,6 +85,14 @@ class TaskDetailDialog(QWidget):
                 box.toggled.connect(lambda checked, item_id=item.id: self._check_subtask(item_id, checked))
                 boxes.append(box)
             self._section(f"Subtarefas ({done}/{len(items)})", *boxes)
+        link = self.services.workout_tasks.link_of(task.id)
+        if link and link.workout:
+            self.workout_id = link.workout.id
+            self._section(
+                "Academia",
+                label(f"Ligada a {link.workout.name}. Marcar um exercício registra as séries dele na academia."),
+                row(button("Abrir na academia", lambda: self.action_requested.emit("gym"), "dumbbell"), 1),
+            )
         if task.notes.strip():
             self._section("Notas", self._readable(task.notes))
         if task.image_path:
@@ -136,7 +145,18 @@ class TaskDetailDialog(QWidget):
         self._section("Documento", label(book.title, ""), row(open_file, button("Ver prévia", load), 1), preview)
 
     def _check_subtask(self, subtask_id: int, checked: bool) -> None:
-        self.services.task_service.set_subtask_completed(subtask_id, checked)
+        tasks = self.services.task_service
+        tasks.set_subtask_completed(subtask_id, checked)
+        if checked and (note := tasks.gym_note(self.task_id)):
+            link = self.services.workout_tasks
+
+            def forget() -> None:
+                link.forget(self.task_id)
+                self.data_changed.emit()
+
+            undo = ("Tirar da academia", forget) if link.last[self.task_id].added else ()
+            if show := getattr(self.window(), "toast", None):
+                show(note, *undo)
         self.data_changed.emit()
         # The rebuild replaces the check box that is still handling this click.
         QTimer.singleShot(0, self, self.refresh)

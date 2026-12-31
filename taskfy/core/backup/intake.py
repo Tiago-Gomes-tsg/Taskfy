@@ -85,6 +85,7 @@ def keep_ours(fresh: Path, live: Path) -> None:
         # What was written in the notes is in the files of the backup, and this table tells what this computer has.
         columns = [row["name"] for row in now.execute("PRAGMA table_info(notes)")]
         notes = [tuple(row[name] for name in columns) for row in now.execute("SELECT * FROM notes")]
+        lock = now.execute("SELECT * FROM money_lock WHERE secret != ''").fetchall()
         threads = {tuple(row) for row in now.execute("SELECT engine, session_id, mode FROM agent_threads")}
     with connection_scope(fresh) as db:
         for row in db.execute("SELECT key FROM app_settings").fetchall():
@@ -94,6 +95,9 @@ def keep_ours(fresh: Path, live: Path) -> None:
             "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
             [row for row in settings if is_of_this_computer(row[0])],
         )
+        # An older backup does not take away the password of Finanças.
+        for row in lock:
+            db.execute("INSERT OR REPLACE INTO money_lock VALUES (?, ?, ?, ?, ?)", tuple(row))
         db.execute("DELETE FROM notes")
         db.executemany(f"INSERT INTO notes ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})", notes)
         db.executemany(f"INSERT INTO google_account VALUES ({', '.join('?' * 7)})", account)

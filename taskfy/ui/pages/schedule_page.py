@@ -71,7 +71,7 @@ class SchedulePage(QWidget):
     def __init__(self, services, parent=None):
         super().__init__(parent)
         self.services = services
-        self.schedule = services.schedule_service
+        self.schedule, self.workouts = services.schedule_service, services.workout_days
         self.view = "day"
         self.week = 0  # 0 is what repeats every week, 1 is this week, 2 the next one.
         self.day = local_today()
@@ -304,6 +304,8 @@ class SchedulePage(QWidget):
                 self.content.addWidget(self._session_card(item, item.mark == following))
             else:
                 self.content.addWidget(self._item_line(item))
+        if not any(part.kind == "gym" for part in self.schedule.day_items(self.day)) and (workout := self.workouts.about(self.day)):
+            self.content.addWidget(label(f"Academia: {workout}, sem horário marcado."))
         for title, other in self.schedule.days_off(self.day):
             self.content.addWidget(label(f"{title}: neste dia não tem {other}."))
         for item in self.schedule.called_off(self.day):
@@ -386,7 +388,10 @@ class SchedulePage(QWidget):
             about.append(f"volta às {clock(part.end % DAY)}")
         if part.item.spare:
             about.append(f"folga de {duration(part.item.spare)}")
-        if part.changed:
+        workout = self.workouts.about(self.day) if part.kind == "gym" else ""
+        if workout:
+            about.insert(0, workout)
+        if part.changed and not (workout and self.workouts.mark(self.day)):
             about.append("só neste dia")
         line = QWidget()
         actions = []

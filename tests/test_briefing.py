@@ -81,6 +81,15 @@ def test_workout(services):
     assert said_about(services, "gym", now) == "Você já fez 1 série hoje. O treino é “A”."
 
 
+def test_workout_made_up_today(services):
+    gym, today = services.gym_service, local_today()
+    lost = today - timedelta(days=1)
+    workout = gym.save_workout("Força", [lost.weekday()])
+    services.workout_days.make_up(workout, lost, today)
+    day = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")[lost.weekday()]
+    assert said_about(services, "gym", local_now()) == f"Hoje é dia de “Força”, para repor o de {day}."
+
+
 def test_next_workout(services):
     workout = services.gym_service.save_workout("B", [4])
     assert said_about(services, "gym") == "Hoje não tem treino marcado. O próximo é “B”, amanhã."

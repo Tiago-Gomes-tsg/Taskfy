@@ -99,6 +99,7 @@ class MainWindow(QMainWindow):
         self.actions = TaskActions(services, self)
         self.actions.data_changed.connect(self._tasks_changed)
         self.actions.focus_requested.connect(self.open_focus_for_task)
+        self.actions.gym_requested.connect(self.open_workout)
         self._sidebar_timer = QTimer(self)
         self._sidebar_timer.setSingleShot(True)
         self._sidebar_timer.setInterval(0)
@@ -203,6 +204,8 @@ class MainWindow(QMainWindow):
             signal.connect(self.show_page)
         if key == "focus":
             page.time_up.connect(lambda text: self.notify("Tempo de foco", text))
+        elif key == "reports":
+            page.gym_requested.connect(self._open_gym_report)
         elif key == "dashboard":
             page.review_requested.connect(self.review_cards)
         elif key == "schedule":
@@ -320,6 +323,10 @@ class MainWindow(QMainWindow):
         if changed:
             motion.enter_page(page)
         self.companion.arrive()
+
+    def _open_gym_report(self) -> None:
+        self.show_page("gym")
+        self.pages["gym"].open_view("report")
 
     def refresh_all(self) -> None:
         """Redraw what is on screen. Hidden pages are refreshed when they are opened."""
@@ -505,6 +512,10 @@ class MainWindow(QMainWindow):
     def open_focus_for_task(self, task_id: int) -> None:
         self.show_page("focus")
         self.pages["focus"].focus_task(task_id)
+
+    def open_workout(self, workout_id: int) -> None:
+        self.show_page("gym")
+        self.pages["gym"].open_workout(workout_id)
 
     def ask_agent(self, text: str) -> None:
         """Open a conversation with the request written, for the person to send."""

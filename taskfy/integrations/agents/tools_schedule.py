@@ -208,6 +208,8 @@ class ScheduleTools:
                 if day in one.days:
                     chosen = format_day(one.chosen) if one.chosen else "não tem"
                     lines.append(f"- {one.item.title}, um dia ou outro, nesta semana: {chosen}")
+            if workout := self.services.workout_days.about(day):
+                lines.append(f"- academia: {workout}")
             for item in schedule.agenda(day):
                 state = " [feito]" if item.done_at else " [pulado]" if item.skipped_at else ""
                 lines.append(f"- [{item.mark}] {clock(item.start)}, {item.minutes} min: {schedule.title_of(item)}{state}")

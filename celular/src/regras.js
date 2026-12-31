@@ -3,6 +3,7 @@ import * as dados from './dados.js'
 import { byName, newest } from './ordem.js'
 import { fold } from './adicionar.js'
 import { addDays, dayKey, daysBetween, endOfDay, localIso, nextOccurrence, parse, whenOf } from './tempo.js'
+import * as treinos from './treinos.js'
 
 export const visible = (task) => !task.deleted_at && task.status !== 'archived'
 export const dueOf = (task) => parse(task.due_datetime || task.end_datetime)
@@ -62,12 +63,13 @@ export const EMPTY_TASK = {
 }
 export const newTask = (fields) => dados.save(null, 'task', { ...EMPTY_TASK, ...fields })
 
-/** Conclui a tarefa. Se ela se repete, cria a próxima, e a repetição passa para ela. */
+/** Conclui a tarefa. Se ela se repete, cria a próxima, e a repetição passa para ela. O que volta desfaz, e `note` conta o que foi para a academia. */
 export async function complete(uid, now = new Date()) {
   const { uid: _uid, ...task } = dados.find(uid)
+  const recorded = await treinos.finished(task)
   const changes = [[uid, 'task', { status: 'done', completed_at: dados.utcNow(), archived_at: null }]]
   const due = dueOf(task)
-  const next = task.recurrence_rule ? nextOccurrence(due ?? endOfDay(now), task.recurrence_rule, now) : null
+  const next = task.recurrence_rule ? nextOccurrence(treinos.usualDue(task, due) ?? endOfDay(now), task.recurrence_rule, now) : null
   if (next) {
     changes[0][2].recurrence_rule = null
     const start = parse(task.start_datetime)
@@ -80,19 +82,16 @@ export async function complete(uid, now = new Date()) {
     }])
   }
   const saved = await dados.saveAll(changes)
-  return async () => {
+  const undo = async () => {
+    await treinos.forget(recorded)
     if (saved[1]) await dados.erase(saved[1])
     const { status, completed_at, archived_at = null, recurrence_rule } = task
     await dados.save(uid, 'task', { status, completed_at, archived_at, recurrence_rule })
   }
+  return Object.assign(undo, { note: treinos.noteOf(recorded) })
 }
 
 export const reopen = (uid) => dados.save(uid, 'task', { status: 'todo', completed_at: null, archived_at: null })
-
-export function toggleSubtask(uid, index) {
-  const subtasks = dados.find(uid).subtasks.map(([title, done], i) => [title, i === index ? Number(!done) : done])
-  return dados.save(uid, 'task', { subtasks })
-}
 
 // Categorias, prioridades, cadernos e baralhos
 

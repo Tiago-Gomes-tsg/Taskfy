@@ -982,6 +982,23 @@ public class TaskfyLink extends Plugin {
         });
     }
 
+    // O descanso entre as séries. Veja Descanso.java.
+
+    @PluginMethod
+    public void restSet(PluginCall call) {
+        boolean ask = call.getObject("rest") != null && Build.VERSION.SDK_INT >= 33 && getPermissionState("avisos") == PermissionState.PROMPT;
+        if (ask) requestPermissionForAlias("avisos", call, "depoisDoDescanso");
+        else depoisDoDescanso(call);
+    }
+
+    @PermissionCallback
+    private void depoisDoDescanso(PluginCall call) {
+        emSegundoPlano(call, () -> {
+            Descanso.escolher(getContext(), call.getObject("rest"));
+            return new JSObject().put("shows", Descanso.mostra(getContext()));
+        });
+    }
+
     // Os widgets da tela inicial. Veja Widgets.java.
 
     @PluginMethod

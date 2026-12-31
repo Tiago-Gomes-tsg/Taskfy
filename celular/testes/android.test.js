@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 
 const ler = (nome) => readFileSync(new URL(`../android/${nome}`, import.meta.url), 'utf8');
@@ -41,7 +41,17 @@ test('os avisos de prazo usam o despertador do Android, voltam depois de reinici
   const pagina = readFileSync(new URL('../src/avisos.js', import.meta.url), 'utf8')
   const telas = new Set([...fonte('Lembretes').matchAll(/"(tarefas|cronograma|foco)", (?:false|quiet|diaInteiro)/g)].map((um) => um[1]))
   for (const [, tela] of `${fonte('Widgets')}${fonte('Painel')}`.matchAll(/(?:abrir\(context, |study \? |: )"(hoje|tarefas|cronograma)"/g)) telas.add(tela)
+  for (const [, tela] of fonte('Descanso').matchAll(/abrir\(context, "(\w+)"/g)) telas.add(tela)
   assert.deepEqual([...telas].sort(), [...pagina.split('PAGES = ')[1].split('\n')[0].matchAll(/'(\w+)'/g)].map((um) => um[1]).sort())
+})
+
+test('o descanso conta e avisa com o aplicativo fechado, sem nada rodando', () => {
+  const fonte = (nome) => ler(`app/src/main/java/app/taskfy/celular/${nome}.java`)
+  assert.match(fonte('Descanso'), /setAlarmClock/)
+  assert.match(fonte('Descanso'), /setChronometerCountDown\(true\)/)
+  assert.doesNotMatch(fonte('Descanso'), /start\w*Service|Timer|java\.net/)
+  assert.match(fonte('AvisosReceiver'), /Descanso\.TOCOU[^\n]+Descanso\.tocou/)
+  assert.match(fonte('TaskfyLink'), /void restSet\(/)
 })
 
 test('os widgets não acordam o celular, não se atualizam por tempo e só o Android chama', () => {
@@ -59,4 +69,13 @@ test('a tela do celular só é mostrada por um serviço do tipo certo, fechado p
   const comum = ler('app/src/main/AndroidManifest.xml')
   assert.match(comum, /FOREGROUND_SERVICE_MEDIA_PROJECTION/)
   assert.match(comum, /"\.TelaService"\s+android:exported="false"\s+android:foregroundServiceType="mediaProjection"/)
+})
+
+// O ícone de uma notificação é o que diz de quem ela é. O Android pinta de uma cor só tudo o que não é transparente.
+test('toda notificação leva o olho do Taskfy', () => {
+  const pasta = new URL('../android/app/src/main/java/app/taskfy/celular/', import.meta.url)
+  const icones = readdirSync(pasta).flatMap((nome) => [...readFileSync(new URL(nome, pasta), 'utf8').matchAll(/setSmallIcon\(([^)]+)\)/g)].map((one) => one[1]))
+  assert.ok(icones.length >= 7)
+  assert.deepEqual([...new Set(icones)], ['R.drawable.ic_aviso'])
+  assert.deepEqual([...new Set(ler('app/src/main/res/drawable/ic_aviso.xml').match(/#\w{6}/g))], ['#FFFFFF'])
 })

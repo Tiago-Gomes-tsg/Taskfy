@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import inspect
 import os
+import re
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -8,15 +10,26 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
 from taskfy.core.errors import NotFoundError, ValidationError
-from taskfy.core.services.money_service import APART, Imported, categories, money_text, next_due
+from taskfy.core.quick_entry import parse_entry
+from taskfy.core.repositories.money_lock_repository import MoneyLockRepository
+from taskfy.core.services import money_service
+from taskfy.core.services.money_service import (
+    APART,
+    Imported,
+    categories,
+    goal_text,
+    money_text,
+    next_due,
+    plan_text,
+)
 from taskfy.core.statement import parse_cents, parse_day, read_statement
 from taskfy.core.time_utils import local_today
-from taskfy.integrations.agents.tools_server import FREE, ToolBox
+from taskfy.integrations.agents.tools_server import FREE, MONEY_DELETABLE, OF_MONEY, TOOLS, ToolBox
 from taskfy.ui.components.form_dialog import FormDialog
 
 OFX = """OFXHEADER:100
@@ -219,11 +232,87 @@ def test_tools_of_the_agent(services):
     assert use("guardar_na_meta", meta="viagem", valor="100") == "Viagem: R$ 100,00 de R$ 1.000,00"
     seen = use("ver_financas")
     assert "saiu R$ 112,40" in seen and "Internet" in seen and "todo mês" in seen and "- Viagem: R$ 100,00" in seen
+    assert "para ver quanto ainda dá para gastar" in seen
+    later = (local_today() + timedelta(days=400)).isoformat()
+    use("editar_financas", tipo="meta", nome="Viagem", prazo=later)
+    assert services.money_service.goals()[0].goal.due == later and "por mês" in use("ver_financas")
+    use("editar_financas", tipo="meta", nome="Viagem", prazo="nenhum")
+    assert services.money_service.goals()[0].goal.due == ""
+    use("criar_meta", tipo="juntar", valor="10", nome="Curso", prazo=later)
+    use("apagar", tipo="meta", nome="Curso")
     use("apagar", tipo="conta_a_pagar", nome="Internet")
     use("apagar", tipo="meta", nome="Viagem")
     assert services.money_service.bills() == [] and services.money_service.goals() == []
     with pytest.raises(ValidationError):
         use("ver_financas", mes="dezembro")
+
+
+@pytest.fixture()
+def the_12th(monkeypatch):
+    monkeypatch.setattr(money_service, "local_today", lambda: date(2026, 12, 12))
+
+
+def test_what_can_still_be_spent(money, the_12th):
+    assert money.plan() is None and plan_text(None)[0] == ""
+    money.save_entry("Salário", 300000, "2026-12-05", "Renda" if "Renda" in categories() else "Outros")
+    money.save_entry("Compra", -50000, "2026-12-06", "Mercado")
+    money.save_entry("Fatura", -99999, "2026-12-06", APART)
+    money.save_bill("Aluguel", 100000, "2026-11-30", "month")  # Late, and due again on the 30th.
+    money.save_bill("Fatura", 80000, "2026-12-20", "month", category=APART)
+    money.save_bill("Luz", 0, "2026-12-20", "month")
+    money.save_bill("Curso", 1000, "2026-12-14", "week", times=2)
+    trip = money.save_goal("save", 100000, "Viagem", due="2027-03-01")
+    money.put_in_goal(trip, 8000, day="2026-12-10")
+    plan = money.plan()
+    assert (plan.to_pay, plan.saved, plan.unknown, plan.days) == (202000, 8000, 1, 20)
+    assert plan_text(plan) == (
+        "Ainda dá para gastar neste mês", "R$ 400,00",
+        "São R$ 20,00 por dia, nos 20 dias que restam. Já descontei R$ 2.020,00 de contas a pagar e R$ 80,00 "
+        "guardados em metas. Falta contar 1 conta sem valor.",
+    )  # fmt: skip
+    money.save_goal("limit", 200000)
+    assert plan_text(money.plan())[:2] == ("Passou do limite do mês", "R$ 520,00")
+    money.save_goal("limit", 60000, category="Mercado")
+    assert money.limit_warnings() == ["Limite de Mercado: já foram 83%."]
+
+
+def test_against_the_month_before(money, the_12th):
+    assert money.compared("2026-12") == "" and money.history("2026-12") == []
+    money.save_entry("Compra", -10000, "2026-11-12", "Mercado")
+    money.save_entry("Compra", -70000, "2026-11-13", "Mercado")
+    money.save_entry("Compra", -9000, "2026-12-01", "Mercado")
+    money.save_entry("Cinema", -4000, "2026-12-02", "Lazer")
+    assert money.compared("2026-12") == (
+        "Até o dia 12, você gastou R$ 30,00 a mais que em novembro. A maior diferença foi em Lazer, com R$ 40,00 a mais."
+    )
+    assert money.history("2026-12") == [("2026-11", 80000), ("2026-12", 13000)]
+    assert money.compared("2027-01") == ""
+
+
+def test_a_goal_with_a_day_to_be_ready(money, the_12th):
+    trip = money.save_goal("save", 100000, "Viagem", due="2027-03-01")
+    assert goal_text(money.goals()[0]).endswith("Para ter tudo até 01/03/2027, guarde R$ 333,34 por mês.")
+    with pytest.raises(ValidationError):
+        money.save_goal("save", 1, "Outra", due="2026-12-12")
+    money.save_goal("save", 100000, "Viagem", goal_id=trip)
+    assert money.goals()[0].goal.due == ""
+
+
+def test_an_entry_in_one_line(money):
+    today = date(2026, 12, 12)
+    read = {
+        "almoço 25,90 ontem": ("Almoço", -2590, "2026-12-11"),
+        "gastei 30 reais no mercado": ("Mercado", -3000, "2026-12-12"),
+        "2 pizzas 60": ("2 pizzas", -6000, "2026-12-12"),
+        "R$ 18 uber 99": ("Uber 99", -1800, "2026-12-12"),
+        "Recebi 1.500 do freela dia 20": ("Freela", 150000, "2026-11-20"),
+        "salário 3500 em 05/12": ("Salário", 350000, "2026-12-05"),
+        "presente +50 24/12": ("Presente", 5000, "2025-12-24"),
+    }
+    assert {text: parse_entry(text, today) for text in read} == read
+    for wrong in ("", "almoço", "25,90", "almoço 0", "almoço 10 31/02"):
+        with pytest.raises(ValidationError):
+            parse_entry(wrong, today)
 
 
 @pytest.fixture()
@@ -268,6 +357,13 @@ def test_the_page(page, money):
     assert page._month() == "2026-11" or local_today().isoformat()[:7] == "2026-11"
     assert money.entries("2026-11")[0].cents == -2000
 
+    page.typed.setText("recebi 100 do freela")
+    page.save_typed()
+    assert money.entries()[0].cents == 10000 and page.typed.text() == "" and page.month == ""
+    page.typed.setText("sem valor")
+    page.save_typed()
+    assert page.typed.text() == "sem valor"
+
     page.open_view("bills")
     page.edit_bill()
     submit(page, title="Internet", amount="")
@@ -279,6 +375,11 @@ def test_the_page(page, money):
     page.edit_goal()
     submit(page, amount="500", kind="limit", category="Mercado")
     assert money.goals()[0].goal.name == "Limite de Mercado"
+    page.edit_goal()
+    form = submit(page, amount="500", name="Viagem", due="amanhã")
+    assert "30/06/2027" in form.notice.text()
+    submit(page, due="30/06/2090")
+    assert money.goals()[1].goal.due == "2090-06-30"
 
 
 def test_nothing_is_cut_in_the_smallest_window(page, money):
@@ -286,12 +387,16 @@ def test_nothing_is_cut_in_the_smallest_window(page, money):
     for index in range(45):
         money.save_entry(long, -123456789, category=categories()[index % 13])
     money.save_bill(long, 123456789, "2026-01-31", "month", 400)
-    money.save_goal("save", 123456789, "Uma meta com um nome bem grande para caber na tela dela")
+    money.save_goal("save", 123456789, "Uma meta com um nome bem grande para caber na tela dela", due="2090-06-30")
+    money.save_goal("limit", 123456789, category=categories()[1])
+    money.save_goal("limit", 123456789)
+    money.save_entry(long, -123456789, f"{money_service.month_before(local_today().isoformat()[:7])}-01")
     worth = page.services.worth_service
     place = worth.add(long[:60], "cdb", long[:40], long, 12345678900)
     worth.add("Um bem com nome comprido que não cabe em uma linha só", "good", detail=long, put=123456789)
-    money.put_in_goal(money.goals()[0].goal.id, 123456, long, place_id=place)
-    money.put_in_goal(money.goals()[0].goal.id, 12345678)
+    saving = next(item.goal.id for item in money.goals() if item.goal.kind == "save")
+    money.put_in_goal(saving, 123456, long, place_id=place)
+    money.put_in_goal(saving, 12345678)
     page.worth.toggle(place)
     for view in ("month", "bills", "goals", "worth"):
         page.open_view(view)
@@ -301,3 +406,82 @@ def test_nothing_is_cut_in_the_smallest_window(page, money):
         for item in page.content.parentWidget().findChildren(QPushButton):
             if item.isVisible():
                 assert item.mapTo(area, QPoint(item.width(), 0)).x() <= area.width(), (view, item.text())
+
+
+def test_a_password_closes_the_tools_and_the_summary(services, monkeypatch):
+    lock, box = services.money_lock, ToolBox(services)
+    services.money_service.save_bill("Segredo", 12345, local_today().isoformat())
+    said = lambda: next(line.text for line in services.briefing_service.lines() if line.key == "bills")  # noqa: E731
+    assert "Segredo" in said() and "Segredo" in box.call("ver_financas", {})
+    code = lock.turn_on("1234", "1234")
+    assert lock.is_open() and "1234" not in "".join(lock.kept.get()) and "Segredo" not in said()
+    for name in OF_MONEY:  # Also while the person has it open.
+        with pytest.raises(ValidationError, match="bloqueada com senha"):
+            box.call(name, {})
+    for kind in MONEY_DELETABLE:
+        with pytest.raises(ValidationError, match="bloqueada com senha"):
+            box.call("apagar", {"tipo": kind, "nome": "Segredo"})
+    lock.close()
+    for _try in range(5):
+        with pytest.raises(ValidationError, match="incorreta"):
+            lock.open("0000")
+    with pytest.raises(ValidationError, match="Espere"):
+        lock.open("1234")
+    lock._until = 0
+    with pytest.raises(ValidationError):
+        lock.turn_off("0000")
+    lock._until = 0
+    lock.recover(code)
+    assert not lock.on() and services.money_service.bills()[0].title == "Segredo"
+
+
+def test_every_tool_that_touches_money_is_closed(services):
+    """A new tool of Finanças enters OF_MONEY too."""
+    for name in {tool["name"] for tool in TOOLS} - OF_MONEY - {"apagar"}:
+        source = inspect.getsource(getattr(ToolBox, name)) if hasattr(ToolBox, name) else ""
+        assert not re.search(r"money_service|worth_service", source), name
+
+
+def test_an_older_backup_keeps_the_password(services, tmp_path):
+    from taskfy.core.backup.intake import copy_rows, keep_ours
+
+    live, fresh = services.config.db_path, tmp_path / "fresh.db"
+    services.backup_service.create_local_backup()
+    copy_rows(live, fresh)
+    services.money_lock.turn_on("1234", "1234")
+    keep_ours(fresh, live)
+    assert MoneyLockRepository(fresh).get() == services.money_lock.kept.get()
+
+
+def test_the_page_asks_for_the_password(page, money):
+    money.save_entry("Segredo", -5000)
+    lock = page.lock
+    page.set_lock()
+    submit(page, password="1234", again="1234")
+    code = page.window().findChildren(FormDialog)[-1]
+    assert len(code.inputs["code"].text()) == 19
+    page.close_again()
+    QApplication.processEvents()
+    assert code.isVisible() and not lock.is_open()
+    lock.open("1234")
+    page.refresh()
+    code.submitted.emit()
+    page.edit_entry(money.entries()[0])
+    page.close_again()  # As after five minutes.
+    QApplication.processEvents()
+    texts = lambda: " ".join(item.text() for item in page.findChildren(QLabel) if item.isVisible())  # noqa: E731
+    assert "Segredo" not in texts() and "bloqueada" in texts() and not page.tabs["bills"].isVisible()
+    assert not [form for form in page.window().findChildren(FormDialog) if form.isVisible()]
+    page.password.setText("0000")
+    page.unlock()
+    assert not lock.is_open()
+    page.password.setText("1234")
+    page.unlock()
+    QApplication.processEvents()
+    assert lock.is_open() and page.tabs["bills"].isVisible()
+    page.window().show_page("tasks")
+    QApplication.processEvents()
+    assert not lock.is_open()
+    page.window().show_page("money")
+    QApplication.processEvents()
+    assert "bloqueada" in texts()

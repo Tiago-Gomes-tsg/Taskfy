@@ -5,10 +5,13 @@ import { fold, parseTask } from '../adicionar.js'
 import * as cadernos from '../cadernos.js'
 import * as conexao from '../conexao.js'
 import * as conquistas from '../conquistas.js'
+import * as corpo from '../corpo.js'
 import * as dados from '../dados.js'
 import { parseCents } from '../extrato.js'
 import * as estudos from '../estudos.js'
+import * as bloqueio from '../bloqueio.js'
 import * as financas from '../financas.js'
+import * as planejar from '../planejar.js'
 import * as foco from '../foco.js'
 import * as github from '../github.js'
 import * as google from '../google.js'
@@ -16,6 +19,10 @@ import * as bases from '../bases.js'
 import * as notas from '../notas.js'
 import * as patrimonio from '../patrimonio.js'
 import * as regras from '../regras.js'
+import * as relatorio from '../relatorio_academia.js'
+import * as reposicao from '../reposicao.js'
+import * as feito from '../treino_feito.js'
+import * as treinos from '../treinos.js'
 import * as resumo from '../resumo.js'
 import * as taxas from '../taxas.js'
 import { RECURRENCE, dayKey, endOfDay, formatDay, formatDue, formatDuration, formatMoment, localIso } from '../tempo.js'
@@ -123,6 +130,13 @@ tool('criar_tarefa', 'add', "Cria uma tarefa a partir de uma linha, como 'Pagar 
     return `Tarefa criada: ${describe(dados.find(uid))}`
   })
 
+function dueFields(prazo) {
+  if (prazo && !/^\d{4}-\d\d-\d\d(T\d\d:\d\d)?$/.test(prazo)) throw new Error('O prazo precisa ser AAAA-MM-DD ou AAAA-MM-DDTHH:MM.')
+  const moment = prazo ? (prazo.length > 10 ? new Date(prazo) : endOfDay(new Date(`${prazo}T12:00`))) : null
+  if (moment && Number.isNaN(moment.getTime())) throw new Error('Esta data não existe.')
+  return { due_type: moment ? 'datetime' : 'none', due_datetime: moment && localIso(moment), end_datetime: null }
+}
+
 tool('mudar_tarefa', 'change', 'Muda uma tarefa, ou tira da lixeira. Só o que for informado muda.',
   { id: id('listar_tarefas'), titulo: text('Novo título'), descricao: text('Nova descrição'), prazo: text('AAAA-MM-DD ou AAAA-MM-DDTHH:MM, no horário da pessoa. Vazio tira o prazo.'),
     situacao: text('Situação', ...Object.keys(STATUS)), categoria: text('Nome. Vazio tira'), prioridade: text('Nome. Vazio tira'), minutos: number('Tempo estimado. 0 tira'), notas: text('Notas'), repete: text('Repetição', 'nunca', ...Object.keys(RECURRENCE)),
@@ -148,15 +162,12 @@ tool('mudar_tarefa', 'change', 'Muda uma tarefa, ou tira da lixeira. Só o que f
     if (status && status !== task.status && status !== 'done') Object.assign(changes, { status, completed_at: null, archived_at: status === 'archived' ? dados.utcNow() : null })
     if (titulo?.trim()) changes.title = titulo.trim().slice(0, 120)
     if (descricao !== undefined) changes.description = descricao
-    if (prazo !== undefined) {
-      if (prazo && !/^\d{4}-\d\d-\d\d(T\d\d:\d\d)?$/.test(prazo)) throw new Error('O prazo precisa ser AAAA-MM-DD ou AAAA-MM-DDTHH:MM.')
-      const moment = prazo ? (prazo.length > 10 ? new Date(prazo) : endOfDay(new Date(`${prazo}T12:00`))) : null
-      if (moment && Number.isNaN(moment.getTime())) throw new Error('Esta data não existe.')
-      Object.assign(changes, { due_type: moment ? 'datetime' : 'none', due_datetime: moment && localIso(moment), end_datetime: null })
-    }
+    if (prazo !== undefined) Object.assign(changes, dueFields(prazo))
+    const before = task.subtasks
     if (Object.keys(changes).length) await dados.save(task.uid, 'task', changes)
-    if (status === 'done' && task.status !== 'done') await regras.complete(task.uid)
-    return `Tarefa mudada: ${describe(dados.find(task.uid))}`
+    const recorded = etapas ? treinos.noteOf(await treinos.ticked(task.uid, before)) : ''
+    const undo = status === 'done' && task.status !== 'done' ? await regras.complete(task.uid) : null
+    return [`Tarefa mudada: ${describe(dados.find(task.uid))}`, recorded, undo?.note].filter(Boolean).join('. ')
   }, ({ id: given }) => (dados.list('task').find((item) => item.deleted_at && item.uid.startsWith(given)) ?? pick('task', given, 'tarefa')).title)
 
 tool('ver_tarefa', 'read', 'Mostra tudo de uma tarefa.', { id: id('listar_tarefas') }, ['id'],
@@ -172,8 +183,8 @@ tool('concluir_tarefa', 'change', 'Marca uma tarefa como concluída.', { id: id(
   async ({ id: given }) => {
     const task = pick('task', given, 'tarefa')
     if (task.status === 'done') return 'Esta tarefa já estava concluída.'
-    await regras.complete(task.uid)
-    return `Tarefa concluída: ${task.title}`
+    const { note } = await regras.complete(task.uid)
+    return [`Tarefa concluída: ${task.title}`, note].filter(Boolean).join('. ')
   }, ({ id: given }) => pick('task', given, 'tarefa').title)
 
 tool('apagar_tarefa', 'delete', 'Manda uma tarefa para a lixeira, de onde a pessoa pode restaurar.', { id: id('listar_tarefas') }, ['id'],
@@ -400,52 +411,115 @@ tool('esquecer', 'delete', 'Tira um assunto da sua memória.', { assunto: text('
 // Academia
 
 const done = (kind, set) => academia.setText(kind, set)
+const WAYS = { total: 'total', cada_lado: 'side', corpo: 'body', ajuda: academia.ASSIST, nao_informado: '' }
+const WAY = text('Como o número do peso é contado: total (barra, máquina), cada_lado (halteres, um braço por vez), corpo (peso do corpo, o número é só a carga extra) ou ajuda (máquina que ajuda, menos é melhor)', ...Object.keys(WAYS))
+const wayText = (counts) => academia.COUNTS.find(([key]) => key === counts)?.[1].toLowerCase() ?? 'não informado'
+const drops = (description) => ({ type: 'array', description, items: { type: 'object', properties: { carga: { type: 'number', description: 'Carga mais leve, em kg' }, repeticoes: number('Repetições feitas com ela') }, required: ['carga', 'repeticoes'], additionalProperties: false } })
+const partsFrom = (list) => list.map(({ carga, repeticoes }) => ({ weight: carga, reps: repeticoes }))
 
-tool('ver_academia', 'read', 'Mostra os treinos, os exercícios e as séries mais recentes da academia.', {}, [],
-  () => {
+const PERIODS = { dia: 'day', semana: 'week', mes: 'month', ano: 'year' }
+tool('ver_relatorio', 'read', 'Mostra um relatório. Academia: treinos, séries, volume, recordes e mudanças do corpo em um dia, semana, mês ou ano, com o período anterior. '
+  + 'Corpo: a avaliação corporal, com peso, composição, bioimpedância, medidas, dobras, saúde e testes físicos.',
+  { area: text('Qual relatório', 'academia', 'corpo'), periodo: text('Só na academia. Vazio é semana', ...Object.keys(PERIODS)),
+    dia: text('AAAA-MM-DD. Na academia, uma data do período. No corpo, a avaliação desse dia; vazio traz o último valor de tudo'),
+    medida: text('Só no corpo: o nome de uma medida, para ver todos os valores dela') }, ['area'],
+  ({ area, periodo, dia, medida }) => {
+    const day = dia ? dateOf(dia) : undefined
+    if (area === 'academia') return relatorio.lines(relatorio.report(PERIODS[periodo || 'semana'], day)).join('\n')
+    return (medida ? corpo.measureLines(medida) : day ? corpo.dayLines(day) : corpo.latestLines()).join('\n')
+  })
+
+tool('anotar_corpo', 'change', 'Anota uma avaliação corporal, de hoje ou de uma data que passou. Só o que a pessoa mediu ou o que está no laudo dela: não estime nem complete. '
+  + 'Um valor novo no mesmo dia fica no lugar do anterior. Se o nome da medida não existir, a resposta traz a lista de todas.',
+  { medidas: { type: 'array', items: { type: 'object', properties: {
+    medida: text('Nome, como Peso, Cintura, Gordura corporal ou Dobra do tríceps'),
+    valor: { type: 'number', description: 'Em kg, cm, %, mm ou na unidade da tela. Sem valor, apaga o que havia nesse dia' },
+  }, required: ['medida'], additionalProperties: false } },
+  dia: text('AAAA-MM-DD. Vazio é hoje'), observacoes: text('Observações da avaliação, até 2000 letras. Trocam as desse dia') }, [],
+  async ({ medidas = [], dia, observacoes = null }) => {
+    const day = dia ? dateOf(dia) : dayKey(new Date())
+    await corpo.save(Object.fromEntries(medidas.map(({ medida, valor = null }) => [corpo.sizeByName(medida).key, valor])), day, observacoes)
+    return `Anotado. ${corpo.dayLines(day).join('\n')}`
+  })
+
+tool('ver_academia', 'read', 'Mostra os treinos, os exercícios e as séries mais recentes da academia.',
+  { dia: text('AAAA-MM-DD, para ver só o que foi feito nesse dia: séries, volume, tempo e recordes') }, [],
+  ({ dia = '' }) => {
+    if (dia) return trainingOf(dateOf(dia))
     const plans = academia.workouts().map((workout) => `Treino ${workout.name} (${academia.daysOf(workout).map((day) => academia.WEEKDAYS[day]).join(', ') || 'sem dia'})${[workout.about, academia.planText(workout)].filter(Boolean).map((part) => `\n${part}`).join('')}\n`
       + academia.items(workout.uid).map(({ exercise, sets, reps, reps_max }) => `- ${exercise.name} (${exercise.muscle}): ${sets} × ${academia.goalText(exercise.kind, reps, reps_max)}`
-        + (exercise.rest_seconds ? `, descanso de ${academia.restText(exercise)}` : '') + (exercise.notes ? `. Observação: ${exercise.notes}` : '')).join('\n'))
+        + (exercise.rest_seconds ? `, descanso de ${academia.restText(exercise)}` : '') + (academia.wayOf(exercise) ? `, peso contado como ${wayText(exercise.counts)}` : '') + (exercise.notes ? `. Observação: ${exercise.notes}` : '')).join('\n'))
     const last = academia.sets().slice(-60).map((set) => [set, dados.find(set.exercise_id)]).filter(([, exercise]) => exercise)
       .map(([set, exercise]) => `${formatMoment(set.done_at)}: ${exercise.name}, ${done(exercise.kind, set)}`)
+    const now = academia.workoutFor()
+    const mark = reposicao.mark()
+    const changes = [now ? `O treino de hoje é ${now.name}` : 'Hoje não há treino marcado', mark ? `Hoje é ${mark}` : 'Hoje não tem troca de treino', 'Esta semana e as trocas seguintes:',
+      ...reposicao.week().map((item) => `- ${item.day} (${item.when}): ${[item.title, ...item.notes].join('; ')}`),
+      academia.today().length ? `O treino de hoje está ${academia.endOf(dayKey(new Date())) ? 'finalizado' : 'em aberto'}` : 'Nenhuma série hoje',
+      `Treinos pendentes: ${reposicao.missing().map((item) => `${item.workout.name}, de ${item.day}`).join('; ') || 'nenhum'}`]
     const bare = academia.exercises().filter((item) => !academia.drawingOf(item)).map((item) => item.name)
-    return `${lines(plans, 'Nenhum treino montado.')}\n\nExercícios: ${academia.exercises().map((item) => `${item.name} (${item.muscle})`).join(', ') || 'nenhum'}${bare.length ? `\nSem desenho de como fazer: ${bare.join('; ')}` : ''}\n\nÚltimas séries:\n${lines(last, 'nenhuma')}`
+    const untold = academia.untold().map(([item]) => item.name)
+    const read = treinos.reader()
+    const linked = regras.tasks().map((task) => [task, read(task)]).filter(([, link]) => link).map(([task, link]) => {
+      const steps = task.subtasks ?? []
+      const loose = steps.filter((_step, index) => !link.steps[index]).map(([name]) => name)
+      return `\nTarefa ${task.uid.slice(0, 8)} ligada ao treino ${link.workout?.name ?? 'livre'}: ${task.title}, ${steps.length ? `${steps.filter(([, finished]) => finished).length} de ${steps.length} etapas` : 'sem etapas'}${loose.length ? `. Etapas que não são exercícios da academia: ${loose.join('; ')}` : ''}`
+    })
+    return `${lines(plans, 'Nenhum treino montado.')}${linked.length ? `\n${linked.join('')}` : ''}\n\n${changes.join('\n')}\n\nExercícios: ${academia.exercises().map((item) => `${item.name} (${item.muscle})`).join(', ') || 'nenhum'}${untold.length ? `\nSem dizer como o peso é contado: ${untold.join('; ')}` : ''}${bare.length ? `\nSem desenho de como fazer: ${bare.join('; ')}` : ''}\n\nÚltimas séries:\n${lines(last, 'nenhuma')}`
   })
 
 tool('registrar_serie', 'add', 'Registra uma série feita agora na academia. O exercício precisa existir.',
-  { exercicio: text('Nome do exercício, como em ver_academia'), repeticoes: number('Repetições, ou segundos em exercícios de tempo'), carga: { type: 'number', description: 'Quilos' } }, ['exercicio', 'repeticoes'],
-  async ({ exercicio, repeticoes, carga = 0 }) => {
+  { exercicio: text('Nome do exercício, como em ver_academia'), repeticoes: number('Repetições, ou segundos em exercícios de tempo'), carga: { type: 'number', description: 'Quilos, contados como o exercício diz em ver_academia. Não some nem divida por dois' },
+    reducoes: drops('Quando a pessoa baixou o peso no meio da série, sem descansar: o que fez depois, em ordem. carga e repeticoes ficam só com o primeiro trecho. Entre uma série e outra não é redução: registre outra série') }, ['exercicio', 'repeticoes'],
+  async ({ exercicio, repeticoes, carga = 0, reducoes = [] }) => {
     const found = academia.exercises().find((item) => fold(item.name) === fold(exercicio))
     if (!found) throw new Error(`Não existe o exercício ${exercicio}.`)
-    const uid = await academia.log(found.uid, repeticoes, carga)
+    const today = academia.workoutFor()
+    const planned = today && academia.items(today.uid).some((item) => item.exercise_id === found.uid)
+    const uid = await academia.log(found.uid, repeticoes, carga, planned ? today.uid : null, partsFrom(reducoes))
     return `Série registrada: ${found.name}, ${done(found.kind, dados.find(uid))}`
   })
 
-/** Uma série de hoje, contada a partir de 1. Sem número, a última. */
-function setOfToday(name, position) {
+/** Uma série do dia, contada a partir de 1. Sem número, a última, e sem dia, hoje. */
+function setOf(name, position, dia) {
   const exercise = mineByName(name)
-  const sets = academia.today().filter((item) => item.exercise_id === exercise.uid)
+  const day = dia ? dateOf(dia) : dayKey(new Date())
+  const sets = academia.setsOn(day).filter((item) => item.exercise_id === exercise.uid)
   const place = position ?? sets.length
-  if (!sets[place - 1]) throw new Error(`${exercise.name} tem ${sets.length} séries hoje.`)
+  if (!sets[place - 1]) throw new Error(`${exercise.name} tem ${sets.length} séries ${dia ? `em ${day.split('-').reverse().join('/')}` : 'hoje'}.`)
   return [exercise, sets[place - 1], place]
 }
 const mineByName = (name) => named(academia.exercises(), name, 'Exercício', (item) => item.name)
 
-tool('corrigir_serie', 'change', 'Corrige uma série registrada hoje na academia.',
-  { exercicio: text('Nome do exercício'), numero: number('Qual série de hoje, a partir de 1. Vazio é a última'), repeticoes: number('Repetições certas, ou segundos'), carga: { type: 'number', description: 'Quilos certos' } }, ['exercicio'],
-  async ({ exercicio, numero, repeticoes, carga }) => {
-    const [exercise, item, place] = setOfToday(exercicio, numero)
-    if (repeticoes === undefined && carga === undefined) throw new Error('Diga as repetições ou a carga certa.')
-    await academia.changeSet(item, repeticoes ?? item.reps, carga ?? item.weight)
+tool('corrigir_serie', 'change', 'Corrige uma série registrada na academia, de hoje ou de outro dia.',
+  { exercicio: text('Nome do exercício'), dia: text('AAAA-MM-DD. Vazio é hoje'), numero: number('Qual série de hoje, a partir de 1. Vazio é a última'), repeticoes: number('Repetições certas, ou segundos'), carga: { type: 'number', description: 'Quilos certos' },
+    reducoes: drops('Os trechos feitos depois de baixar o peso nessa série. Vazio, [], tira todos. Sem informar, ficam como estão') }, ['exercicio'],
+  async ({ exercicio, numero, repeticoes, carga, reducoes, dia }) => {
+    const [exercise, item, place] = setOf(exercicio, numero, dia)
+    if (repeticoes === undefined && carga === undefined && !reducoes) throw new Error('Diga as repetições, a carga ou as reduções certas.')
+    await academia.changeSet(item, repeticoes ?? item.reps, carga ?? item.weight, reducoes && partsFrom(reducoes))
     return `${place}ª série de ${exercise.name} corrigida: ${done(exercise.kind, dados.find(item.uid))}`
   })
 
-tool('apagar_da_academia', 'delete', 'Apaga uma série de hoje, um exercício, um treino ou uma meta da academia. O histórico de um exercício ou treino continua guardado.',
-  { tipo: text('O que é', 'serie', 'exercicio', 'treino', 'meta'), nome: text('Nome completo do item. Em uma série, o do exercício'), numero: number('Qual série de hoje, a partir de 1. Vazio é a última') }, ['tipo', 'nome'],
-  async ({ tipo, nome, numero }) => {
+tool('contar_peso', 'change', 'Diz como o peso de um ou de vários exercícios é contado, de uma vez. Nenhum número anotado muda, só o que ele quer dizer. Não adivinhe pelo nome: se a pessoa não disse, mostre a sua proposta e pergunte.',
+  {
+    exercicios: { type: 'array', items: { type: 'object', properties: { nome: text('Nome do exercício, como em ver_academia'), peso: WAY }, required: ['nome', 'peso'], additionalProperties: false } },
+    anteriores: { type: 'boolean', description: 'Verdadeiro: o que já foi anotado também era contado assim. Falso: o que já foi anotado fica com o jeito anterior, e o novo vale daqui em diante. Sem informar: a primeira escolha vale para tudo, e uma troca vale só daqui em diante' },
+  }, ['exercicios'],
+  async ({ exercicios, anteriores }) => {
+    const wanted = exercicios.map(({ nome, peso }) => [mineByName(nome), WAYS[peso]])
+    const wrong = wanted.filter(([exercise]) => exercise.kind !== 'weight').map(([exercise]) => exercise.name)
+    if (wrong.length) throw new Error(`Não usam carga: ${wrong.join(', ')}.`)
+    for (const [exercise, counts] of wanted) await academia.setCounts(exercise.uid, counts, anteriores)
+    return `Peso contado assim: ${wanted.map(([exercise, counts]) => `${exercise.name}, ${wayText(counts)}`).join('; ')}`
+  })
+
+tool('apagar_da_academia', 'delete', 'Apaga uma série, um exercício, um treino ou uma meta da academia. O histórico de um exercício ou treino continua guardado.',
+  { tipo: text('O que é', 'serie', 'exercicio', 'treino', 'meta'), nome: text('Nome completo do item. Em uma série, o do exercício'), dia: text('Em uma série, AAAA-MM-DD. Vazio é hoje'), numero: number('Qual série de hoje, a partir de 1. Vazio é a última') }, ['tipo', 'nome'],
+  async ({ tipo, nome, numero, dia }) => {
     const whole = (items, of) => items.find((item) => fold(of(item)) === fold(nome.trim())) ?? (() => { throw new Error(`Não encontrei ${tipo} com o nome completo “${nome}”.`) })()
     if (tipo === 'serie') {
-      const [exercise, item, place] = setOfToday(whole(academia.exercises(), (one) => one.name).name, numero)
+      const [exercise, item, place] = setOf(whole(academia.exercises(), (one) => one.name).name, numero, dia)
       await academia.removeSet(item.uid)
       return `Apagada a ${place}ª série de ${exercise.name}.`
     }
@@ -499,12 +573,16 @@ tool('editar_exercicio', 'change', 'Cria um exercício da academia, ou muda o qu
     exercicio: text('Nome do exercício'), novo_nome: text('Para mudar o nome. O histórico continua'), musculo: text('Grupo muscular', ...academia.MUSCLES),
     tipo: text('Como é medido. Não muda depois de registrar séries', 'carga', 'repeticoes', 'tempo'), descanso: number('Descanso em segundos. Em uma faixa, o menor número'),
     descanso_max: number('Fim da faixa, como 120 em 90 s a 2 min'), observacao: text('Observação'), desenho: text('Chave de ver_desenhos, automatico para seguir o nome, ou nenhum'),
+    peso: WAY, anteriores: { type: 'boolean', description: 'Use junto de peso. Ver contar_peso' },
     carga_de_hoje: { type: 'number', description: 'Anota a carga em quilos, sem registrar uma série' },
   }, ['exercicio'],
-  async ({ exercicio, carga_de_hoje: load, ...changes }) => {
-    const now = dados.find(await saveExercise(exercicio, changes))
+  async ({ exercicio, carga_de_hoje: load, peso, anteriores, ...changes }) => {
+    const counts = peso === undefined ? null : WAYS[peso]
+    const uid = await saveExercise(exercicio, changes)
+    if (counts !== null) await academia.setCounts(uid, counts, anteriores)
+    const now = dados.find(uid)
     if (load !== undefined) await academia.setLoad(now.uid, load)
-    return `${now.name} (${now.muscle})${now.rest_seconds ? `, descanso de ${academia.restText(now)}` : ''} salvo. Desenho: ${academia.drawingOf(now)?.name ?? 'nenhum'}.`
+    return `${now.name} (${now.muscle})${now.rest_seconds ? `, descanso de ${academia.restText(now)}` : ''}${counts ? `, ${wayText(counts)}` : ''} salvo. Desenho: ${academia.drawingOf(now)?.name ?? 'nenhum'}.`
   })
 
 const MEASURES = { carga: 'weight', repeticoes: 'reps', tempo: 'time' }
@@ -518,7 +596,7 @@ tool('montar_treino', 'change', 'Cria um treino da academia, ou muda o que já t
     duracao: number('Duração estimada em minutos'), duracao_max: number('Fim da faixa da duração'),
     calorias: number('Gasto estimado em kcal'), calorias_max: number('Fim da faixa do gasto'),
     exercicios: { type: 'array', items: { type: 'object', properties: {
-      nome: text('Nome'), musculo: text('Grupo muscular. Muda o do exercício que já existe', ...academia.MUSCLES), tipo: text('Como é medido, se for novo', ...Object.keys(MEASURES)),
+      nome: text('Nome'), musculo: text('Grupo muscular. Muda o do exercício que já existe', ...academia.MUSCLES), tipo: text('Como é medido, se for novo', ...Object.keys(MEASURES)), peso: WAY,
       series: number('Séries'), repeticoes: number('Repetições, ou segundos. Em uma faixa, o menor número'), repeticoes_max: number('Fim da faixa, como 12 em 8 a 12'),
       descanso: number('Descanso entre as séries, em segundos. Em uma faixa, o menor número'), descanso_max: number('Fim da faixa do descanso, como 120 em 90 s a 2 min'), observacao: text('Observação do exercício, como: ou na máquina'),
     }, required: ['nome'], additionalProperties: false } },
@@ -539,6 +617,7 @@ tool('montar_treino', 'change', 'Cria um treino da academia, ou muda o que já t
       const mine = academia.exercises().find((one) => fold(one.name) === fold(item.nome.trim()))
       const { tipo, ...changes } = item // A medida de um exercício que já existe não muda por aqui.
       const uid = await saveExercise(item.nome, mine ? changes : item)
+      if (item.peso !== undefined) await academia.setCounts(uid, WAYS[item.peso])
       const before = academia.items(workout).find((one) => one.exercise_id === uid)
       const told = item.repeticoes || item.repeticoes_max
       const reps = told ? [item.repeticoes ?? 0, item.repeticoes_max ?? 0] : before ? [before.reps, before.reps_max] : [dados.find(uid).kind === 'time' ? 60 : 10, 0]
@@ -549,6 +628,73 @@ tool('montar_treino', 'change', 'Cria um treino da academia, ou muda o que já t
     if (ordem.length) await academia.orderItems(workout, ordem.map((name) => inside(workout, name).exercise_id))
     return `Treino ${nome.trim()} ${current ? 'atualizado' : 'criado'} com ${academia.items(workout).length} exercícios.`
   })
+
+tool('ligar_treino', 'change', 'Liga uma tarefa que já existe a um treino da academia, sem recriar, ou cria a tarefa dele. Depois disso, registrar as séries marca as etapas, e marcar uma etapa registra as séries. '
+  + 'As etapas ficam com o nome dos exercícios, e as que faltam entram no fim. Antes, veja os nomes em ver_academia e as etapas da tarefa; se o treino ou um exercício não existir, crie com montar_treino.',
+  {
+    treino: text('Nome do treino, como em ver_academia'), tarefa: text('Id da tarefa que já existe. Vazio cria uma nova'),
+    trocas: { type: 'array', description: 'Etapas da tarefa com outro nome, e qual exercício do treino cada uma é', items: { type: 'object', properties: { etapa: text('Nome da etapa, como está na tarefa'), exercicio: text('Nome do exercício na academia') }, required: ['etapa', 'exercicio'], additionalProperties: false } },
+    prazo: text('AAAA-MM-DD ou AAAA-MM-DDTHH:MM, no horário da pessoa'), repete: text('Repetição', 'nunca', ...Object.keys(RECURRENCE)),
+  }, ['treino'],
+  async ({ treino, tarefa, trocas = [], prazo, repete }) => {
+    const workout = named(academia.workouts(), treino, 'Treino', (item) => item.name)
+    const old = tarefa ? pick('task', tarefa, 'tarefa') : null
+    const swaps = trocas.map(({ etapa, exercicio }) => [etapa, mineByName(exercicio)])
+    const fields = { ...(prazo !== undefined && dueFields(prazo)), ...(repete !== undefined && { recurrence_rule: repete === 'nunca' ? null : repete }) }
+    if (fields.recurrence_rule && !(prazo === undefined ? old && regras.dueOf(old) : prazo)) throw new Error('Uma tarefa que se repete precisa de um prazo.')
+    const task = await treinos.connect(workout, old?.uid, swaps, old ? {} : fields)
+    if (old && Object.keys(fields).length) await dados.save(task.uid, 'task', fields)
+    return `Ligada ao treino ${workout.name}: ${describe(dados.find(task.uid))}. Etapas: ${task.subtasks.map(([name]) => name).join('; ')}`
+  })
+
+tool('trocar_treino_do_dia', 'change', 'Muda o treino da academia em uma data só, sem mexer na divisão da semana nem nos exercícios. Serve para repor um treino pendente, adiar o de um dia ou descansar. '
+  + 'Se o treino pedido estiver pendente, a troca já conta como a reposição dele. A tarefa ligada ao treino e o horário da academia no cronograma mudam de dia junto. Chame uma vez para cada data: em “hoje faço o A, amanhã o B”, são duas. Veja antes os pendentes em ver_academia.',
+  {
+    dia: text('AAAA-MM-DD'), treino: text('Nome do treino, como em ver_academia, ou descanso'),
+    repoe: text('AAAA-MM-DD do dia que perdeu esse treino, para escolher qual repor ou para adiar um que ainda vem. Vazio repõe o pendente mais antigo dele'),
+    desfazer: { type: 'boolean', description: 'Tira a troca e a dispensa dessa data, que volta ao normal' },
+    dispensar: { type: 'boolean', description: 'Não repõe mais o treino pendente dessa data. Ela conta como falta na sequência' },
+  }, ['dia'],
+  async ({ dia, treino = '', repoe = '', desfazer = false, dispensar = false }) => {
+    const [day, asked] = [dateOf(dia), treino.trim()]
+    if (Number(Boolean(asked)) + Number(Boolean(desfazer)) + Number(Boolean(dispensar)) !== 1) throw new Error('Diga o treino do dia, ou peça para desfazer ou dispensar. Uma coisa por vez.')
+    const full = (date) => date.split('-').reverse().join('/')
+    if (dispensar) return `Dispensado: ${(await reposicao.dismiss(day)).workout.name}, de ${full(day)}. A falta conta na sequência.`
+    if (desfazer) {
+      const changed = await reposicao.undo(day)
+      return `${changed ? 'Voltou ao normal' : 'Já estava normal'}: ${full(day)}, ${academia.workoutOn(day)?.name ?? 'sem treino'}.${toldSchedule()}`
+    }
+    const workout = fold(asked) === 'descanso' ? null : named(academia.workouts(), asked, 'Treino', (item) => item.name)
+    if (repoe && workout) {
+      const origin = dateOf(repoe)
+      if (academia.usualWorkout(origin)?.uid !== workout.uid) throw new Error(`O treino de ${full(origin)} não é ${workout.name}.`)
+      await reposicao.makeUp(workout.uid, origin, day)
+    } else await reposicao.swap(day, workout?.uid ?? null)
+    const [mark, missing] = [reposicao.mark(day), reposicao.missing().map((item) => `${item.workout.name}, de ${full(item.day).slice(0, 5)}`).join('; ')]
+    return `${full(day)}: ${workout?.name ?? 'descanso'}${mark ? ` (${mark})` : ''}. Pendentes: ${missing || 'nenhum'}.${toldSchedule()}`
+  })
+const toldSchedule = () => (reposicao.told().length ? ` No cronograma: ${reposicao.told().join('; ')}.` : '')
+
+tool('finalizar_treino', 'change', 'Diz que o treino de hoje acabou, conclui a tarefa dele e mostra o resumo. As séries já ficam salvas quando são registradas, e o fim do dia também termina o treino. Use quando a pessoa disser que terminou. Se faltou alguma série, conte a ela.',
+  { treino: text('Nome do treino, como em ver_academia. Vazio é o que tem mais séries hoje'), reabrir: { type: 'boolean', description: 'Reabre o treino de hoje que foi finalizado, para continuar' } }, [],
+  async ({ treino = '', reabrir = false }) => {
+    if (reabrir) return (await feito.reopen()) ? 'O treino de hoje está aberto de novo. A tarefa dele continua concluída.' : 'O treino de hoje não estava finalizado.'
+    const workout = treino.trim() ? named(academia.workouts(), treino, 'Treino', (item) => item.name) : null
+    const training = await feito.finish(workout?.uid ?? null)
+    return [`${training.title} finalizado.`, ...feito.lines(training)].join('\n')
+  })
+
+function trainingOf(day) {
+  const training = feito.training(day)
+  const full = day.split('-').reverse().join('/')
+  return training ? [`${training.title}, ${full}, ${training.finished ? 'finalizado' : 'em aberto'}`, ...feito.lines(training)].join('\n') : `Nenhuma série em ${full}.`
+}
+
+function dateOf(value) {
+  const day = String(value).trim()
+  if (!reposicao.isDay(day)) throw new Error(`“${value}” não é uma data. Use AAAA-MM-DD, como 2026-12-24.`)
+  return day
+}
 
 // Conquistas
 
@@ -609,7 +755,17 @@ function named(items, name, what, of = (item) => item.title) {
   return found[0]
 }
 
-tool('ver_financas', 'read', 'Mostra o mês em dinheiro: entradas, gastos por categoria, lançamentos, contas a vencer e metas.',
+/** Como vai o mês, em frases. */
+function going(month) {
+  const [title, amount, details] = planejar.planText(planejar.plan())
+  const past = planejar.history(month)
+  return [
+    ...(month === financas.today().slice(0, 7) ? [title ? `${title}: ${amount}. ${details}`.trim() : details, ...planejar.limitWarnings()] : []), planejar.compared(month),
+    past.length > 1 && `Gastos de cada mês: ${past.map(([name, cents]) => `${name} ${financas.moneyText(cents)}`).join(', ')}`,
+  ].filter(Boolean)
+}
+
+tool('ver_financas', 'read', 'Mostra o mês em dinheiro: entradas, gastos por categoria, quanto ainda dá para gastar por dia, a comparação com o mês anterior, lançamentos, contas a vencer e metas.',
   { mes: text('Mês, como 2026-12. Vazio é o atual'), busca: text('Palavras para filtrar os lançamentos') }, [],
   ({ mes = '', busca = '' }) => {
     const month = mes.trim() || financas.today().slice(0, 7)
@@ -619,11 +775,11 @@ tool('ver_financas', 'read', 'Mostra o mês em dinheiro: entradas, gastos por ca
     const found = financas.entries(month, busca)
     const repeats = Object.fromEntries(financas.REPEATS)
     return [`${month}: entrou ${money(total.entered)}, saiu ${money(total.spent)}, diferença ${money(total.entered - total.spent)}`,
-      ...total.categories.map(([name, cents]) => `- ${name}: ${money(cents)}`),
+      ...total.categories.map(([name, cents]) => `- ${name}: ${money(cents)}`), ...going(month),
       'Lançamentos:', lines(found.slice(0, 60).map((item) => `- [${short(item.uid)}] ${item.day}, ${item.title} (${item.category}): ${money(item.cents)}`), '- nenhum'),
       ...(found.length > 60 ? [`(e mais ${found.length - 60})`] : []),
       'Contas a vencer:', lines(financas.bills().slice(0, 60).map((item) => `- ${item.title}, ${item.due}: ${item.cents ? money(item.cents) : 'valor muda'}${item.repeats ? `, ${repeats[item.repeats].toLowerCase()}` : ''}${item.times ? `, faltam ${item.times}` : ''}`), '- nenhuma'),
-      'Metas:', lines(financas.goals().flatMap((item) => [`- ${item.name}: ${money(item.now)} de ${money(item.cents)}${item.kind === 'limit' ? ' neste mês' : ''}`,
+      'Metas:', lines(financas.goals().flatMap((item) => [`- ${item.name}: ${financas.goalText(item)}`,
         ...financas.savings(item.uid).slice(0, 5).map((saving) => `  - [${short(saving.uid)}] ${saving.day}: ${money(saving.cents, true)}${saving.note ? `, ${saving.note}` : ''}`)]), '- nenhuma')].join('\n')
   })
 
@@ -652,9 +808,10 @@ tool('marcar_conta_paga', 'money', 'Anota que uma conta foi paga. Não paga nada
   })
 
 tool('criar_meta', 'money', 'Cria uma meta: juntar um valor, ou um limite de gastos por mês.',
-  { tipo: text('O que é', 'juntar', 'limite'), valor: text('Valor em reais'), nome: text('Nome, para juntar'), categoria: text('Categoria do limite. Sem ela vale para tudo', ...financas.CATEGORIES) }, ['tipo', 'valor'],
-  async ({ tipo, valor, nome, categoria }) => {
-    await financas.saveGoal({ kind: tipo === 'juntar' ? 'save' : 'limit', cents: reais(valor), name: nome, category: categoria })
+  { tipo: text('O que é', 'juntar', 'limite'), valor: text('Valor em reais'), nome: text('Nome, para juntar'), categoria: text('Categoria do limite. Sem ela vale para tudo', ...financas.CATEGORIES), prazo: text('Para juntar: até que dia a pessoa quer ter tudo, como 2027-06-30. Vazio é sem prazo') }, ['tipo', 'valor'],
+  async ({ tipo, valor, nome, categoria, prazo = '' }) => {
+    if (tipo === 'limite' && prazo.trim()) throw new Error('Só uma meta de juntar tem prazo.')
+    await financas.saveGoal({ kind: tipo === 'juntar' ? 'save' : 'limit', cents: reais(valor), name: nome, category: categoria, due: prazo.trim() })
     return `Meta criada: ${financas.moneyText(reais(valor))}`
   })
 
@@ -780,7 +937,13 @@ tool('abrir_tela', 'add', 'Mostra uma tela do Taskfy neste celular.', { tela: te
   })
 
 export const schemas = Object.values(TOOLS).map((item) => item.schema)
+// O que a senha de Finanças fecha para a IA, mesmo com a tela aberta.
+const READS_MONEY = ['ver_financas', 'ver_patrimonio']
+const MONEY_DELETABLE = ['conta_a_pagar', 'meta', 'patrimonio', 'lancamento', 'guardado', 'movimento']
+const closed = (name, input) => (TOOLS[name]?.level === 'money' || READS_MONEY.includes(name) || (name === 'apagar' && MONEY_DELETABLE.includes(input?.tipo))) && bloqueio.on()
+
 export function levelOf(name, input) {
+  if (closed(name, input)) return 'read' // Não há o que confirmar: run recusa.
   const level = TOOLS[name]?.level ?? 'read'
   return typeof level === 'function' ? level(input ?? {}) : level
 }
@@ -795,6 +958,7 @@ function shown(value) {
 /** O que a pessoa lê sobre um pedido do agente. */
 export function explain(name, input) {
   let about = ''
+  if (closed(name, input)) return bloqueio.AI_REFUSED
   try { about = TOOLS[name]?.about?.(input) ?? '' } catch { /* O id não existe: a própria ferramenta vai dizer. */ }
   const rest = Object.entries(input ?? {}).filter(([key]) => !(about && key === 'id')).map(([key, value]) => `${key}: ${shown(value)}`)
     .sort((a, b) => a.length - b.length) // Um texto longo não esconde os campos curtos.
@@ -818,5 +982,6 @@ function check(value, schema, name) {
 export async function run(name, input) {
   if (!Object.hasOwn(TOOLS, name)) throw new Error(`Ferramenta desconhecida: ${name}.`)
   check(input, TOOLS[name].schema.input_schema, name)
+  if (closed(name, input)) throw new Error(bloqueio.AI_REFUSED)
   return TOOLS[name].run(input)
 }

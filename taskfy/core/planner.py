@@ -216,6 +216,12 @@ def place(windows: list[list[int]], minutes: int, shortest: int, best: str = "an
     return None
 
 
+def nearest(windows: list[list[int]], start: int, minutes: int, after: int = 0) -> int | None:
+    """The free place closest to a wanted time, for something that keeps its size."""
+    spots = [max(first, after, min(start, last - minutes)) for first, last in windows if max(first, after) + minutes <= last]
+    return min(spots, key=lambda spot: (abs(spot - start), spot), default=None)
+
+
 def find_place(
     windows: list[list[int]], close: list[list[int]], minutes: int, shortest: int, best: str = "any", after: int = 0
 ) -> list[int] | None:
@@ -437,15 +443,108 @@ def week_of(
     return kept + settle(old, plan(routine, here, subjects, kept), last)
 
 
+# The workouts on other dates
+
+WINDOW = 6  # Days that a missed workout waits. On the next one, the same weekday comes again.
+
+
+def _shift(day: str, days: int) -> str:
+    return (date.fromisoformat(day) + timedelta(days=days)).isoformat()
+
+
+def _rule_at(rules: list[dict], day: str) -> dict:
+    return next((item for item in reversed(rules) if item["since"] <= day), rules[0])
+
+
+def gym_moves(rules: list[dict], rows: list[dict]) -> list[list[str]]:
+    """What the dates that are different change in the streak: the excused days, the extra ones and the waived ones.
+
+    A workout moved to a free day of the same week is asked for there. When it takes the place of another, the debt is of
+    that other one, and it goes on until a free day or a workout that was let go. The number of days asked for never grows.
+    """
+    excused, waived = {item["day"] for item in rows if item["rest"]}, set()
+    extra, dismissed = set(), {item["day"] for item in rows if item["dismissed"]}
+    goes = {item["makes_up"]: item["day"] for item in rows if item["makes_up"] and item["workout"]}
+    receives = set(goes.values())
+    for origin in goes:
+        place = origin
+        for _step in range(7):  # A week has no longer chain.
+            if place not in goes or _monday(goes[place]) != _monday(origin):
+                break
+            place = goes[place]
+        rule = _rule_at(rules, place)
+        if origin in receives or not rule["makeup"]:
+            continue
+        if place != origin and date.fromisoformat(place).weekday() not in days_of(rule["weekdays"]):
+            excused.add(origin)
+            extra.add(place)
+        elif place in dismissed:
+            waived.add(origin)
+    waived |= {day for day in dismissed if day not in receives and day not in goes}
+    return [sorted(excused), sorted(extra), sorted(waived)]
+
+
+def open_workouts(today: str, usual: dict[str, object], since: dict, rows: list[dict], trained: dict[str, list], off: list[str], rules: list[dict]) -> list[list]:
+    """The workouts without a day: missed in the last days, or whose date received another one. Each with its own date.
+
+    `usual` is by weekday, `since` says from when each workout exists, and `trained` has the workouts of the sets of each
+    date. `rules` comes only when the streak follows the workouts, to know the weekdays that they had before a change.
+    """
+    first, last = _shift(today, -WINDOW), _shift(today, 6 - date.fromisoformat(today).weekday())
+    swaps = {item["day"]: item for item in rows if item["rest"] or item["workout"]}
+    dismissed = {item["day"] for item in rows if item["dismissed"]}
+    moved = [item for item in swaps.values() if item["makes_up"] and item["day"] >= first]
+    placed = {item["makes_up"] for item in moved if item["day"] >= today or item["day"] in trained}
+
+    def plan(day: str):
+        weekday = date.fromisoformat(day).weekday()
+        found = usual.get(str(weekday))
+        if found is None or day < since.get(found, ""):
+            return None
+        if rules and day < today and (day < rules[0]["since"] or weekday not in days_of(_rule_at(rules, day)["weekdays"])):
+            return None
+        return found
+
+    def current(day: str):
+        return (None if swaps[day]["rest"] else swaps[day]["workout"]) if day in swaps else plan(day)
+
+    days = {_shift(first, step) for step in range(14)}
+    days = {day for day in days if day <= last} | {day for day in swaps if day >= first} | {item["makes_up"] for item in moved}
+    free = {day: list(trained[day]) for day in sorted(trained) if first <= day <= today and current(day) is None}
+    found = []
+    for day in sorted(days):
+        if day in placed or day in dismissed or day in off:
+            continue
+        own, now = plan(day), current(day)
+        if day in swaps and own is not None and own != now:
+            lost = None if own in trained.get(day, []) else own
+        elif day in swaps and swaps[day]["makes_up"]:
+            continue  # It is told by the date that it came from.
+        else:
+            lost = now if day < today and day not in trained else None
+        if lost is None:
+            continue
+        # Done on a day without a workout, it is no longer missing.
+        done = next((other for other in free if lost in free[other] and _shift(day, -WINDOW) <= other <= _shift(day, WINDOW)), None)
+        if done:
+            del free[done]
+        else:
+            found.append([day, lost])
+    return found
+
+
 # The fire
 
 
-def streak(rules: list[dict], done: list[str], excused: list[str], extra: list[str], calendar: list[dict]) -> dict:
+def streak(
+    rules: list[dict], done: list[str], excused: list[str], extra: list[str], calendar: list[dict], waived: list[str] = (), reserved: int = 0
+) -> dict:
     """How many days in a row. `calendar` goes from the first rule until today, with date, weekday and week.
 
     A day that the rule does not ask for never breaks it, and one studied anyway counts. `excused` are the days that
     were moved or paused, and `extra` the ones that received something moved. Rules are in the order of their dates.
     With `makeup`, something done on a day that was not asked for covers a miss of the same week, before or after it.
+    A miss in `waived` will not be covered, and `reserved` days still to come are already taken by something moved.
     """
     count = best = index = owed = 0
     misses: dict[str, int] = {}
@@ -466,7 +565,7 @@ def streak(rules: list[dict], done: list[str], excused: list[str], extra: list[s
     if calendar:
         now, (rule, planned) = calendar[-1], asked[-1]
         room = sum(day not in days_of(rule["weekdays"]) for day in range(now["weekday"] + 1, 7))
-        room += not planned and now["date"] not in done
+        room += (not planned and now["date"] not in done) - reserved
     for position, day in enumerate(calendar):
         rule, planned = asked[position]
         week = day["week"]
@@ -480,7 +579,7 @@ def streak(rules: list[dict], done: list[str], excused: list[str], extra: list[s
         elif count and rule["makeup"] and spare.get(week, 0):
             spare[week] -= 1
             state = "made"
-        elif count and rule["makeup"] and week == calendar[-1]["week"] and owed < room:
+        elif count and rule["makeup"] and week == calendar[-1]["week"] and owed < room and day["date"] not in waived:
             owed += 1
             state = "owed"
         elif count and misses.get(week, 0) < rule["grace"]:

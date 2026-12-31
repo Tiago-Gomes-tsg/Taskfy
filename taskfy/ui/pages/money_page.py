@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from datetime import date
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QProgressBar, QWidget
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QProgressBar, QWidget
 
 from taskfy.core.errors import TaskfyError, ValidationError
 from taskfy.core.models.entities import MoneyBill, MoneyEntry, MoneyGoal, MoneySaving
@@ -15,19 +15,23 @@ from taskfy.core.services.money_service import (
     Imported,
     Progress,
     categories,
+    goal_text,
     money_text,
+    plan_text,
 )
 from taskfy.core.statement import (
     LARGEST_FILE,
     LONGEST_TITLE,
     Statement,
     parse_cents,
+    parse_day,
     read_statement,
 )
 from taskfy.core.time_utils import format_day, local_today
-from taskfy.ui.components.chart_widgets import BarList
+from taskfy.ui.components.chart_widgets import BarList, DayBars
 from taskfy.ui.components.empty_state import EmptyState
-from taskfy.ui.components.form_dialog import Field, open_form
+from taskfy.ui.components.form_dialog import Field, FormDialog, open_form
+from taskfy.ui.components.modal_overlay import ModalOverlay
 from taskfy.ui.components.stat_card import StatCard
 from taskfy.ui.components.widgets import (
     ElidedLabel,
@@ -43,7 +47,8 @@ from taskfy.ui.components.widgets import (
     tab_bar,
     toast,
 )
-from taskfy.ui.pages.worth_panel import ALREADY, WorthPanel, line_row, saving_text
+from taskfy.ui.dialogs.confirm_dialog import ConfirmDialog
+from taskfy.ui.pages.worth_panel import ALREADY, WorthPanel, line_row, month_text, saving_text
 from taskfy.ui.utils.file_picker import pick_files
 from taskfy.ui.utils.outside import plain_tip
 
@@ -52,6 +57,8 @@ MONTHS = (
     "Dezembro",
 )  # fmt: skip
 SHOWN = 40
+IDLE = 5 * 60 * 1000  # Without a touch for this long, a password closes the page again.
+TOUCHES = (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel)
 LAST_SAVINGS = 3
 NOT_SAID = 0  # Where the money of a goal is.
 GUESS = ""
@@ -65,6 +72,8 @@ class MoneyPage(QWidget):
         super().__init__(parent)
         self.services = services
         self.money = services.money_service
+        self.lock = services.money_lock
+        self.code_form: FormDialog | None = None
         self.worth = WorthPanel(self)
         self.opened: set[int] = set()  # Goals that show all of their history.
         self.view = "month"
@@ -77,7 +86,12 @@ class MoneyPage(QWidget):
             ],
             self.open_view,
         )
-        root = page_layout(self, "Finanças", *self.tabs.values())
+        self.lock_button = button("", self.set_lock, "lock", tooltip="Bloqueio com senha")
+        root = page_layout(self, "Finanças", *self.tabs.values(), self.lock_button)
+        self.idle = QTimer(self)
+        self.idle.setSingleShot(True)
+        self.idle.setInterval(IDLE)
+        self.idle.timeout.connect(self.close_again)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Buscar neste mês")
         self.search.setAccessibleName("Buscar lançamentos deste mês")
@@ -100,6 +114,12 @@ class MoneyPage(QWidget):
             )
         )  # fmt: skip
         root.addWidget(self.month_bar)
+        self.typed = QLineEdit()
+        self.typed.setPlaceholderText("Lançar rápido: almoço 25,90 ontem")
+        self.typed.setAccessibleName("Lançar rápido, com o que foi, quanto e, se quiser, o dia")
+        self.typed.setMaxLength(LONGEST_TITLE)
+        self.typed.returnPressed.connect(self.save_typed)
+        root.addWidget(self.typed)
         self.scroll, self.content = scroll_column()
         self.content.setSpacing(12)
         root.addWidget(self.scroll, 1)
@@ -111,14 +131,141 @@ class MoneyPage(QWidget):
 
     def refresh(self) -> None:
         check_tab(self.tabs, self.view)
-        self.month_bar.setVisible(self.view == "month")
+        shown = self.lock.is_open()
+        for item in (*self.tabs.values(), self.lock_button):
+            item.setVisible(shown)
+        self.month_bar.setVisible(shown and self.view == "month")
+        self.typed.setVisible(shown and self.view == "month")
+        self._watch(shown and self.lock.on())
         place = self.scroll.verticalScrollBar().value()
         clear_layout(self.content)
+        if not shown:
+            self._draw_locked()
+            return
         {
             "month": self._draw_month, "bills": self._draw_bills, "goals": self._draw_goals, "worth": self.worth.draw,
         }[self.view]()  # fmt: skip
         self.content.addStretch(1)
         QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(place))
+
+    # The password
+
+    def _watch(self, on: bool) -> None:
+        """Count the time without a touch, only while there is something open to close."""
+        if on == self.idle.isActive():
+            return
+        app = QApplication.instance()
+        if on:
+            app.installEventFilter(self)
+            self.idle.start()
+        else:
+            app.removeEventFilter(self)
+            self.idle.stop()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if event.type() in TOUCHES:
+            self.idle.start()
+        return super().eventFilter(watched, event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        if self.idle.isActive():
+            self.close_again()
+
+    def close_again(self) -> None:
+        self.lock.close()
+        self.search.clear()
+        self.typed.clear()
+        for overlay in self.window().findChildren(ModalOverlay):  # A form shows amounts too.
+            if isinstance(overlay.content, FormDialog | ConfirmDialog) and overlay.content is not self.code_form:
+                overlay.close()
+        self.refresh()
+
+    def _draw_locked(self) -> None:
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password.setPlaceholderText("Senha")
+        self.password.setAccessibleName("Senha de Finanças")
+        self.password.setMaximumWidth(320)
+        self.password.returnPressed.connect(self.unlock)
+        buttons = row(
+            button("Abrir", self.unlock, "check", primary=True), button("Esqueci a senha", self.recover), 1
+        )
+        text = label("Digite a senha que você criou. Ela fecha de novo ao sair daqui ou depois de 5 minutos parado.")
+        self.content.addWidget(card("Finanças está bloqueada", text, self.password, buttons)[0])
+        self.content.addStretch(1)
+        QTimer.singleShot(0, self.password, self.password.setFocus)
+
+    def unlock(self) -> None:
+        try:
+            self.lock.open(self.password.text())
+        except TaskfyError as exc:
+            self.password.clear()
+            toast(self, str(exc))
+            return
+        self.refresh()
+
+    def recover(self) -> None:
+        def save(values: dict) -> None:
+            self.lock.recover(values["code"])
+            self.saved()
+            toast(self, "Bloqueio desligado. Se quiser, crie outra senha no cadeado.")
+
+        note = "Digite o código que apareceu quando você criou a senha. Ele desliga o bloqueio, e nada se apaga."
+        fields = [Field("about", "", note, "note"), Field("code", "Código de recuperação", limit=40)]
+        open_form(self, "Esqueci a senha", fields, save, "Desligar o bloqueio")
+
+    def set_lock(self) -> None:
+        if self.lock.on():
+            self._change_lock()
+            return
+
+        def save(values: dict) -> None:
+            self._show_code(self.lock.turn_on(values["password"], values["again"]))
+
+        note = (
+            "Com senha, só você abre Finanças, aqui e nos seus outros aparelhos. "
+            "A Irmã Olho deixa de ver e de lançar, e o resumo do dia não diz o nome das contas."
+        )
+        fields = [
+            Field("about", "", note, "note"),
+            Field("password", "Senha nova", "", "secret", 64),
+            Field("again", "Repita a senha", "", "secret", 64),
+        ]
+        open_form(self, "Bloquear Finanças", fields, save, "Ligar bloqueio")
+
+    def _change_lock(self) -> None:
+        def save(values: dict) -> None:
+            if values["what"] == "off":
+                self.lock.turn_off(values["current"])
+                self.saved()
+                toast(self, "Bloqueio desligado.")
+            else:
+                self._show_code(self.lock.change(values["current"], values["password"], values["again"]))
+
+        choices = (("Trocar a senha", "change"), ("Desligar o bloqueio", "off"))
+        fields = [
+            Field("what", "O que fazer", "change", "choice", options=choices),
+            Field("current", "Senha atual", "", "secret", 64),
+            Field("password", "Senha nova", "", "secret", 64, "Só para trocar"),
+            Field("again", "Repita a senha nova", "", "secret", 64, "Só para trocar"),
+        ]
+        open_form(self, "Bloqueio de Finanças", fields, save)
+
+    def _show_code(self, code: str) -> None:
+        self.saved()
+        note = (
+            "Anote fora do Taskfy: é o único jeito de abrir Finanças se você esquecer a senha. "
+            "Ele não aparece outra vez."
+        )
+        fields = [Field("about", "", note, "note"), Field("code", "Código de recuperação", code)]
+
+        def show() -> None:
+            form = open_form(self, "Guarde este código", fields, lambda _values: None, "Já guardei")
+            form.inputs["code"].setReadOnly(True)
+            self.code_form = form  # It is shown only once, and the person may have gone to write it down.
+
+        QTimer.singleShot(0, self, show)  # After the form of the password closes.
 
     def saved(self) -> None:
         self.refresh()
@@ -167,7 +314,9 @@ class MoneyPage(QWidget):
                 self.import_statement,
             )
             return
-        total = self.money.month(month)
+        total, current = self.money.month(month), month == local_today().isoformat()[:7]
+        if current:
+            self.content.addWidget(self._plan_card())
         cards = [
             StatCard("Entrou", money_text(total.entered)),
             StatCard("Saiu", money_text(total.spent)),
@@ -175,9 +324,23 @@ class MoneyPage(QWidget):
         ]
         self.content.addLayout(_even(cards))
         if total.categories:
+            limits = {item.goal.category: item.goal.cents for item in self.money.goals() if item.goal.kind == "limit"}
             bars = BarList("Gastos do mês por categoria")
-            bars.set_rows([(name, cents, money_text(cents)) for name, cents in total.categories])
+            bars.set_rows([
+                (name, cents, money_text(cents) + (f" de {money_text(limits[name])}" if current and name in limits else ""))
+                for name, cents in total.categories
+            ])  # fmt: skip
             self.content.addWidget(card("Para onde foi", bars)[0])
+        compared, history = self.money.compared(month), self.money.history(month)
+        if compared or len(history) > 1:
+            frame, layout = card("Nos últimos meses")
+            if compared:
+                layout.addWidget(label(compared, ""))
+            if len(history) > 1:
+                chart = DayBars("Gastos de cada mês")
+                chart.set_rows([(month_text(name), cents, money_text(cents)) for name, cents in history])
+                layout.addWidget(chart)
+            self.content.addWidget(frame)
         found = self.money.entries(month, self.search.text())
         frame, layout = card("Lançamentos")
         for item in found[: self.shown]:
@@ -187,6 +350,32 @@ class MoneyPage(QWidget):
         if len(found) > self.shown:
             layout.addWidget(button(f"Mostrar mais ({len(found) - self.shown})", self._more))
         self.content.addWidget(frame)
+
+    def _plan_card(self) -> QWidget:
+        title, amount, details = plan_text(self.money.plan())
+        frame, layout = card()
+        if title:
+            layout.addWidget(label(title, "StatTitle", wrap=False))
+            layout.addWidget(ElidedLabel(amount, "StatValue"))
+        if details:
+            layout.addWidget(label(details))
+        for text in self.money.limit_warnings():
+            layout.addWidget(label(text, ""))
+        return frame
+
+    def save_typed(self) -> None:
+        if not self.typed.text().strip():
+            return
+        try:
+            entry = self.money.save_typed(self.typed.text())
+        except TaskfyError as exc:
+            toast(self, str(exc))
+            return
+        self.typed.clear()
+        self.month = "" if entry.day[:7] == local_today().isoformat()[:7] else entry.day[:7]
+        self.saved()
+        day = format_day(date.fromisoformat(entry.day))
+        toast(self, f"Lançado: {entry.title}, {money_text(entry.cents, plus=True)}, {entry.category}, {day}.")
 
     def _more(self) -> None:
         self.shown += 100
@@ -294,7 +483,7 @@ class MoneyPage(QWidget):
                 self.edit_bill,
             )
             return
-        total = sum(bill.cents for bill in bills if bill.due[:7] <= local_today().isoformat()[:7])
+        total, _unknown = self.money.to_pay()
         text = f"A pagar até o fim do mês: {money_text(total)}" if total else ""
         self.content.addLayout(
             row(label(text, wrap=False), 1, button("Nova conta", self.edit_bill, "plus", primary=True))
@@ -445,15 +634,17 @@ class MoneyPage(QWidget):
         def save(values: dict) -> None:
             self.money.save_goal(
                 goal.kind if goal else values["kind"], abs(parse_cents(values["amount"])), values.get("name", ""),
-                values.get("category", ""), goal and goal.id,
+                values.get("category", ""), goal and goal.id, _deadline(values.get("due", "")),
             )  # fmt: skip
             self.saved()
 
         amount = Field("amount", "Valor", goal.cents if goal else 0, "money", hint="Ex.: R$ 1.500,00")
         name = Field("name", "Nome", goal.name if goal else "", limit=60, hint="Para juntar. Ex.: Viagem")
         limit = _category_field(goal.category if goal else "", ("Tudo o que gasto", ""), title="Categoria do limite")
+        due = "/".join(reversed(goal.due.split("-"))) if goal else ""
+        due = Field("due", "Prazo", due, limit=10, hint="Para juntar. Ex.: 30/06/2027, ou vazio")
         kind = Field("kind", "Tipo", "save", "choice", options=tuple((text, key) for key, text in GOALS.items()))
-        fields = [kind, amount, name, limit] if not goal else [name, amount] if goal.kind == "save" else [amount, limit]
+        fields = [kind, amount, name, due, limit] if not goal else [name, amount, due] if goal.kind == "save" else [amount, limit]
         open_form(self, "Editar meta" if goal else "Nova meta", fields, save)
 
     def put(self, goal: MoneyGoal, item: MoneySaving | None = None, out: bool = False) -> None:
@@ -510,13 +701,10 @@ def _even(widgets: list[QWidget]) -> QHBoxLayout:
     return layout
 
 
-def goal_text(item: Progress) -> str:
-    share = round(item.cents * 100 / item.goal.cents)
-    text = f"{money_text(item.cents)} de {money_text(item.goal.cents)}, {share}%"
-    left = item.goal.cents - item.cents
-    if item.goal.kind == "save":
-        return f"{text}. " + (f"Faltam {money_text(left)}." if left > 0 else "Você chegou lá.")
-    return f"{text} neste mês. " + (f"Ainda cabem {money_text(left)}." if left >= 0 else f"Passou {money_text(-left)}.")
+def _deadline(text: str) -> str:
+    if text.strip() and not parse_day(text):
+        raise ValidationError("Escreva o prazo como 30/06/2027, ou deixe vazio.")
+    return parse_day(text)
 
 
 def imported_text(result: Imported) -> str:

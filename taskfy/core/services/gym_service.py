@@ -4,14 +4,16 @@ import base64
 import binascii
 import json
 import re
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from functools import cache
+from itertools import groupby
 from pathlib import Path
 
 from taskfy.app.config import project_root
 from taskfy.core.errors import NotFoundError, ValidationError
-from taskfy.core.models.entities import GymExercise, GymItem, GymSet, GymWorkout
+from taskfy.core.models.entities import GymDay, GymEnd, GymExercise, GymItem, GymSet, GymWorkout
 from taskfy.core.repositories.gym_repository import GymRepository
 from taskfy.core.services.achievement_service import (
     Achievement,
@@ -41,7 +43,20 @@ LATER = {
     )),
 }  # fmt: skip
 KINDS = {"weight": "Carga e repetições", "reps": "Só repetições", "time": "Tempo"}
+# How a weight is told. Without a choice it is only a number: nothing is said about it, and it counts once.
+ASSIST = "assist"
+COUNTS = {
+    "total": "Peso total", "side": "Peso de cada lado", "body": "Peso do corpo, com carga extra", ASSIST: "Ajuda da máquina",
+    "": "Não informado",
+}  # fmt: skip
+COUNTS_HELP = {
+    "total": "Barra ou máquina: o número é tudo o que você levanta", "side": "Halteres, ou um braço ou perna por vez: conta duas vezes no volume",
+    "body": "Barra fixa ou paralelas: anote só a carga extra", ASSIST: "Máquina que ajuda na barra fixa ou nas paralelas: menos ajuda é melhor",
+}  # fmt: skip
+UNTOLD = "-"  # In a set or load: it was written before the person said how.
 MAX_WEIGHT = 1000
+MAX_DROPS = 9
+Drops = Sequence[tuple[float, int]]
 MAX_REPS = {"weight": 1000, "reps": 1000, "time": 6 * 3600}
 STEP = 2.5  # The usual next load, in kilos.
 MOST = {"cardio": 300, "minutes": 600, "calories": 5000}  # Of what a workout plans.
@@ -76,9 +91,10 @@ class Day:
 
     day: date
     sets: list[GymSet]
-    best: float  # Greatest load, or most repetitions or seconds.
+    best: float  # Greatest load, or most repetitions or seconds. Of `same`.
     volume: float
     estimate: float  # Greatest load for a single repetition, by Epley. 0 when it cannot be told.
+    same: list[GymSet]  # The ones whose weight is told as the exercise tells it now: the others do not compare.
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +104,7 @@ class Best:
     day: date
     value: float
     moment: str
+    counted: str = ""  # How the weight was told.
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,15 +121,16 @@ class GymService:
     def __init__(self, gym: GymRepository, achievements: AchievementService):
         self.gym = gym
         self.achievements = achievements
+        self.followed = None  # Told of each set done or removed by the person. See workout_tasks.py.
         achievements.add_source("gym", self.earned, self.undo)
         for key, title, unit, value, kind in (
             ("gym.load", "Carga", "kg", self._record, "weight"),
             ("gym.reps", "Repetições em uma série", "", self._record, "reps"),
             ("gym.days", "Dias treinados", "dias", lambda _name: len({local_day(item.done_at) for item in gym.sets()}), ""),
             ("gym.sets", "Séries feitas", "séries", lambda _name: len(gym.sets()), ""),
-            ("gym.volume", "Peso levantado, carga × repetições", "kg", lambda _name: _lifted(gym.sets()), ""),
+            ("gym.volume", "Peso levantado, carga × repetições", "kg", lambda _name: lifted(gym.sets()), ""),
         ):
-            subjects = (lambda k=kind: [item.name for item in self.exercises() if item.kind == k]) if kind else None
+            subjects = (lambda k=kind: [item.name for item in self.exercises() if item.kind == k and item.counts != ASSIST]) if kind else None
             achievements.add_measure(Measure(key, "gym", title, unit, value, subjects))
 
     # Exercises
@@ -291,60 +309,104 @@ class GymService:
     def remove_item(self, item_id: int) -> None:
         self.gym.delete_item(item_id)
 
+    def usual_workout(self, day: date) -> GymWorkout | None:
+        """The one of the weekday, without looking at what changed on the date."""
+        return next((item for item in self.workouts() if day.weekday() in item.days), None)
+
+    def swap_of(self, day: date) -> GymDay | None:
+        """What takes the place of the usual workout on this date. See workout_days.py."""
+        return next((item for item in self.gym.days() if item.day == day.isoformat() and (item.rest or item.workout_id)), None)
+
     def workout_for(self, day: date | None = None) -> GymWorkout | None:
-        weekday = (day or local_today()).weekday()
-        return next((item for item in self.workouts() if weekday in item.days), None)
+        day = day or local_today()
+        if swap := self.swap_of(day):
+            return next((item for item in self.workouts() if item.id == swap.workout_id), None)
+        return self.usual_workout(day)
 
     # Doing it
 
-    def log(self, exercise_id: int, reps: int, weight: float = 0, workout_id: int | None = None) -> int:
-        kind = self.exercise(exercise_id).kind
+    def log(self, exercise_id: int, reps: int, weight: float = 0, workout_id: int | None = None, drops: Drops = ()) -> int:
+        """`drops` has the weight and the repetitions of each part done after lowering the weight, without resting."""
+        set_id = self.record(exercise_id, reps, weight, workout_id, drops)
+        if self.followed:
+            self.followed(exercise_id, workout_id)
+        return set_id
+
+    def record(self, exercise_id: int, reps: int, weight: float = 0, workout_id: int | None = None, drops: Drops = ()) -> int:
+        exercise = self.exercise(exercise_id)
         return self.gym.save_set(
             None,
             exercise_id=exercise_id,
             workout_id=workout_id,
             done_at=utc_now_iso(),
-            **_result(kind, reps, weight),
+            **_result(exercise.kind, reps, weight),
+            drops=_drops(exercise.kind, exercise.counts, weight, drops),
         )
 
-    def change_set(self, item: GymSet, reps: int, weight: float = 0) -> None:
-        self.gym.save_set(item.id, **_result(self.exercise(item.exercise_id).kind, reps, weight))
+    def change_set(self, item: GymSet, reps: int, weight: float = 0, drops: Drops | None = None) -> None:
+        """The parts after lowering the weight stay as they were when they are not told."""
+        kind = self.exercise(item.exercise_id).kind
+        drops = item.parts[1:] if drops is None else drops
+        self.gym.save_set(item.id, **_result(kind, reps, weight), drops=_drops(kind, item.counted, weight, drops))
 
     def remove_set(self, set_id: int) -> None:
+        item = next((one for sets in self.today().values() for one in sets if one.id == set_id), None)
         self.gym.delete_set(set_id)
+        if item and self.followed:
+            self.followed(item.exercise_id, item.workout_id, removed=True)
 
     def today(self) -> dict[int, list[GymSet]]:
         """The sets of today, by exercise."""
+        return self.sets_on(local_today())
+
+    def sets_on(self, day: date) -> dict[int, list[GymSet]]:
         found: dict[int, list[GymSet]] = {}
-        for item in self.gym.sets_since(_start_of(local_today())):
-            found.setdefault(item.exercise_id, []).append(item)
+        for item in self.gym.sets_since(_start_of(day)):
+            if local_day(item.done_at) == day:
+                found.setdefault(item.exercise_id, []).append(item)
         return found
+
+    def end_of(self, day: date) -> GymEnd | None:
+        """The person said that the training of this date was over. See workout_end.py. Without a set there is no training."""
+        found = next((item for item in self.gym.ends() if item.day == day.isoformat()), None)
+        return found if found and self.sets_on(day) else None
+
+    def records_on(self, day: date) -> list[Achievement]:
+        return [item for item, _exercise, best in self.records() if best.day == day]
 
     def last_time(self, exercise_id: int, before: date | None = None) -> Day | None:
         """The previous day of this exercise, which is what the person wants to beat."""
         limit = before or local_today()
         return next((item for item in reversed(self.history(exercise_id)) if item.day < limit), None)
 
+    def last_same(self, exercise_id: int) -> Day | None:
+        """The previous day with the weight told as now."""
+        return next((item for item in reversed(self.history(exercise_id)) if item.day < local_today() and item.same), None)
+
     def guess(self, exercise_id: int, plan_reps: int = 0) -> tuple[float, int]:
         """Load and repetitions to start the next set with."""
-        if done := self.today().get(exercise_id):
+        exercise = self.exercise(exercise_id)
+        way = exercise.counts if exercise.kind == "weight" else ""
+        if done := [item for item in self.today().get(exercise_id, []) if item.counted == way or exercise.kind != "weight"]:
             return done[-1].weight, done[-1].reps
-        last = self.last_time(exercise_id)
-        weight, reps = (last.sets[0].weight, last.sets[0].reps) if last else (0, plan_reps)
-        loads = self.gym.loads(exercise_id)
+        last = self.last_same(exercise_id)
+        weight, reps = (last.same[0].weight, last.same[0].reps) if last else (0, plan_reps)
+        loads = [item for item in self.gym.loads(exercise_id) if item.counted == way]
         if loads and (not last or loads[-1].day > last.day.isoformat()):
             weight = loads[-1].weight
         return weight, reps
 
     def suggestion(self, item: GymItem) -> float | None:
-        """A greater load, when everything that was planned was done the last time. In a range, up to its end."""
-        last = self.last_time(item.exercise_id)
-        if not last or self.exercise(item.exercise_id).kind != "weight" or not last.best:
+        """A greater load, or less help, when all that was planned was done the last time. In a range, up to its end."""
+        exercise, last = self.exercise(item.exercise_id), self.last_same(item.exercise_id)
+        if not last or exercise.kind != "weight" or (not last.best and exercise.counts != "body"):
             return None
-        full = [done for done in last.sets if done.weight == last.best and done.reps >= (item.reps_max or item.reps)]
-        if len(full) < item.sets or last.best + STEP > MAX_WEIGHT or self.guess(item.exercise_id)[0] > last.best:
+        full = [done for done in last.same if done.weight == last.best and done.reps >= (item.reps_max or item.reps)]
+        if len(full) < item.sets or _beats(self.guess(item.exercise_id)[0], last.best, exercise.counts):
             return None
-        return last.best + STEP
+        if exercise.counts == ASSIST:
+            return max(0, last.best - STEP)
+        return last.best + STEP if last.best + STEP <= MAX_WEIGHT else None
 
     # Loads
 
@@ -356,52 +418,108 @@ class GymService:
         if not weight:
             raise ValidationError("Informe a carga.")
         now = next((item for item in self.gym.loads(exercise_id) if item.day == today), None)
-        self.gym.save_load(now.id if now else None, exercise_id=exercise_id, day=today, weight=weight)
+        self.gym.save_load(now.id if now else None, exercise_id=exercise_id, day=today, weight=weight, counts="")
+
+    def set_counts(self, exercise_id: int, counts: str, earlier: bool | None = None) -> None:
+        """How the weight of an exercise is told. No number changes.
+
+        `earlier` says that what is already written was told this way too. Without it, the first choice also holds for
+        the past, and a later one only from now on.
+        """
+        exercise = self.exercise(exercise_id)
+        if exercise.kind != "weight":
+            raise ValidationError(f"{exercise.name} não usa carga.")
+        if counts not in COUNTS:
+            raise ValidationError("Escolha como o peso é contado.")
+        if earlier is None:
+            earlier = not exercise.counts or exercise.counts == counts and not self._told_apart(exercise)
+        if earlier:
+            self.gym.mark_weights(exercise_id, "", only_loose=False)
+        elif counts != exercise.counts:
+            self.gym.mark_weights(exercise_id, exercise.counts or UNTOLD, only_loose=True)
+        self.gym.save_exercise(exercise_id, counts=counts)
+
+    def _told_apart(self, exercise: GymExercise) -> bool:
+        return any(item.counts for item in [*self.gym.sets(exercise.id), *self.gym.loads(exercise.id)])
+
+    def has_weights(self, exercise_id: int) -> bool:
+        """Something was already written, so changing how it is told asks about the past."""
+        return self._used(exercise_id)
+
+    def untold(self) -> list[tuple[GymExercise, str]]:
+        """Exercises that do not say how the weight is told, with what the name suggests, for the person to check."""
+        return [(item, counts_by_name(item.name)) for item in self.exercises() if item.kind == "weight" and not item.counts]
+
+    def _bests_by_way(self) -> dict[int, dict[str, list[Best]]]:
+        """The best of each day, by exercise and by how the weight is told: they are never compared with each other."""
+        kinds = {item.id: item.kind for item in self.gym.exercises()}
+        found: dict[int, dict[str, dict[date, Best]]] = {}
+
+        def see(exercise_id: int, way: str, best: Best) -> None:
+            days = found.setdefault(exercise_id, {}).setdefault(way, {})
+            if best.day not in days or _beats(best.value, days[best.day].value, way):
+                days[best.day] = best
+
+        for item in self.gym.sets():
+            if day := local_day(item.done_at):
+                weighs = kinds[item.exercise_id] == "weight"
+                way = item.counted if weighs else ""
+                see(item.exercise_id, way, Best(day, item.weight if weighs else item.reps, item.done_at, way))
+        for item in self.gym.loads():
+            day = date.fromisoformat(item.day)
+            # Only the day matters when it was written later than that.
+            moment = item.created_at if local_day(item.created_at) == day else _start_of(day)
+            see(item.exercise_id, item.counted, Best(day, item.weight, moment, item.counted))
+        return {key: {way: [days[day] for day in sorted(days)] for way, days in ways.items()} for key, ways in found.items()}
 
     def bests(self) -> dict[int, list[Best]]:
-        """The best of each day, by exercise, from the oldest to the newest."""
-        kinds = {item.id: item.kind for item in self.gym.exercises()}
-        found: dict[int, dict[date, Best]] = {key: {} for key in kinds}
-        for item in self.gym.sets():
-            day = local_day(item.done_at)
-            value = item.weight if kinds[item.exercise_id] == "weight" else item.reps
-            days = found[item.exercise_id]
-            if day and (day not in days or value > days[day].value):
-                days[day] = Best(day, value, item.done_at)
-        for item in self.gym.loads():
-            day, days = date.fromisoformat(item.day), found[item.exercise_id]
-            if day not in days or item.weight > days[day].value:
-                # Only the day matters when it was written later than that.
-                moment = item.created_at if local_day(item.created_at) == day else _start_of(day)
-                days[day] = Best(day, item.weight, moment)
-        return {key: [days[day] for day in sorted(days)] for key, days in found.items() if days}
+        """The best of each day, by exercise, from the oldest to the newest.
+
+        Only the weights told as the exercise tells them now, or as in the last time when there is none yet.
+        """
+        exercises, found = {item.id: item for item in self.gym.exercises()}, {}
+        for key, ways in self._bests_by_way().items():
+            found[key] = ways.get(exercises[key].counts) or max(ways.values(), key=lambda days: days[-1].moment)
+        return found
 
     def _record(self, name: str) -> float:
         found = next((item for item in self.gym.exercises() if fold(item.name) == fold(name)), None)
-        return max((item.value for item in self.bests().get(found.id, [])), default=0) if found else 0
+        if not found or found.counts == ASSIST:
+            return 0
+        return max((item.value for item in self._bests_by_way().get(found.id, {}).get(found.counts, [])), default=0)
 
     # Achievements
 
+    def records(self) -> list[tuple[Achievement, GymExercise, Best]]:
+        """Each day in which an exercise passed its record."""
+        exercises, found, marks = {item.id: item for item in self.gym.exercises()}, [], set()
+        for exercise_id, ways in self._bests_by_way().items():
+            for days in sorted(ways.values(), key=lambda item: item[0].moment):
+                record = before = days[0].value
+                for best in days[1:]:
+                    if _beats(best.value, record, best.counted):
+                        item = _new_record(exercises[exercise_id], best, record, before)
+                        if item.mark in marks:  # Two ways in the same day.
+                            item = replace(item, mark=f"{item.mark}.{best.counted}")
+                        marks.add(item.mark)
+                        found.append((item, exercises[exercise_id], best))
+                        record = best.value
+                    before = best.value
+        return found
+
     def earned(self) -> list[Achievement]:
         """Each day in which an exercise passed its record, and the round numbers of training."""
-        exercises, found = {item.id: item for item in self.gym.exercises()}, []
-        for exercise_id, days in self.bests().items():
-            exercise, record, before = exercises[exercise_id], days[0].value, days[0].value
-            for best in days[1:]:
-                if best.value > record:
-                    found.append(_new_record(exercise, best, record, before))
-                    record = best.value
-                before = best.value
+        found = [item for item, _exercise, _best in self.records()]
         sets = self.gym.sets()
-        days, lifted, steps, loads = set(), 0.0, list(TRAINED), list(LIFTED)
+        days, total, steps, loads = set(), 0.0, list(TRAINED), list(LIFTED)
         for item in sets:
             days.add(local_day(item.done_at))
-            lifted += item.weight * item.reps
+            total += lifted([item])
             if steps and len(days) >= steps[0]:
                 count = steps.pop(0)
                 title = "Primeiro treino" if count == 1 else f"{number_text(count)} treinos"
                 found.append(Achievement(f"gym.days.{count}", "gym", title, "Dias diferentes com séries feitas", item.done_at))
-            while loads and lifted >= loads[0] * 1000:
+            while loads and total >= loads[0] * 1000:
                 count = loads.pop(0)
                 title = f"{number_text(count)} tonelada{'s' if count > 1 else ''}"
                 found.append(Achievement(f"gym.lifted.{count}", "gym", title, "Peso levantado, somando todas as séries", item.done_at))
@@ -409,17 +527,19 @@ class GymService:
 
     def undo(self, item: Achievement, value: float | None = None) -> None:
         """Correct what made a record: every set and load of that day with the wrong value gets the right one."""
-        _gym, _record, key, day = item.mark.split(".")
-        exercise, day = self.exercise(int(key)), date.fromisoformat(day)
-        wrong = next((best.value for best in self.bests().get(exercise.id, []) if best.day == day), None)
+        found = next(((exercise, best) for known, exercise, best in self.records() if known.mark == item.mark), None)
+        if not found:
+            return
+        exercise, best = found
         value = item.fix.value if value is None else value
         weighs = exercise.kind == "weight"
         right = _result(exercise.kind, 1 if weighs else int(value), value if weighs else 0)
         for done in self.gym.sets(exercise.id):
-            if local_day(done.done_at) == day and (done.weight if weighs else done.reps) == wrong:
+            mine = done.weight == best.value and done.counted == best.counted if weighs else done.reps == best.value
+            if mine and local_day(done.done_at) == best.day:
                 self.gym.save_set(done.id, **({"weight": right["weight"]} if weighs else {"reps": right["reps"]}))
         for load in self.gym.loads(exercise.id):
-            if weighs and load.day == day.isoformat() and load.weight == wrong:
+            if weighs and load.day == best.day.isoformat() and load.weight == best.value and load.counted == best.counted:
                 if right["weight"] and right["weight"] != item.fix.value:
                     self.gym.save_load(load.id, weight=right["weight"])
                 else:
@@ -428,11 +548,11 @@ class GymService:
     # Progress
 
     def history(self, exercise_id: int) -> list[Day]:
-        kind, by_day = self.exercise(exercise_id).kind, {}
+        exercise, by_day = self.exercise(exercise_id), {}
         for item in self.gym.sets(exercise_id):
             if day := local_day(item.done_at):
                 by_day.setdefault(day, []).append(item)
-        return [_day(day, kind, sets) for day, sets in sorted(by_day.items())]
+        return [_day(day, exercise, sets) for day, sets in sorted(by_day.items())]
 
     def week(self) -> Week:
         """From Monday until now."""
@@ -443,8 +563,7 @@ class GymService:
         for item in done:
             exercise = exercises[item.exercise_id]
             muscles[exercise.muscle] = muscles.get(exercise.muscle, 0) + 1
-            if exercise.kind == "weight":
-                volume += item.weight * item.reps
+            volume += lifted([item])
         ordered = sorted(muscles.items(), key=lambda pair: (-pair[1], pair[0]))
         return Week(len({local_day(item.done_at) for item in done}), len(done), volume, ordered)
 
@@ -453,22 +572,31 @@ def _new_record(exercise: GymExercise, best: Best, record: float, before: float)
     weighs = exercise.kind == "weight"
 
     def text(value: float) -> str:
-        return weight_text(value) if weighs else set_text(exercise.kind, 0, int(value))
+        return weight_text(value, best.counted) if weighs else set_text(exercise.kind, 0, int(value))
 
+    change = abs(best.value - record)
+    more = f"{weight_text(change) if weighs else text(change)} {'a menos que o' if best.counted == ASSIST else 'acima do'}"
     label = {"weight": "Carga certa", "reps": "Repetições certas", "time": "Tempo certo, em segundos"}[exercise.kind]
     return Achievement(
         mark=f"gym.record.{exercise.id}.{best.day.isoformat()}",
         area="gym",
         title=f"{exercise.name}: {text(best.value)}",
-        detail=f"{text(best.value - record)} acima do recorde anterior, de {text(record)}",
+        detail=f"{more} recorde anterior, de {text(record)}",
         earned_at=best.moment,
         undo=f"O que foi anotado com {text(best.value)} em {best.day:%d/%m} passa para o valor certo.",
         fix=Fix(label, before, "kg" if weighs else ""),
     )
 
 
-def _lifted(sets: list[GymSet]) -> float:
-    return sum(item.weight * item.reps for item in sets)
+def lifted(sets: list[GymSet]) -> float:
+    """Both sides are lifted. The help of a machine is not, and the weight of the body is not known."""
+    return sum(
+        sum(weight * reps for weight, reps in item.parts) * {"side": 2, ASSIST: 0}.get(item.counted, 1) for item in sets
+    )
+
+
+def _beats(value: float, other: float, way: str) -> bool:
+    return value < other if way == ASSIST else value > other
 
 
 def _name(name: str) -> str:
@@ -503,25 +631,46 @@ def _result(kind: str, reps: int, weight: float) -> dict:
     return {"reps": int(reps), "weight": round(float(weight), 2) if kind == "weight" else 0}
 
 
+def _drops(kind: str, way: str, weight: float, drops: Drops) -> str:
+    """As they are kept."""
+    if drops and kind != "weight":
+        raise ValidationError("Só um exercício com carga tem redução de peso.")
+    if len(drops) > MAX_DROPS:
+        raise ValidationError(f"Uma série tem até {MAX_DROPS} reduções de peso.")
+    parts = [_result(kind, reps, weight) for weight, reps in drops]
+    before = float(weight)
+    for part in parts:
+        if not _beats(before, part["weight"], way):
+            raise ValidationError(
+                "A cada trecho a ajuda da máquina aumenta." if way == ASSIST else "Cada trecho tem de ser mais leve que o anterior."
+            )
+        before = part["weight"]
+    return " ".join(f"{part['weight']:.2f}".rstrip("0").rstrip(".") + f"x{part['reps']}" for part in parts)
+
+
 def _start_of(day: date) -> str:
     """The dates are kept in UTC, always in the same format, so they compare as text."""
     return datetime.combine(day, time()).astimezone().astimezone(UTC).isoformat(timespec="seconds")
 
 
-def _day(day: date, kind: str, sets: list[GymSet]) -> Day:
-    if kind != "weight":
-        return Day(day, sets, max(item.reps for item in sets), sum(item.reps for item in sets), 0)
+def _day(day: date, exercise: GymExercise, sets: list[GymSet]) -> Day:
+    if exercise.kind != "weight":
+        return Day(day, sets, max(item.reps for item in sets), sum(item.reps for item in sets), 0, sets)
+    way = exercise.counts
+    same = [item for item in sets if item.counted == way]
+    weights = [item.weight for item in same]
     estimates = [
         item.weight * (1 + item.reps / 30) if item.reps > 1 else item.weight
-        for item in sets
-        if item.reps <= RELIABLE_REPS
+        for item in same
+        if item.reps <= RELIABLE_REPS and way not in ("body", ASSIST)
     ]
     return Day(
         day,
         sets,
-        max(item.weight for item in sets),
-        sum(item.weight * item.reps for item in sets),
+        (min if way == ASSIST else max)(weights, default=0),
+        lifted(sets),
         max(estimates, default=0),
+        same,
     )
 
 
@@ -533,19 +682,19 @@ def drawings() -> dict[str, Drawing]:
 
 @cache
 def _drawings_by_name() -> dict[tuple[str, ...], Drawing]:
-    return {_plain(name): item for item in drawings().values() for name in (item.name, *item.words)}
+    return {plain_words(name): item for item in drawings().values() for name in (item.name, *item.words)}
 
 
-def _plain(name: str) -> tuple[str, ...]:
+def plain_words(name: str) -> tuple[str, ...]:
     """The words that tell an exercise, in any order: "Supino reto com halteres" and "Supino reto halter" are the same."""
     words = (word[:-1] if len(word) > 3 and word.endswith("s") else word for word in re.findall(r"[a-z0-9]+", fold(name)))
     return tuple(sorted({"halter" if word == "haltere" else word for word in words} - LITTLE))
 
 
 def drawing_by_name(name: str) -> Drawing | None:
-    """Only when the name is one of the known ones, never by resemblance. In "Remada curvada ou na máquina", the first."""
+    """Only when the name is one of the known ones, never by resemblance. In "Agachamento ou no hack", the first."""
     known = _drawings_by_name()
-    return known.get(_plain(name)) or known.get(_plain(re.split(r"\s+ou\s+", name, flags=re.I)[0]))
+    return known.get(plain_words(name)) or known.get(plain_words(re.split(r"\s+ou\s+", name, flags=re.I)[0]))
 
 
 def drawing_of(exercise: GymExercise) -> Drawing | None:
@@ -558,8 +707,24 @@ def rest_text(exercise: GymExercise) -> str:
     return goal_text("time", exercise.rest_seconds, exercise.rest_max if exercise.rest_max > exercise.rest_seconds else 0)
 
 
-def weight_text(weight: float) -> str:
-    return f"{weight:.2f}".rstrip("0").rstrip(".").replace(".", ",") + " kg"
+def counts_by_name(name: str) -> str:
+    """What the name suggests, or nothing. It is only a suggestion: the person says it."""
+    words = set(plain_words(name))
+    if words & {"graviton", "assistido", "assistida"}:
+        return ASSIST
+    if "halter" in words:
+        return "side"
+    return "total" if "barra" in words and not words & {"fixa", "paralela"} else ""
+
+
+def weight_text(weight: float, way: str = "") -> str:
+    """40 kg, 40 kg total, 12 kg cada lado, corpo + 5 kg or 15 kg de ajuda."""
+    text = f"{weight:.2f}".rstrip("0").rstrip(".").replace(".", ",") + " kg"
+    if way == "body":
+        return f"corpo + {text}" if weight else "peso do corpo"
+    if way == ASSIST:
+        return f"{text} de ajuda" if weight else "sem ajuda"
+    return text + {"total": " total", "side": " cada lado"}.get(way, "")
 
 
 def time_text(seconds: int) -> str:
@@ -567,10 +732,33 @@ def time_text(seconds: int) -> str:
     return f"{minutes}min {seconds}s" if minutes and seconds else f"{minutes}min" if minutes else f"{seconds}s"
 
 
-def set_text(kind: str, weight: float, reps: int) -> str:
+def set_text(kind: str, weight: float, reps: int, way: str = "") -> str:
     if kind == "time":
         return time_text(reps)
-    return f"{weight_text(weight)} × {reps}" if kind == "weight" else f"{reps} rep."
+    return f"{weight_text(weight, way)} × {reps}" if kind == "weight" else f"{reps} rep."
+
+
+def done_text(kind: str, item: GymSet) -> str:
+    """A set as it was done: 14 kg cada lado × 8 + 9 kg × 4."""
+    first, *drops = item.parts
+    return " + ".join([set_text(kind, *first, item.counted), *(f"{weight_text(weight)} × {reps}" for weight, reps in drops)])
+
+
+def sets_text(kind: str, sets: list[GymSet]) -> str:
+    """Repeated loads are written once: 40 kg × 10, 10, 8 e 42,5 kg × 6."""
+    if kind != "weight":
+        return ", ".join(done_text(kind, item) for item in sets)
+    groups = groupby(sets, key=lambda item: (item.weight, item.counted, item.drops))
+    return " e ".join(
+        f"{weight_text(weight, way)} × {', '.join(str(item.reps) for item in group)}" if not drops else ", ".join(done_text(kind, item) for item in group)
+        for (weight, way, drops), group in groups
+    )
+
+
+def next_drop(weight: float, reps: int, goal: int, way: str = "") -> tuple[float, int]:
+    """A lighter weight to go on with, about a fifth less, and what is left of the goal. The person changes both."""
+    step = max(STEP, round(weight * 0.2 / STEP) * STEP)
+    return min(MAX_WEIGHT, weight + step) if way == ASSIST else max(0, weight - step), max(1, goal - reps)
 
 
 def goal_text(kind: str, reps: int, reps_max: int = 0) -> str:
@@ -585,7 +773,7 @@ def range_text(low: int, high: int = 0) -> str:
 
 
 def plan_text(workout: GymWorkout) -> str:
-    """Cardio de 10 a 15 min, duração de 65 a 85 min, gasto estimado de 390 a 690 kcal."""
+    """Cardio de 5 a 20 min, duração de 40 a 55 min, gasto estimado de 200 a 310 kcal."""
     parts = [
         f"{title} de {range_text(low, high)} {unit}"
         for title, low, high, unit in (

@@ -117,7 +117,8 @@ public class TelaService extends Service {
         PendingIntent stop = PendingIntent.getService(this, 6, new Intent(this, TelaService.class).setAction(PARAR), PendingIntent.FLAG_IMMUTABLE);
         Intent open = new Intent(this, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return new Notification.Builder(this, CANAL)
-            .setSmallIcon(R.drawable.ic_ligacao)
+            .setSmallIcon(R.drawable.ic_aviso)
+            .setColor(getColor(R.color.ic_launcher_background))
             .setContentTitle(nome + " está vendo este celular")
             .setContentText("Tudo o que aparecer aqui também aparece lá.")
             .setContentIntent(PendingIntent.getActivity(this, 1, open, PendingIntent.FLAG_IMMUTABLE))

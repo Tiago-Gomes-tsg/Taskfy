@@ -297,9 +297,76 @@ export function weekOf(routine, items, subjects, blocks, last, dates) {
   return [...kept, ...settle(blocks.filter((block) => !block.fixed), plan(routine, here, subjects, kept), last)]
 }
 
+// Os treinos em outras datas
+
+export const WINDOW = 6 // Quantos dias um treino perdido espera. No seguinte, o mesmo dia da semana chega de novo.
+const shiftText = (day, days) => new Date(Date.parse(`${day}T00:00Z`) + days * 86_400_000).toISOString().slice(0, 10)
+const weekdayOf = (day) => Date.parse(`${day}T00:00Z`) / 86_400_000 - mondayOf(day)
+const ruleAt = (rules, day) => rules.findLast((one) => one.since <= day) ?? rules[0]
+
+/** O que as datas diferentes mudam na sequência: os dias dispensados, os que entram no lugar e as faltas que ninguém vai cobrir.
+ *  Um treino levado para um dia livre da mesma semana passa a ser pedido lá. Quando ele toma o lugar de outro, a dívida é
+ *  desse outro, até um dia livre ou um treino dispensado. A quantidade de dias pedidos nunca cresce. */
+export function gymMoves(rules, rows) {
+  const [excused, extra, waived] = [new Set(rows.filter((one) => one.rest).map((one) => one.day)), new Set(), new Set()]
+  const dismissed = new Set(rows.filter((one) => one.dismissed).map((one) => one.day))
+  const goes = new Map(rows.filter((one) => one.makes_up && one.workout).map((one) => [one.makes_up, one.day]))
+  const receives = new Set(goes.values())
+  for (const origin of goes.keys()) {
+    let place = origin
+    // Uma semana não tem corrente maior.
+    for (let step = 0; step < 7 && goes.has(place) && mondayOf(goes.get(place)) === mondayOf(origin); step += 1) place = goes.get(place)
+    const rule = ruleAt(rules, place)
+    if (receives.has(origin) || !rule.makeup) continue
+    if (place !== origin && !daysOf(rule.weekdays).includes(weekdayOf(place))) {
+      excused.add(origin)
+      extra.add(place)
+    } else if (dismissed.has(place)) waived.add(origin)
+  }
+  for (const day of dismissed) if (!receives.has(day) && !goes.has(day)) waived.add(day)
+  return [excused, extra, waived].map((days) => [...days].sort())
+}
+
+/** Os treinos sem dia: perdidos nos últimos dias, ou que cederam a data a outro. Cada um com a data dele.
+ *  `usual` é por dia da semana, `since` diz desde quando cada treino existe, e `trained` traz os treinos das séries de cada
+ *  data. `rules` só vem quando a sequência segue os treinos, para saber os dias que eles tinham antes de uma mudança. */
+export function openWorkouts(today, usual, since, rows, trained, off, rules) {
+  const [first, last] = [shiftText(today, -WINDOW), shiftText(today, 6 - weekdayOf(today))]
+  const swaps = new Map(rows.filter((one) => one.rest || one.workout).map((one) => [one.day, one]))
+  const dismissed = new Set(rows.filter((one) => one.dismissed).map((one) => one.day))
+  const moved = [...swaps.values()].filter((one) => one.makes_up && one.day >= first)
+  const placed = new Set(moved.filter((one) => one.day >= today || one.day in trained).map((one) => one.makes_up))
+  const plan = (day) => {
+    const weekday = weekdayOf(day)
+    const found = usual[weekday] ?? null
+    if (found === null || day < (since[found] ?? '')) return null
+    if (rules.length && day < today && (day < rules[0].since || !daysOf(ruleAt(rules, day).weekdays).includes(weekday))) return null
+    return found
+  }
+  const current = (day) => (swaps.has(day) ? (swaps.get(day).rest ? null : swaps.get(day).workout) : plan(day))
+  const days = new Set([...Array.from({ length: 14 }, (_, step) => shiftText(first, step)).filter((day) => day <= last),
+    ...[...swaps.keys()].filter((day) => day >= first), ...moved.map((one) => one.makes_up)])
+  const free = new Map(Object.keys(trained).sort().filter((day) => first <= day && day <= today && current(day) === null).map((day) => [day, trained[day]]))
+  const found = []
+  for (const day of [...days].sort()) {
+    if (placed.has(day) || dismissed.has(day) || off.includes(day)) continue
+    const [own, now] = [plan(day), current(day)]
+    let lost = null
+    if (swaps.has(day) && own !== null && own !== now) lost = (trained[day] ?? []).includes(own) ? null : own
+    else if (swaps.get(day)?.makes_up) continue // Quem conta é a data de onde ele veio.
+    else if (day < today && !(day in trained)) lost = now
+    if (lost === null) continue
+    // Feito em um dia sem treino, ele não falta mais.
+    const done = [...free.keys()].find((other) => free.get(other).includes(lost) && shiftText(day, -WINDOW) <= other && other <= shiftText(day, WINDOW))
+    if (done) free.delete(done)
+    else found.push([day, lost])
+  }
+  return found
+}
+
 /** Quantos dias seguidos. Um dia que a regra não pede nunca quebra, e estudar nele também conta.
  *  Com `makeup`, o que foi feito em um dia não pedido cobre uma falta da mesma semana, antes ou depois dela. */
-export function streak(rules, done, excused, extra, calendar) {
+export function streak(rules, done, excused, extra, calendar, waived = [], reserved = 0) {
   let [count, best, index, state, left, owed] = [0, 0, 0, 'free', 0, 0]
   const [misses, spare, recent] = [{}, {}, []]
   const [doneDays, excusedDays, extraDays] = [new Set(done), new Set(excused), new Set(extra)]
@@ -315,7 +382,7 @@ export function streak(rules, done, excused, extra, calendar) {
   let room = 0
   if (now) {
     const [rule, planned] = asked.at(-1)
-    room = DAYS.filter((day) => day > now.weekday && !daysOf(rule.weekdays).includes(day)).length + Number(!planned && !doneDays.has(now.date))
+    room = DAYS.filter((day) => day > now.weekday && !daysOf(rule.weekdays).includes(day)).length + Number(!planned && !doneDays.has(now.date)) - reserved
   }
   calendar.forEach((day, position) => {
     const [rule, planned] = asked[position]
@@ -328,7 +395,7 @@ export function streak(rules, done, excused, extra, calendar) {
     else if (count && rule.makeup && spare[day.week]) {
       spare[day.week] -= 1
       state = 'made'
-    } else if (count && rule.makeup && day.week === now.week && owed < room) {
+    } else if (count && rule.makeup && day.week === now.week && owed < room && !waived.includes(day.date)) {
       owed += 1
       state = 'owed'
     } else if (count && missed < rule.grace) {
@@ -344,4 +411,10 @@ export function streak(rules, done, excused, extra, calendar) {
   })
   if (owed && owed === room && state === 'free') state = recent.at(-1).state = 'due' // A última chance de cobrir a falta.
   return { count, best, today: state, recent: recent.slice(-14), grace: left, owed }
+}
+
+/** O lugar livre mais perto de uma hora, para o que não muda de tamanho. */
+export function nearest(windows, start, minutes, after = 0) {
+  const spots = windows.filter(([first, last]) => Math.max(first, after) + minutes <= last).map(([first, last]) => Math.max(first, after, Math.min(start, last - minutes)))
+  return spots.sort((a, b) => Math.abs(a - start) - Math.abs(b - start) || a - b)[0] ?? null
 }
