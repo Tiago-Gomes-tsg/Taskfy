@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from threading import Event, Thread
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -756,6 +757,9 @@ def answer_accounts(services, value) -> object:
 def shelf_command(services, root: Path, action: str, *value) -> object:
     """The comics of the shelf: rules, a new one from a file, moving it, and where it is now."""
     shelf = services.book_service
+    if action == "order":
+        books = [SimpleNamespace(title=title, collection=collection) for title, collection in value]
+        return [[name, [book.title for book in shelf.in_order(inside)]] for name, inside in shelf.collections(books).items() if name or inside]
     if action == "guess":
         return [guess(kind, *names) for kind, *names in value]
     if action == "add":
@@ -768,6 +772,20 @@ def shelf_command(services, root: Path, action: str, *value) -> object:
         shelf.place([book.id for book in shelf.list_books() if book.title == value[0]], category=value[1], collection=value[2])
         services.link.refresh_soon()
     return [[book.title, category_of(book), book.collection, book.progress_percent] for book in shelf.list_books()]
+
+
+def start_extensions(services) -> str:
+    """As extensões de mentira deste computador. Devolve o endereço do repositório delas."""
+    from tests import fake_extensions as fake
+
+    extensions = services.reading_service.extensions
+    extensions.engine = fake.FakeEngine()
+    extensions.folder = lambda: services.config.data_dir / "leitor"
+    extensions.folder().mkdir(exist_ok=True)
+    repository, _name = services.reading_service.add_extension_store(fake.LINK)
+    extensions.change(fake.PACKAGE, "install")
+    services.link.refresh_soon()
+    return repository.url
 
 
 def main() -> None:
@@ -843,6 +861,8 @@ def main() -> None:
                     "for_ai": [item.text for n in services.notebook_service.list_notebooks() for item in services.notebook_service.passages(n.id, for_ai=True)],
                     "homework": [[item.title, item.status] for item in services.homework_service.items()],
                 }
+            if command == "extensions":
+                return start_extensions(services)
             if command == "shelf":
                 return shelf_command(services, root, *value)
             if command == "split_note":

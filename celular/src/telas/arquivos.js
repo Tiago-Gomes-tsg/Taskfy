@@ -2,17 +2,14 @@ import { fold } from '../adicionar.js'
 import * as conexao from '../conexao.js'
 import * as estante from '../estante.js'
 import * as guardar from '../guardar.js'
-import { byNumber } from '../ordem.js'
 import { ponte } from '../ponte.js'
 import { store } from '../receber.js'
-import { button, chips, confirm, empty, field, formatSize, h, icon, iconButton, input, longList, row, select, sheet, toast, warn } from '../tela.js'
+import { button, chips, confirm, empty, field, formatSize, h, iconButton, input, longList, row, select, sheet, toast, warn } from '../tela.js'
+import { folders, move } from './estante.js'
 import { play } from './musica.js'
 
-/** Dentro da Estante, o endereço diz a pasta: arquivos/comic/Nome da coleção. */
-const inShelf = (category) => Object.hasOwn(estante.CATEGORIES, category ?? '')
-export const title = (category, ...collection) => (inShelf(category) ? collection.join('/') || estante.CATEGORIES[category] : 'Arquivos')
-export const parent = (category, ...collection) => inShelf(category) && (collection.length ? `arquivos/${category}` : 'arquivos')
-export const actions = (category) => !inShelf(category) && [
+export const title = 'Arquivos'
+export const actions = () => [
   conexao.peers().length > 0 && iconButton('Atualizar', 'restore', () => conexao.sync()),
   conexao.peers().length > 0 && iconButton('Guardar no celular', 'download', keep),
   iconButton('Adicionar arquivos deste celular', 'plus', add),
@@ -23,12 +20,6 @@ let device = ''
 let order = 'name'
 let search = ''
 const ORDERS = { name: 'Nome', large: 'Maior primeiro', small: 'Menor primeiro' }
-/** Abre a lista já em um tipo, como os livros a partir de Leitura. */
-export function show(wanted) {
-  kind = wanted
-  location.hash = '#/arquivos'
-}
-
 /** Escolhe o que fica sempre copiado aqui, para abrir com os outros aparelhos desligados. */
 function keep() {
   const now = guardar.settings()
@@ -76,39 +67,8 @@ function add() {
   chosen.click()
 }
 
-/** Os livros de uma pasta: primeiro as coleções dela, depois os livros soltos. */
-function shelf(place, items, category, collection) {
-  const books = estante.placed(items).filter((item) => item.category === category)
-  const groups = Map.groupBy(books, (item) => item.collection)
-  const open = (name) => () => { location.hash = `#/arquivos/${category}/${encodeURIComponent(name)}` }
-  const names = collection ? [] : [...groups.keys()].filter(Boolean).sort(byNumber)
-  const inside = (groups.get(collection) ?? []).sort((a, b) => byNumber(a.title, b.title))
-  if (names.length) place.append(h('div', { class: 'lista mb-3' }, names.map((name) => row({ name: 'folder', title: name, detail: amount(groups.get(name).length), end: icon('right', 20), onclick: open(name) }))))
-  if (inside.length) place.append(longList(inside, (item) => bookRow(item, items)))
-  if (!names.length && !inside.length) place.append(empty('book', 'Nada aqui ainda', 'Toque em qualquer livro e use Mudar de pasta para trazer ele para cá.'))
-}
-
-const amount = (count) => `${count} ${count === 1 ? 'item' : 'itens'}`
-const bookRow = (item, items) => row({ name: 'book', title: item.title, detail: `${item.progress ? `${item.progress}% lido · ` : ''}${conexao.places(item).join(' e ')} · ${formatSize(item.size)}`, onclick: () => details(item, items) })
-
-/** Escolhe a pasta de um livro, e a coleção dentro dela. */
-function move(item) {
-  const [now] = estante.placed([item])
-  const category = select(Object.entries(estante.CATEGORIES), now.category)
-  const collection = input({ value: now.collection, maxlength: estante.MAX_COLLECTION, placeholder: 'Nenhuma' })
-  const save = async () => {
-    await estante.place(item, { category: category.value, collection: collection.value })
-    panel.close()
-    toast(`Agora em ${estante.CATEGORIES[category.value]}.`)
-    window.dispatchEvent(new HashChangeEvent('hashchange'))
-  }
-  const panel = sheet('Mudar de pasta', h('p', {}, item.title), field('Pasta', category), field('Coleção', collection, 'Uma pasta dentro dela, como o nome de uma série.'),
-    button('Salvar', save, { kind: 'primary', class: 'btn btn-primary w-100' }))
-}
-
-export async function render(place, category, ...collection) {
+export async function render(place) {
   const items = await conexao.library()
-  if (inShelf(category)) return void shelf(place, items, category, collection.join('/'))
   if (!items.length) {
     const linked = conexao.peers().length > 0
     return void place.append(empty('folder', 'Nenhum arquivo ainda',
@@ -120,16 +80,14 @@ export async function render(place, category, ...collection) {
     const words = fold(search).split(/\s+/).filter(Boolean)
     const found = items.filter((item) => (kind === 'all' || item.kind === kind) && (!device || item.copies.some((copy) => copy.device === device)) && words.every((word) => fold(item.title).includes(word)))
     if (order !== 'name') found.sort((a, b) => (order === 'large' ? b.size - a.size : a.size - b.size))
-    // Sem busca, os livros aparecem em pastas.
-    if (kind === 'book' && !words.length && !device && found.length) {
-      const books = estante.placed(found)
-      return void list.replaceChildren(h('div', { class: 'lista' }, Object.entries(estante.CATEGORIES).map(([key, name]) =>
-        row({ name: 'folder', title: name, detail: amount(books.filter((item) => item.category === key).length), end: icon('right', 20), onclick: () => { location.hash = `#/arquivos/${key}` } }))))
-    }
-    list.replaceChildren(found.length
-      ? longList(found, (item) => row({
-        name: KINDS[item.kind]?.[1] ?? 'folder', title: item.title, detail: `${conexao.places(item).join(' e ')} · ${formatSize(item.size)}`, onclick: () => details(item, items) }))
-      : empty('search', 'Nada encontrado', 'Tente outras palavras ou outro tipo de arquivo.'))
+    // Sem busca nem filtro, os livros ficam nas pastas da Estante, e não soltos no meio do resto.
+    const books = (kind === 'all' || kind === 'book') && !words.length && !device && order === 'name' ? estante.shelf(items) : []
+    const others = order === 'name' ? found.filter((item) => item.kind !== 'book') : found
+    const loose = books.length || order !== 'name' ? others : [...estante.inShelfOrder(estante.placed(found)), ...others]
+    list.replaceChildren(...(books.length ? [folders(books)] : []), loose.length
+      ? longList(loose, (item) => row({
+        name: KINDS[item.kind]?.[1] ?? 'folder', title: item.title, detail: [item.category && estante.placeOf(item), conexao.places(item).join(' e '), formatSize(item.size)].filter(Boolean).join(' · '), onclick: () => details(item, items) }))
+      : books.length ? '' : empty('search', 'Nada encontrado', 'Tente outras palavras ou outro tipo de arquivo.'))
   }
   const present = new Set(items.map((item) => item.kind))
   if (kind !== 'all' && !present.has(kind)) kind = 'all'
@@ -199,7 +157,7 @@ export function details(item, items, changed = () => {}) {
   const panel = sheet(item.title,
     h('p', { class: 'mb-1' }, `Está em: ${conexao.places(item).join(' e ')}.`), h('p', { class: 'text-secondary' }, formatSize(item.size)),
     !available && h('p', {}, 'O aparelho que tem este arquivo está desligado ou fora de alcance. Para não depender dele, use Guardar no celular, no alto da tela Arquivos.'),
-    !opens && h('p', {}, here ? 'O Taskfy não abre este tipo de arquivo. Use outro aplicativo.' : 'O Taskfy não abre este tipo de arquivo. Baixe para abrir em outro aplicativo.'),
+    !opens && h('p', {}, /\.cb7$/i.test(item.name) ? 'Um quadrinho em 7z abre só no computador. Para ler aqui, converta para CBZ.' : here ? 'O Taskfy não abre este tipo de arquivo. Use outro aplicativo.' : 'O Taskfy não abre este tipo de arquivo. Baixe para abrir em outro aplicativo.'),
     status,
     h('div', { class: 'acoes mt-0' },
       opens && button(here ? 'Abrir' : 'Usar sem baixar', open, { kind: 'primary', icon: 'play', disabled: !available }),

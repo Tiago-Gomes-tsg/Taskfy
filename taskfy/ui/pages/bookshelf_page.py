@@ -195,6 +195,7 @@ class BookshelfPage(QWidget):
         self.view_button = button("Ver páginas", self.switch_view, "image")
         self.page_reader = PageReader(self.services)
         self.page_reader.progress_changed.connect(self._page_read)
+        self.page_reader.chapter_opened.connect(self._read_from_catalog)
         self.page_reader.expand_requested.connect(lambda: self.shelf.setVisible(self.shelf.isHidden()))
         self.reader_stack = QStackedWidget()
         self.reader_stack.addWidget(self.reader_text)

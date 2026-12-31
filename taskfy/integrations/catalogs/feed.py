@@ -33,6 +33,16 @@ GUTENBERG_SEARCH = "https://www.gutenberg.org/ebooks/search.opds/?query="
 GUTENBERG_PORTUGUESE = f"{GUTENBERG_SEARCH}l.pt"
 
 
+class ExtensionRepositoryLink(ValidationError):
+    """The link is of a repository of Mihon extensions, which the person adds in another way."""
+
+    def __init__(self):
+        super().__init__(
+            "Este é um repositório de extensões do Mihon. Extensões são programas de outras pessoas, então só você pode "
+            "adicionar, em Estante, Repositórios, Adicionar repositório."
+        )
+
+
 def parse(data: bytes, url: str) -> Feed:
     if known := known_sites.read(data, url):
         return known
@@ -164,9 +174,6 @@ def _kind_from_name(url: str) -> str:
 
 
 def _reject_json(data: bytes, url: str) -> None:
-    if b'"pkg"' in data and b'"apk"' in data or url.endswith("index.min.json"):
-        raise ValidationError(
-            "Este é um repositório de extensões do Mihon. As extensões são aplicativos de Android e não "
-            "funcionam no Windows. Use o endereço OPDS de um site ou servidor de leitura."
-        )
+    if b'"pkg"' in data and b'"apk"' in data or b'"signingKeyFingerprint"' in data or url.endswith("index.min.json"):
+        raise ExtensionRepositoryLink
     raise ValidationError("Este catálogo usa um formato que o Taskfy não lê. Use um endereço OPDS 1.x.")

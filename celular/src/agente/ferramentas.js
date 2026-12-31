@@ -33,7 +33,7 @@ import * as cronograma from './cronograma.js'
 import * as gerir from './gerir.js'
 
 const PART = 20_000
-const SCREENS = ['hoje', 'tarefas', 'estudar', 'cadernos', 'notas', 'arquivos', 'mundo', 'ler', 'musica', 'anime', 'camera', 'academia', 'cronograma', 'financas', 'github', 'foco', 'calendario', 'agenda', 'relatorio', 'categorias', 'lixeira', 'ferramentas', 'seguranca', 'aparelhos']
+const SCREENS = ['hoje', 'tarefas', 'estudar', 'cadernos', 'notas', 'arquivos', 'estante', 'mundo', 'ler', 'musica', 'anime', 'camera', 'academia', 'cronograma', 'financas', 'github', 'foco', 'calendario', 'agenda', 'relatorio', 'categorias', 'lixeira', 'ferramentas', 'seguranca', 'aparelhos']
 
 const text = (description, ...choices) => ({ type: 'string', description, ...(choices.length && { enum: choices }) })
 const number = (description) => ({ type: 'integer', description })

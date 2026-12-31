@@ -155,11 +155,15 @@ export function cover(url, login, name = 'book', home) {
   return place
 }
 const near = new WeakMap()
+const pictureUrl = async (from) => {
+  const extensoes = await import('./extensoes.js')
+  return extensoes.isOurs(from.url) ? extensoes.pictureUrl(from.url) : ponte.webUrl(from)
+}
 const watcher = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((entries) => {
   for (const { isIntersecting, target } of entries) {
     if (!isIntersecting) continue
     watcher.unobserve(target)
-    ponte.webUrl(near.get(target)).then((src) => {
+    pictureUrl(near.get(target)).then((src) => {
       const image = h('img', { alt: '', src })
       image.addEventListener('load', () => target.replaceChildren(image))
     }).catch(() => {})

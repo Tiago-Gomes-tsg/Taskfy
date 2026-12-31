@@ -158,3 +158,24 @@ test('um CBZ do PC é lido página por página, também com o nome .zip', async 
   } finally { globalThis.fetch = plain }
   assert.ok(asked.length === 4 && asked.every((range) => /^bytes=\d+-\d+$/.test(range)), String(asked))
 })
+
+test('as coleções e as edições ficam na ordem do PC', async () => {
+  const books = [['Ação #10 (2003)', '11 - Zeta'], ['ação #2', '11 - Zeta'], ['Ação #14.5 (2003)', '11 - Zeta'], ['Ação #14 (2003)', '11 - Zeta'], ['Ação #01', '11 - Zeta'], ['Único', '2 - Beta'], ['Solto 3', ''], ['solto 20', ''], ['Água', 'Épica'], ['Um', 'eco'], ['Dois', 'Fim']]
+  const here = [...estante.collections(books.map(([title, collection]) => ({ title, collection })))]
+  const there = await pc.run('shelf', ['order', ...books])
+  assert.deepEqual(here.filter(([name]) => name).map(([name, inside]) => [name, inside.map((book) => book.title)]), there.filter(([name]) => name))
+  assert.deepEqual(there[0][0], '2 - Beta')
+  const mixed = [['Z 10', 'manga', ''], ['B', 'comic', '10 - Um'], ['A', 'comic', '2 - Dois'], ['Z 9', 'manga', ''], ['C', 'book', '']].map(([title, category, collection]) => ({ title, category, collection }))
+  assert.deepEqual(estante.inShelfOrder(mixed).map((book) => book.title), ['C', 'Z 9', 'Z 10', 'A', 'B'])
+  assert.deepEqual(estante.inOrder(books.filter(([, name]) => name === '11 - Zeta').map(([title]) => ({ title }))).map((book) => book.title), ['Ação #01', 'ação #2', 'Ação #10 (2003)', 'Ação #14 (2003)', 'Ação #14.5 (2003)'])
+  assert.deepEqual(['Série #10 (2003) (Grupo)', '(Só isto)', 'Série (nova) #1'].map(estante.shortTitle), ['Série #10', '', 'Série (nova) #1'])
+})
+
+test('um título lido direto do repositório também fica na pasta dele', async () => {
+  const uid = await dados.uidOf('online', 'https://gibis.example/opds', 'ep-1')
+  await dados.save(uid, 'online', { title: 'Episódio 1', author: '', favorite: 0, progress_percent: 40, pages: 'https://gibis.example/{pageNumber}.jpg', repository: 'https://gibis.example/opds', entry_id: 'ep-1', page_index: 3, page_count: 10 })
+  const find = () => estante.shelf([]).find((book) => book.uid === uid)
+  assert.deepEqual([find().category, find().collection, find().progress], ['comic', '', 40])
+  await estante.place(find(), { category: 'manga', collection: 'Gibis' })
+  assert.deepEqual([find().category, find().collection, dados.find(uid).page_index], ['manga', 'Gibis', 3])
+})

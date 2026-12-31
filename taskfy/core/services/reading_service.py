@@ -17,7 +17,10 @@ from taskfy.core.models.entities import Book, BookSource, ReadingRepository
 from taskfy.core.repositories.book_repository import BookRepository
 from taskfy.core.repositories.reading_repository import ReadingRepositoryStore
 from taskfy.core.services.book_service import BookService
+from taskfy.core.services.extension_service import NAME as EXTENSIONS_NAME
+from taskfy.core.services.extension_service import ExtensionService, is_ours, repository_link
 from taskfy.core.services.settings_service import SettingsService
+from taskfy.core.shelf import MANGA, MAX_COLLECTION_LENGTH
 from taskfy.integrations import pdf_pages
 from taskfy.integrations.catalogs import client, feed
 from taskfy.integrations.catalogs.model import Download, Entry, Feed
@@ -81,11 +84,13 @@ class ReadingService:
         books: BookRepository,
         book_service: BookService,
         settings: SettingsService,
+        extensions: ExtensionService,
     ):
         self.store = store
         self.books = books
         self.book_service = book_service
         self.settings = settings
+        self.extensions = extensions
 
     # Repositories
 
@@ -97,6 +102,8 @@ class ReadingService:
     ) -> ReadingRepository:
         """Open the catalog once and keep it only if it works."""
         typed, username = url.strip(), username.strip()
+        if repository_link(typed):
+            raise feed.ExtensionRepositoryLink
         # A password does not go open through the network without the person asking for it.
         url = _complete_url(f"https://{typed}" if username and typed and "://" not in typed else typed)
         if any(item.url == url for item in self.store.list_all()):
@@ -120,6 +127,20 @@ class ReadingService:
         except sqlite3.IntegrityError as exc:
             raise ValidationError("Este repositório já foi adicionado.") from exc
 
+    def add_extension_store(self, link: str) -> tuple[ReadingRepository, str]:
+        """Only a screen with the person in front of it calls this. Returns where its sources are, and its name."""
+        store = self.extensions.add_store(repository_link(link) or _complete_url(link))
+        home = self.extensions.home()
+        for item in self.store.list_all():
+            if item.url == home:
+                return item, store.name
+        return self.store.create(EXTENSIONS_NAME, home, ""), store.name
+
+    def is_extensions(self, repository_id: int | None) -> bool:
+        """Whether this is the repository with the sources of the extensions of this computer."""
+        repository = self.store.get(repository_id) if repository_id else None
+        return bool(repository and is_ours(repository.url) and repository.url == self.extensions.home())
+
     def add_ready_catalogs(self) -> None:
         """Put the suggested catalogs in the list, once each: the ones the user removed do not come back."""
         offered = _read_set(self.settings.get(OFFERED))
@@ -135,6 +156,8 @@ class ReadingService:
 
     def remove_repository(self, repository_id: int) -> None:
         repository = self._repository(repository_id)
+        if self.is_extensions(repository_id):
+            self.extensions.remove()
         self.store.delete(repository_id)
         self.settings.delete_secret(secret_name(repository.url))
 
@@ -161,6 +184,8 @@ class ReadingService:
         return self._feed(url, login, repository.url)
 
     def cover(self, repository_id: int, url: str) -> bytes:
+        if is_ours(url):
+            return self.extensions.picture(url)[0]
         if not url.startswith("data:"):
             self._check_online()
         repository = self._repository(repository_id)
@@ -175,9 +200,22 @@ class ReadingService:
             raise ValidationError("Este título não pode ser lido sem baixar.")
         if saved := self.store.saved_books(repository_id).get((entry.id, "online")):
             return self.book_service.get(saved)
-        book = self.book_service.add_online(entry.title, entry.author, entry.pages_url)
+        # The shelf mixes the chapters of many series, so the name of the series goes in the title.
+        title = f"{entry.series}: {entry.title}" if entry.series else entry.title
+        book = self.book_service.add_online(title, entry.author, entry.pages_url)
         self.store.save_source(BookSource(book.id, repository_id, entry.id, 0, entry.page_count))
+        if entry.series:
+            self.book_service.place([book.id], category=MANGA, collection=entry.series[:MAX_COLLECTION_LENGTH])
+            return self.book_service.get(book.id)
         return book
+
+    def read_next(self, book: Book) -> Book | None:
+        """The next chapter, already on the shelf, or nothing when this is the last one."""
+        source = self.store.source(book.id)
+        if not (source and source.repository_id and has_chapters(book)):
+            return None
+        entry = self.extensions.following(book.file_path)
+        return self.read_online(source.repository_id, entry) if entry else None
 
     def download(
         self,
@@ -229,6 +267,8 @@ class ReadingService:
             source.page_count = len(self.book_service.comic_pages(self.book_service.file_of(book)))
         elif book.kind == "pdf":
             source.page_count = pdf_pages.count(self.book_service.file_of(book))
+        elif has_chapters(book):  # The list of chapters does not tell it.
+            source.page_count = self.extensions.page_count(book.file_path)
         source.page_index = max(0, min(source.page_index, source.page_count - 1))
         return source
 
@@ -237,6 +277,8 @@ class ReadingService:
             return self.book_service.comic_page(self.book_service.file_of(book), index)
         if book.kind == "pdf":
             return pdf_pages.render(self.book_service.file_of(book), index)
+        if has_chapters(book):
+            return self.extensions.picture(feed.page_url(book.file_path, index))[0]
         self._check_online()
         source = self.store.source(book.id)
         repository = self.store.get(source.repository_id) if source and source.repository_id else None
@@ -255,6 +297,8 @@ class ReadingService:
     # Helpers
 
     def _feed(self, url: str, login: client.Login | None, home: str) -> Feed:
+        if is_ours(url):
+            return self.extensions.feed(url)
         self._check_online()
         if address_keys.MARK in url:
             raise ValidationError(
@@ -280,6 +324,11 @@ class ReadingService:
             raise IntegrationUnavailableError(
                 "O modo offline está ligado. Desligue em Configurações, Privacidade, para usar repositórios."
             )
+
+
+def has_chapters(book: Book) -> bool:
+    """Whether it is a chapter that comes from an extension."""
+    return book.kind == "online" and is_ours(book.file_path)
 
 
 def _unpack_pdf(path: Path) -> None:

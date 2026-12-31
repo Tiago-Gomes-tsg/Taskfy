@@ -1,7 +1,7 @@
 // A conta: o grupo de aparelhos. O protocolo está em docs/conexao-entre-aparelhos.md.
 import * as dados from './dados.js'
 import * as ligacao from './ligacao.js'
-import { byName } from './ordem.js'
+import { byNumber } from './ordem.js'
 import { ponte } from './ponte.js'
 
 const ID = /^[0-9a-f]{32}$/
@@ -462,7 +462,7 @@ export async function library() {
   for (const [device, files] of Object.entries(dados.get('files', {}))) {
     if (peers().some((peer) => peer.id === device)) files.forEach((file) => add(device, file))
   }
-  return [...items.values()].sort((a, b) => byName(a.title, b.title))
+  return [...items.values()].sort((a, b) => byNumber(a.title, b.title))
 }
 
 export const isHere = (item) => item.copies.some((copy) => copy.device === 'here')

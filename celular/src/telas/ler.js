@@ -1,17 +1,18 @@
 import * as catalogo from '../catalogo.js'
 import * as conexao from '../conexao.js'
 import * as dados from '../dados.js'
+import * as estante from '../estante.js'
+import { isOurs } from '../extensoes.js'
 import { completeUrl, secret, setSecret } from '../internet.js'
 import { byName } from '../ordem.js'
 import { ponte } from '../ponte.js'
 import ready from '../sugestoes.json'
 import { button, confirm, count, cover, empty, field, h, icon, iconButton, input, row, sheet, toast } from '../tela.js'
-import { show as showFiles } from './arquivos.js'
 
 export const [tab, still] = ['mais', true]
 // As páginas abertas de cada repositório. O endereço da tela leva só o número delas.
 const opened = []
-export const title = (uid, index) => opened[index]?.title ?? dados.find(uid)?.name ?? 'Leitura'
+export const title = (uid, index) => opened[index]?.title ?? dados.find(uid)?.name ?? 'Repositórios de leitura'
 export const parent = (uid, index) => {
   if (!uid) return 'mais'
   const from = opened[index]?.from
@@ -36,7 +37,7 @@ export async function render(place, uid, index) {
 async function renderHome(place) {
   const files = new Map((await conexao.library()).map((item) => [item.sha256, item]))
   const shelf = dados.list('online').filter((item) => item.progress_percent < 100)
-    .map((item) => ({ key: `web-${item.uid}`, title: item.title, detail: `Página ${item.page_index + 1} de ${item.page_count}`, at: item.updated_at }))
+    .map((item) => ({ key: `web-${item.uid}`, title: item.title, detail: item.page_count ? `Página ${item.page_index + 1} de ${item.page_count}` : 'Ainda não começou', at: item.updated_at }))
   const books = dados.list('reading').filter((item) => files.has(item.sha256) && item.progress_percent > 0 && item.progress_percent < 100)
     .map((item) => ({ key: item.sha256, title: files.get(item.sha256).title, detail: `${item.progress_percent}% lido`, at: item.updated_at }))
   const going = [...shelf, ...books].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 12)
@@ -44,13 +45,13 @@ async function renderHome(place) {
     place.append(h('h2', { class: 'secao' }, 'Continuar lendo'), h('div', { class: 'lista' }, going.map((item) =>
       row({ name: 'book', title: item.title, detail: item.detail, onclick: () => { location.hash = `#/leitor/${item.key}` } }))))
   }
-  const mine = [...files.values()].filter((item) => item.kind === 'book').length
-  if (mine) place.append(h('div', { class: 'lista' }, row({ name: 'book', title: 'Meus livros', detail: count(mine, 'livro', 'livros'), end: icon('right', 20), onclick: () => showFiles('book') })))
+  const mine = estante.shelf([...files.values()]).length
+  if (mine) place.append(h('div', { class: 'lista' }, row({ name: 'book', title: 'Estante', detail: count(mine, 'item', 'itens'), end: icon('right', 20), onclick: () => { location.hash = '#/estante' } })))
   const all = dados.list('repository').sort((a, b) => byName(a.name, b.name))
   const present = new Set(all.map((item) => item.url))
   if (all.length) {
     place.append(h('h2', { class: 'secao' }, 'Repositórios'), h('div', { class: 'lista' }, all.map((item) =>
-      row({ name: 'folder', title: item.name, detail: new URL(item.url).host, onclick: () => { location.hash = `#/ler/${item.uid}` } }))))
+      row({ name: 'folder', title: item.name, detail: isOurs(item.url) ? 'Pelo computador, que precisa estar ligado' : new URL(item.url).host, onclick: () => { location.hash = `#/ler/${item.uid}` } }))))
   } else place.append(empty('book', 'Nenhum repositório', 'Um repositório é um site ou servidor com livros, mangás e quadrinhos para ler ou baixar.', button('Adicionar pelo endereço', () => add(), { kind: 'primary', icon: 'plus' })))
   const missing = ready.catalogs.filter(([, url]) => !present.has(url))
   if (missing.length) {
@@ -77,7 +78,7 @@ function add() {
     panel.close()
     location.hash = `#/ler/${await uidOf(url)}`
   }
-  const panel = sheet('Adicionar repositório', field('Endereço', address, 'O link OPDS do site ou do seu servidor, como Komga, Kavita ou Calibre.'),
+  const panel = sheet('Adicionar repositório', field('Endereço', address, 'O link OPDS do site ou do seu servidor, como Komga, Kavita ou Calibre. Um link de extensões do Mihon é adicionado pelo Taskfy do computador.'),
     field('Nome (opcional)', name), field('Usuário (se o servidor pedir)', username), field('Senha', password, 'A senha fica no cofre deste celular.'),
     button('Adicionar', save, { kind: 'primary', class: 'btn btn-primary w-100' }))
 }
@@ -155,6 +156,16 @@ async function renderFeed(place, repository, index) {
   load()
 }
 
+/** Guarda um título lido direto do site, para continuar depois, e devolve o endereço dele no leitor. */
+export async function keepOnline(from, item) {
+  const uid = await dados.uidOf('online', from, item.id)
+  if (!dados.find(uid)) {
+    const name = item.series ? `${item.series}: ${item.title}` : item.title
+    await dados.save(uid, 'online', { title: name.slice(0, 200), author: item.author, favorite: 0, progress_percent: 0, pages: item.pages, repository: from, entry_id: item.id, page_index: 0, page_count: item.count, ...(item.series && { category: 'manga', collection: item.series.slice(0, 80) }) })
+  }
+  return `web-${uid}`
+}
+
 const NAMES = { epub: 'EPUB', pdf: 'PDF', cbz: 'quadrinho' }
 
 async function details(repository, item, index) {
@@ -164,11 +175,7 @@ async function details(repository, item, index) {
   const status = h('p', { class: 'dica', role: 'status' })
   const read = (key) => { panel.close(); location.hash = `#/leitor/${key}` }
   const readOnline = async () => {
-    const uid = await dados.uidOf('online', repository.url, item.id)
-    if (!dados.find(uid)) {
-      await dados.save(uid, 'online', { title: item.title, author: item.author, favorite: 0, progress_percent: 0, pages: item.pages, repository: repository.url, entry_id: item.id, page_index: 0, page_count: item.count })
-    }
-    read(`web-${uid}`)
+    read(await keepOnline(repository.url, item))
   }
   const download = async ({ kind, url }) => {
     status.textContent = 'Baixando…'

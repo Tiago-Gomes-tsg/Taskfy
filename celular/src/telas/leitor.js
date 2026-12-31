@@ -2,9 +2,10 @@ import { pageUrl } from '../catalogo.js'
 import { openBook, openOnline } from '../livro.js'
 import * as conexao from '../conexao.js'
 import * as dados from '../dados.js'
+import * as extensoes from '../extensoes.js'
 import { ponte } from '../ponte.js'
 import { button, h, iconButton, toast, warn } from '../tela.js'
-import { loginOf } from './ler.js'
+import { keepOnline, loginOf } from './ler.js'
 
 export const [full, still] = [true, true]
 // Um título lido direto do site é um registro, para continuar da mesma página no computador.
@@ -13,7 +14,7 @@ const online = (key) => (key.startsWith('web-') ? dados.find(key.slice(4)) : nul
 let origin = 'arquivos'
 window.addEventListener('hashchange', ({ oldURL }) => {
   const from = oldURL?.split('#/')[1] ?? ''
-  if (/^(ler|arquivos)(\/|$)/.test(from)) origin = from
+  if (/^(ler|arquivos|estante)(\/|$)/.test(from)) origin = from
 })
 export const parent = () => origin
 export const tab = 'arquivos'
@@ -70,7 +71,12 @@ export async function render(place, sha256) {
   }
   const back = button('Anterior', () => go(index - 1))
   const next = button('Próxima', () => go(index + 1), { kind: 'primary' })
-  place.append(h('div', { class: 'leitor' }, content, h('div', { class: 'passar' }, back, where, next)))
+  const chapter = web && extensoes.isOurs(web.pages) && button('Próximo capítulo', async () => {
+    const following = await extensoes.following(web.pages)
+    if (!following) return void toast('Este é o último capítulo.')
+    location.hash = `#/leitor/${await keepOnline(web.repository, following)}`
+  }, { kind: 'primary' })
+  place.append(h('div', { class: 'leitor' }, content, h('div', { class: 'passar' }, back, where, next, chapter)))
 
   // Quanto da parte aberta já passou. Uma página pronta ou que cabe inteira na tela conta como lida.
   const scrolled = () => {
@@ -100,6 +106,7 @@ export async function render(place, sha256) {
     const wanted = index
     back.disabled = index === 0
     next.disabled = index === book.count - 1
+    if (chapter) [next.hidden, chapter.hidden] = [next.disabled, !next.disabled]
     where.textContent = `${index + 1} de ${book.count}`
     const shown = await book.show(index, Math.min(720, app.clientWidth - 32))
     if (closed || wanted !== index) return
@@ -140,7 +147,8 @@ async function fromFile(item) {
   return openBook(item.name, await response.arrayBuffer())
 }
 
-const fromSite = ({ pages, page_count: count, repository }) => {
+const fromSite = async ({ pages, page_count: count, repository }) => {
+  if (extensoes.isOurs(pages)) return openOnline(await extensoes.count(pages), (index) => extensoes.pictureUrl(pageUrl(pages, index)))
   const from = dados.list('repository').find((item) => item.url === repository)
   const login = loginOf(from)
   return openOnline(count, (index) => ponte.webUrl({ url: pageUrl(pages, index), login, home: from?.url }))

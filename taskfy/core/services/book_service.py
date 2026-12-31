@@ -27,7 +27,14 @@ from taskfy.core.models.entities import Book
 from taskfy.core.repositories.activity_repository import ActivityRepository
 from taskfy.core.repositories.book_repository import BookRepository
 from taskfy.core.services import comic_archive
-from taskfy.core.shelf import CATEGORIES, MANGA, MAX_COLLECTION_LENGTH, category_of
+from taskfy.core.shelf import (
+    CATEGORIES,
+    MANGA,
+    MAX_COLLECTION_LENGTH,
+    category_of,
+    natural_order,
+    shelf_order,
+)
 from taskfy.core.text import fold
 
 # Kinds read as page images. "online" has no file: its path is the address of the pages.
@@ -355,7 +362,7 @@ class BookService:
     @staticmethod
     def in_order(books: Iterable[Book]) -> list[Book]:
         """By name, with number 2 before number 10."""
-        return sorted(books, key=lambda book: _natural_order(book.title))
+        return sorted(books, key=lambda book: shelf_order(book.title))
 
     @staticmethod
     def collections(books: Iterable[Book]) -> dict[str, list[Book]]:
@@ -363,7 +370,7 @@ class BookService:
         found: dict[str, list[Book]] = {}
         for book in books:
             found.setdefault(book.collection, []).append(book)
-        return {name: found[name] for name in sorted(found, key=lambda name: (not name, _natural_order(name)))}
+        return {name: found[name] for name in sorted(found, key=lambda name: (not name, shelf_order(name)))}
 
     def toggle_favorite(self, book_id: int) -> Book:
         book = self.books.toggle_favorite(book_id)
@@ -694,6 +701,4 @@ class BookService:
 
 
 def _natural_order(name: str) -> list[tuple[int, int, str]]:
-    """Sort "2.jpg" before "10.jpg"."""
-    parts = re.split(r"(\d+)", name.lower())
-    return [(0, int(part), "") if part.isdecimal() else (1, 0, part) for part in parts if part]
+    return natural_order(name.lower())

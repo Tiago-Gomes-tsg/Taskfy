@@ -106,15 +106,15 @@ class _Cancelled(Exception):
     pass
 
 
-def roomy_folder(usual: Path) -> Path:
-    """Where the model goes: the disk of this computer with the most free space, when it is not the usual one."""
+def roomy_folder(usual: Path, name: str = "modelo de IA") -> Path:
+    """Where a big download goes: the disk of this computer with the most free space, when it is not the usual one."""
     if not sys.platform.startswith("win"):
         return usual
     best, space = usual, _free(usual)
     for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
         drive = Path(f"{letter}:\\")
         if ctypes.windll.kernel32.GetDriveTypeW(str(drive)) == 3 and drive.drive.casefold() != usual.drive.casefold() and _free(drive) > space:
-            best, space = drive / "Taskfy" / "modelo de IA", _free(drive)
+            best, space = drive / "Taskfy" / name, _free(drive)
     return best
 
 

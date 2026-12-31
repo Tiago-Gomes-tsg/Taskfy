@@ -6,7 +6,8 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel, QScrollArea, QVBoxLa
 
 from taskfy.core.errors import TaskfyError
 from taskfy.core.models.entities import Book
-from taskfy.ui.components.widgets import button, label, last_line, row
+from taskfy.core.services.reading_service import has_chapters
+from taskfy.ui.components.widgets import button, label, last_line, row, toast
 from taskfy.ui.image_utils import read_image
 from taskfy.ui.utils.worker import run_in_background
 
@@ -20,6 +21,7 @@ class PageReader(QWidget):
 
     progress_changed = Signal(object)  # the updated Book
     expand_requested = Signal()
+    chapter_opened = Signal(int)  # the next chapter, already on the shelf
 
     def __init__(self, services, parent=None):
         super().__init__(parent)
@@ -51,6 +53,7 @@ class PageReader(QWidget):
         self.retry = button("Tentar de novo", self._show, "restore")
         self.left = button("", lambda: self.turn(1 if self.reversed.isChecked() else -1), "left")
         self.right = button("", lambda: self.turn(-1 if self.reversed.isChecked() else 1), "right")
+        self.next_chapter = button("Próximo capítulo", self._open_next, "right", primary=True)
         self.position = label("", "Badge", wrap=False)
         self.fit = QComboBox()
         self.fit.addItem("Largura da tela", False)
@@ -68,7 +71,7 @@ class PageReader(QWidget):
         layout.addWidget(self.scroll, 1)
         layout.addWidget(self.retry, 0, Qt.AlignmentFlag.AlignCenter)
         layout.addLayout(
-            row(self.left, self.position, self.right, 1, self.reversed, self.fit, self.expand)
+            row(self.left, self.position, self.right, self.next_chapter, 1, self.reversed, self.fit, self.expand)
         )
         self._name_arrows()
         self.close_book()
@@ -101,6 +104,26 @@ class PageReader(QWidget):
                 self.page_label.setText(last_line(error, "Não foi possível abrir."))
 
         run_in_background(self, lambda: self.service.pages(book), ready, failed)
+
+    def _open_next(self) -> None:
+        opened, book = self._opened, self.book
+        self.next_chapter.setEnabled(False)
+
+        def ready(following: Book | None) -> None:
+            if opened != self._opened:
+                return
+            self.next_chapter.setEnabled(True)
+            if following:
+                self.chapter_opened.emit(following.id)
+            else:
+                toast(self, "Este é o último capítulo.")
+
+        def failed(error: str) -> None:
+            if opened == self._opened:
+                self.next_chapter.setEnabled(True)
+                toast(self, last_line(error, "Não foi possível abrir o próximo capítulo."))
+
+        run_in_background(self, lambda: self.service.read_next(book), ready, failed)
 
     def turn(self, step: int) -> None:
         self.go_to(self.index + step)
@@ -182,6 +205,8 @@ class PageReader(QWidget):
     def _update_controls(self) -> None:
         self.position.setText(f"{self.index + 1} de {self.count}" if self.count else "–")
         first, last = self.index <= 0, self.index >= self.count - 1
+        self.next_chapter.setVisible(bool(self.book and self.count and last and has_chapters(self.book)))
+        self.next_chapter.setEnabled(True)
         backwards = self.reversed.isChecked()
         self.left.setEnabled(bool(self.count) and not (last if backwards else first))
         self.right.setEnabled(bool(self.count) and not (first if backwards else last))

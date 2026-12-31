@@ -217,7 +217,7 @@ A Estante separa tudo em três pastas: **Livros**, **Mangás** e **Quadrinhos**.
 - Como não são copiados, esses arquivos também não entram no backup do Taskfy. Ao restaurar em outro computador, importe a pasta de novo, e cada um volta para a página em que estava.
 - Um arquivo com senha não abre.
 
-No celular, os livros do computador aparecem em **Arquivos**, **Livros**, com as mesmas pastas. Para ler sem baixar, deixe o Taskfy aberto no computador e os dois conectados. Um CBZ carrega uma página de cada vez, e um CBR carrega inteiro ao abrir. CB7 e 7z abrem só no computador. Para ler longe do computador, use **Baixar para o celular**.
+No celular, a Estante tem as mesmas pastas, coleções e ordem do computador. Ela fica no alto de **Arquivos** e também em **Mais**, **Estante**. Para ler sem baixar, deixe o Taskfy aberto no computador e os dois conectados. Um CBZ carrega uma página de cada vez, e um CBR carrega inteiro ao abrir. CB7 e 7z abrem só no computador. Para ler longe do computador, use **Baixar para o celular**.
 
 ## Repositórios de leitura
 
@@ -241,7 +241,19 @@ A lista já vem com catálogos prontos. Você pode remover qualquer um e trazer 
 
 Um PDF só de imagens, como um mangá, abre página por página. Nos outros, **Ver páginas** e **Ver texto** trocam o modo de leitura.
 
-O Taskfy não hospeda obras e só sugere catálogos livres. Repositórios de extensões do Mihon não funcionam, porque as extensões são aplicativos de Android.
+O Taskfy não hospeda obras e só sugere catálogos livres.
+
+### Extensões do Mihon
+
+Em **Adicionar repositório** você também pode colar o link de um repositório de extensões do Mihon. O Taskfy não traz nem sugere nenhum: a escolha dos repositórios e das obras é sua.
+
+- **Uma extensão é um programa feito por outra pessoa**, com o mesmo acesso que os outros programas do computador. O Taskfy não confere o que ela faz. Use só repositórios em que você confia.
+- Quem roda as extensões é o [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) (licença MPL 2.0). O Taskfy baixa o programa da página oficial só depois que você aceita, confere a soma SHA-256 e o guarda no disco com mais espaço. São 183 MB, e é preciso ter o [Java](https://adoptium.net) 21 ou mais novo.
+- Ele abre quando você usa uma fonte, responde só a este computador, com uma senha nova a cada vez, e fecha depois de 10 minutos sem uso. Aberto, ocupa cerca de 400 MB de memória.
+- Em **Extensões** você instala, atualiza e remove. Cada capítulo lido vai para Mangás, em uma coleção com o nome da série, e **Próximo capítulo** aparece na última página.
+- No celular, as fontes aparecem em **Mais**, **Repositórios de leitura**, e passam pelo computador, que precisa estar ligado, conectado e com o Taskfy aberto. Instalar e remover é só no computador.
+- Fontes que exigem abrir uma página do site para passar por uma verificação não funcionam.
+- Remover o repositório **Extensões do Mihon** apaga os links, as extensões e o Suwayomi.
 
 ## Oficina
 

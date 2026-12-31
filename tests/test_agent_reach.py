@@ -128,6 +128,7 @@ LEFT_OUT = {
         "é a lista de livros da tela": "available_books",
     },
     "obs_service": {"conecta um programa": "close configured connect disconnect"},
+    "reading_service": {"instala código de outras pessoas, então só a pessoa escolhe": "add_extension_store"},
     "security_service": {
         "mexe com senhas": "password",
         "é treino de ataque e defesa, feito pela pessoa":
@@ -176,7 +177,7 @@ NOT_ASKED = {
     "obs_service": "recording scenes",
     "profile_service": "get_profile",
     "rates_service": "stale",
-    "reading_service": "cover missing_suggestions opens_as_pages page pages prefer_text save_page saved_books",
+    "reading_service": "cover is_extensions missing_suggestions opens_as_pages page pages prefer_text read_next save_page saved_books",
     "routine_service": "extras programs routine",
     "schedule_service": "block crossing reminders save_subject subject task_for",  # guardar_materias.
     "settings_service": "get get_int",

@@ -37,6 +37,7 @@ from taskfy.core.repositories.task_repository import TaskRepository
 from taskfy.core.repositories.task_template_repository import TaskTemplateRepository
 from taskfy.core.repositories.voice_repository import VoiceRepository
 from taskfy.core.security.secrets import SecretStore
+from taskfy.core.services import extension_remote
 from taskfy.core.services.achievement_service import AchievementService
 from taskfy.core.services.agent_service import AgentService
 from taskfy.core.services.anime_service import AnimeService
@@ -48,6 +49,7 @@ from taskfy.core.services.care_service import CareService
 from taskfy.core.services.category_service import CategoryService
 from taskfy.core.services.discord_service import DiscordService
 from taskfy.core.services.export_service import ExportService
+from taskfy.core.services.extension_service import ExtensionService
 from taskfy.core.services.flashcard_service import FlashcardService
 from taskfy.core.services.focus_service import FocusService
 from taskfy.core.services.gamification_service import GamificationService
@@ -199,7 +201,8 @@ def build_services(config: AppConfig | None = None) -> Services:
     notification_service = NotificationService(notification_repo, task_repo, settings_repo)
     book_service = BookService(book_repo, activity_repo, config.books_dir)
     reading_service = ReadingService(
-        ReadingRepositoryStore(config.db_path), book_repo, book_service, settings_service
+        ReadingRepositoryStore(config.db_path), book_repo, book_service, settings_service,
+        ExtensionService(settings_service, config.data_dir),
     )
     anime_service = AnimeService(AnimeRepository(config.db_path), settings_service)
     agent_service = AgentService(
@@ -233,6 +236,7 @@ def build_services(config: AppConfig | None = None) -> Services:
         person=profile_service.owner,
     )
     agent_service.places.connect(link)
+    extension_remote.connect(reading_service.extensions, link)
     tools_service = ToolsService(settings_service)
     tools_service.connect(link)
     workshop_service = WorkshopService(config.data_dir / "programs", settings_service)

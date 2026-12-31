@@ -45,7 +45,7 @@ const FORA = {
   corpo: 'PARTS SIZES MAX_NOTE sizeOf dayText history notes days sheetOf calculated changes gainText massIndex sizeText remove removeDay',
   // guardar_materias usa outra função.
   cronograma: 'EVERY_DAY weekdayOf minutesOf crossing saveSubject taskFor',
-  estante: 'MAX_COLLECTION',
+  estante: 'MAX_COLLECTION shelf collections shortTitle inShelfOrder placeOf',
   // setForAi e setSourceForAi são a marca Só para mim.
   estudos: 'MINUTES courseOf nextOf byKey keepPlace setForAi setSourceForAi momentText momentOf usualTime',
   financas: 'CATEGORIES APART GOALS goalText',

@@ -22,6 +22,7 @@ class Entry:
     downloads: tuple[Download, ...] = ()
     pages_url: str = ""
     page_count: int = 0
+    series: str = ""  # the collection where a chapter goes on the shelf
     comic: bool = False  # its files open as pages, even when the balloons are text
 
 

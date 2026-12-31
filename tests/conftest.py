@@ -14,11 +14,12 @@ def close_logging_handlers():
 @pytest.fixture(autouse=True)
 def no_agents(monkeypatch):
     """The AI programs of this computer must never run, and spend tokens, because of a test."""
-    from taskfy.core.services import agent_service
+    from taskfy.core.services import agent_service, extension_service
     from taskfy.integrations.agents import engines
 
     monkeypatch.setattr(engines, "find_program", lambda name: "")
     monkeypatch.setattr(agent_service, "find_program", lambda name: "")
+    monkeypatch.setattr(extension_service, "roomy_folder", lambda usual, _name="": usual)
     monkeypatch.setattr(agent_service, "roomy_folder", lambda usual: usual)  # The light model may be on this computer.
 
 

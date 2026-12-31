@@ -5,7 +5,7 @@ import { ponte } from './ponte.js'
 
 const PIECE = 1_500_000
 const KINDS = {
-  book: /\.(epub|pdf|cbz|cbr|mobi|azw3)$/i, music: /\.(mp3|wav|ogg|opus|flac|m4a|aac|wma)$/i, video: /\.(mp4|mkv|webm|avi|mov|m4v)$/i,
+  book: /\.(epub|pdf|cbz|cbr|cb7|mobi|azw3)$/i, music: /\.(mp3|wav|ogg|opus|flac|m4a|aac|wma)$/i, video: /\.(mp4|mkv|webm|avi|mov|m4v)$/i,
   image: /\.(jpe?g|png|webp|gif|bmp)$/i, document: /\.(docx?|odt|txt|md|xlsx?|pptx?|csv)$/i,
 }
 

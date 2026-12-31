@@ -164,7 +164,7 @@ def test_what_tells_the_folder_alone(services, tmp_path):
         archive.writestr("1.jpg", b"1")
         archive.writestr("ComicInfo.xml", "<ComicInfo><Manga>YesAndRightToLeft</Manga></ComicInfo>")
     assert category_of(services.book_service.import_book(told)) == "manga"
-    assert [kind_of(tmp_path / name) for name in ("a.cbr", "a.CBZ", "a.zip", "a.rar")] == ["book", "book", "other", "other"]
+    assert [kind_of(tmp_path / name) for name in ("a.cbr", "a.CBZ", "a.cb7", "a.zip", "a.rar")] == ["book", "book", "book", "other", "other"]
 
 
 def test_the_agent_sees_and_changes_the_folders(services, tmp_path):

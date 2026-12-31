@@ -11,7 +11,18 @@ CATEGORIES = {BOOK: "Livros", MANGA: "Mangás", COMIC: "Quadrinhos"}
 MAX_COLLECTION_LENGTH = 80
 _MANGA = re.compile(r"\b(mangas?|manhwas?|manhuas?|webtoons?)\b")
 _COMIC = re.compile(r"\b(hqs?|quadrinhos?|gibis?|comics?|graphic novels?)\b")
-_PAGES = {"cbz", "cbr", "online"}
+_PAGES = {"cbz", "cbr", "cb7", "online"}
+
+
+def natural_order(name: str) -> list[tuple[int, int, str]]:
+    """Sort "2.jpg" before "10.jpg"."""
+    parts = re.split(r"([0-9]+)", name)
+    return [(0, int(part), "") if part.isdecimal() else (1, 0, part) for part in parts if part]
+
+
+def shelf_order(name: str) -> list[tuple[int, int, str]]:
+    """The order of the shelf, which takes no notice of capitals and accents."""
+    return natural_order(fold(name))
 
 
 def guess(kind: str, *names: str) -> str:

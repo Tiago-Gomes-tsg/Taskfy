@@ -78,7 +78,7 @@ Sai em `dist-publico/Taskfy-celular.apk`, sem o que está em `.env.local`. `ferr
 - `src/mundo/`: o globo. `globo.js` desenha, `ceu.js` e `contas.js` calculam, `fontes.js` busca os dados e `textos.js` conta sobre cada coisa. `src/mundo.json` traz os desenhos e as cores do PC, copiados por `ferramentas/temas.py`.
 - `src/livro.js`: EPUB, PDF, quadrinhos e texto.
 - `src/quadrinho.js`: CBZ e CBR. Um CBZ de outro aparelho é lido página por página, sem baixar inteiro. `ferramentas/rar.js` troca, na montagem, duas funções do leitor de RAR que a proteção do aplicativo (CSP) não deixa rodar.
-- `src/estante.js`: as pastas Livros, Mangás e Quadrinhos. Repete as regras de `taskfy/core/shelf.py`, e um teste compara os dois.
+- `src/estante.js`: as pastas Livros, Mangás e Quadrinhos. A tela é `src/telas/estante.js`. Repete as regras e a ordem de `taskfy/core/shelf.py`, e um teste compara os dois.
 - `android/app/src/main/java/app/taskfy/celular/`: `Conexao`, `Internet`, `Fluxo`, `Baixar`, `Enviar`, `Volta` e `Direto` não usam o Android e são testadas no computador. `TaskfyLink` é o plugin, `Protecao` lê a proteção do celular, `Galeria` leva arquivos a outros aplicativos, `TelaService` mostra a tela do celular em um computador, `MusicaService` mantém a música com a tela apagada, `Voz` ouve e fala com o que já vem no Android, e `TelaCheia` abre os vídeos em tela cheia.
 - `src/aovivo.js`: a tela do computador ao vivo, com o mouse, o teclado e o som. `src/toques.js` transforma os dedos em mouse, sem usar o navegador, e `src/telas/aovivo.js` desenha.
 - `src/telas/`: uma tela por arquivo, registradas em `src/main.js`.

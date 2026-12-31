@@ -1,6 +1,7 @@
 // Lê os repositórios: catálogos OPDS 1.x e alguns sites conhecidos.
 // As regras são as de taskfy/integrations/catalogs. Uma mudança lá precisa ser repetida aqui.
 import { childrenOf, parseXml, readText, textIn } from './internet.js'
+import * as extensoes from './extensoes.js'
 import { byName } from './ordem.js'
 
 const FEED = 'application/atom+xml'
@@ -20,6 +21,7 @@ const entry = (values) => ({ author: '', summary: '', cover: '', feed: '', downl
 
 /** `home` é o endereço que a pessoa escolheu, quando este veio das respostas dele. Só ele pode ser da rede de casa. */
 export async function openFeed(url, login, home = url) {
+  if (extensoes.isOurs(url)) return extensoes.openFeed(url)
   const reply = await readText(url, { login, home })
   return parse(reply.text, reply.url)
 }
@@ -29,7 +31,7 @@ export function parse(text, url) {
   if (known) return known
   if (/^\s*[[{]/.test(text)) {
     throw new Error(/"apk"/.test(text) && /"pkg"/.test(text)
-      ? 'Este é um repositório de extensões do Mihon. Elas só funcionam no próprio Mihon. Use o endereço OPDS de um site ou servidor de leitura.'
+      ? 'Este é um repositório de extensões do Mihon. Adicione pelo Taskfy do computador, em Estante, Repositórios, e as fontes aparecem aqui também.'
       : 'Este catálogo usa um formato que o Taskfy não lê. Use um endereço OPDS 1.x.')
   }
   const root = parseXml(text)
