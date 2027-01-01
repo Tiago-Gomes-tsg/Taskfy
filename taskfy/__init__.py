@@ -1,4 +1,4 @@
 """Taskfy desktop application package."""
 
 __all__ = ["__version__"]
-__version__ = "2.48.1"
+__version__ = "2.49.0"

@@ -30,9 +30,8 @@ export function parse(text, url) {
   const known = readKnown(text, url)
   if (known) return known
   if (/^\s*[[{]/.test(text)) {
-    throw new Error(/"apk"/.test(text) && /"pkg"/.test(text)
-      ? 'Este é um repositório de extensões do Mihon. Adicione pelo Taskfy do computador, em Estante, Repositórios, e as fontes aparecem aqui também.'
-      : 'Este catálogo usa um formato que o Taskfy não lê. Use um endereço OPDS 1.x.')
+    if ((/"apk"/.test(text) && /"pkg"/.test(text)) || text.includes('"signingKeyFingerprint"')) throw new extensoes.RepositoryLink()
+    throw new Error('Este catálogo usa um formato que o Taskfy não lê. Use um endereço OPDS 1.x.')
   }
   const root = parseXml(text)
   if (!root) throw new Error('Este endereço não é um catálogo OPDS. Procure o link OPDS nas configurações do site ou servidor.')

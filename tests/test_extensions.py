@@ -16,12 +16,13 @@ from PySide6.QtWidgets import QApplication, QPushButton
 from taskfy.app.bootstrap import build_services
 from taskfy.app.config import AppConfig
 from taskfy.core.backup import address_keys
-from taskfy.core.errors import TaskfyError, ValidationError
+from taskfy.core.errors import NotFoundError, TaskfyError, ValidationError
 from taskfy.core.services.extension_service import is_ours, repository_link
 from taskfy.integrations.catalogs import client, extension_engine
 from taskfy.integrations.catalogs.extension_engine import ExtensionEngine
 from taskfy.integrations.catalogs.feed import ExtensionRepositoryLink
 from taskfy.integrations.speech.whisper import Package
+from taskfy.link.errors import LinkError
 from taskfy.ui.components.extension_list import ExtensionList
 from taskfy.ui.components.form_dialog import FormDialog
 from taskfy.ui.components.modal_overlay import ModalOverlay
@@ -46,7 +47,13 @@ def test_which_links_are_repositories_of_extensions():
     assert repository_link(f"  {LINK} ") == LINK
     assert repository_link("https://a.example/repo.json") and repository_link("https://a.example/x/index.pb")
     assert repository_link("tachiyomi://add-repo?url=https%3A%2F%2Fa.example%2Findex.min.json") == "https://a.example/index.min.json"
-    for other in ("https://a.example/opds", "tachiyomi://add-repo?url=file:///c:/x", "file:///index.min.json", "", "http://["):
+    # As people paste them: without the beginning, or the page of GitHub about the file.
+    assert repository_link("a.example/raw/repo/index.pb") == "https://a.example/raw/repo/index.pb"
+    assert repository_link("https://github.com/ana/obras/blob/repo/repo.json") == "https://github.com/ana/obras/raw/repo/repo.json"
+    for piece in ("repo/index.pb", "/raw/repo/index.pb", "obras/repo/repo.json"):
+        with pytest.raises(ValidationError, match="incompleto"):
+            repository_link(piece)
+    for other in ("a.example/opds", "https://a.example/opds", "tachiyomi://add-repo?url=file:///c:/x", "file:///index.min.json", "", "http://["):
         assert not repository_link(other)
 
 
@@ -138,6 +145,60 @@ def test_removing_the_repository_removes_the_program(services):
     reading.remove_repository(repository.id)
     assert not reading.extensions.ready()
     assert repository.id not in {item.id for item in reading.list_repositories()}
+
+
+# From the phone
+
+
+class Asked:
+    def __init__(self, **data):
+        self.data = data
+
+    def json(self) -> dict:
+        return self.data
+
+
+def phone(services, path: str, **data) -> dict:
+    return services.link.routes.find("POST", f"/extensoes/{path}")[0](Asked(**data))
+
+
+def finished(services, **data) -> dict:
+    work = phone(services, "fazer", **data)["work"]
+    limit = time.monotonic() + 10
+    while not (now := phone(services, "andamento", work=work))["done"]:
+        assert time.monotonic() < limit
+        time.sleep(0.01)
+    return now
+
+
+def test_the_phone_adds_and_installs_only_with_the_permission_to_control(services):
+    engine = services.reading_service.extensions.engine
+    with pytest.raises(LinkError, match="ligue o controle") as refused:
+        phone(services, "fazer", action="add", value=LINK)
+    assert refused.value.status == 403 and not engine.asked and not phone(services, "sobre")["allowed"]
+
+    services.settings_service.set_bool("control.remote", True)
+    added = finished(services, action="add", value=LINK)["result"]
+    assert added["name"] == "Repositório de teste" and services.reading_service.is_extensions(
+        next(item.id for item in services.reading_service.list_repositories() if item.url == added["url"])
+    )
+    assert finished(services, action="install", value=PACKAGE)["result"] == {} and engine.installed
+    listed = finished(services, action="list")["result"]
+    assert [item["url"] for item in listed["links"]] == [LINK] and listed["extensions"][0]["package"] == PACKAGE
+    assert finished(services, action="remove_link", value=LINK)["error"] == "" and not engine.stores
+
+
+def test_the_phone_hears_what_went_wrong(services):
+    services.settings_service.set_bool("control.remote", True)
+    assert "index.pb" in finished(services, action="add", value="https://a.example/index.pb")["error"]
+    services.reading_service.extensions.engine.here = False
+    assert "Falta o leitor" in finished(services, action="add", value=LINK)["error"]
+    assert finished(services, action="add", value=LINK, download=True)["result"]["name"]
+    for wrong in ({"action": "remove"}, {"action": "install"}, {"action": "add", "value": "x" * 3000}):
+        with pytest.raises(ValidationError):
+            phone(services, "fazer", **wrong)
+    with pytest.raises(NotFoundError):
+        phone(services, "andamento", work="nada")
 
 
 # The program

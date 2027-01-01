@@ -236,7 +236,7 @@ def build_services(config: AppConfig | None = None) -> Services:
         person=profile_service.owner,
     )
     agent_service.places.connect(link)
-    extension_remote.connect(reading_service.extensions, link)
+    extension_remote.connect(reading_service, link)
     tools_service = ToolsService(settings_service)
     tools_service.connect(link)
     workshop_service = WorkshopService(config.data_dir / "programs", settings_service)

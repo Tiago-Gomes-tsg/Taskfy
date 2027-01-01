@@ -52,16 +52,28 @@ class Store:
 
 def repository_link(text: str) -> str:
     """The address of a repository of extensions, or nothing when the text is not one. Mihon also uses links of its own."""
-    text = text.strip()
+    text = text.strip().strip("<>\"'\u200b\ufeff").strip()
     try:
         parts = urlsplit(text)
         if parts.scheme.lower() in {"tachiyomi", "mihon", "aniyomi"} and parts.netloc == "add-repo":
             text = parse_qs(parts.query).get("url", [""])[0]
             parts = urlsplit(text)
-            return text if parts.scheme in {"http", "https"} and parts.hostname else ""
-        return text if parts.scheme in {"http", "https"} and _LINK.search(parts.path) else ""
+            return _raw(text) if parts.scheme in {"http", "https"} and parts.hostname else ""
+        if "://" not in text:
+            if not _LINK.search(parts.path):
+                return ""
+            if "." not in text.split("/")[0]:  # Only the end of a link, such as repo/index.pb.
+                raise ValidationError("Este link está incompleto. Cole o link inteiro, começando com https://.")
+            text = f"https://{text}"
+            parts = urlsplit(text)
+        return _raw(text) if parts.scheme in {"http", "https"} and _LINK.search(parts.path) else ""
     except ValueError:
         return ""
+
+
+def _raw(url: str) -> str:
+    """GitHub shows a page about the file at /blob/, and the file itself at /raw/."""
+    return re.sub(r"^(https?://(?:www\.)?github\.com/[^/]+/[^/]+)/blob/", r"\1/raw/", url, flags=re.IGNORECASE)
 
 
 def is_ours(url: str) -> bool:
@@ -126,7 +138,8 @@ class ExtensionService:
             added = self._ask(query, {"url": url})["addExtensionStore"]["extensionStore"]
         except ValidationError as exc:
             raise ValidationError(
-                "Não consegui ler este repositório. Confira o link e a internet: ele costuma terminar em index.min.json."
+                "Não consegui ler este repositório. Confira o link e a internet: ele costuma terminar em index.pb, repo.json "
+                "ou index.min.json."
             ) from exc
         return Store(str(added["name"]), str(added["indexUrl"]))
 

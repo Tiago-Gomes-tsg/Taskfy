@@ -247,13 +247,13 @@ O Taskfy não hospeda obras e só sugere catálogos livres.
 
 ### Extensões do Mihon
 
-Em **Adicionar repositório** você também pode colar o link de um repositório de extensões do Mihon. O Taskfy não traz nem sugere nenhum: a escolha dos repositórios e das obras é sua.
+Em **Adicionar repositório** você também pode colar o link de um repositório de extensões do Mihon, no computador ou no celular. Valem os links que terminam em `index.pb`, `repo.json` ou `index.min.json`, e os que começam com `tachiyomi://`. O Taskfy não traz nem sugere nenhum: a escolha dos repositórios e das obras é sua.
 
 - **Uma extensão é um programa feito por outra pessoa**, com o mesmo acesso que os outros programas do computador. O Taskfy não confere o que ela faz. Use só repositórios em que você confia.
 - Quem roda as extensões é o [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) (licença MPL 2.0). O Taskfy baixa o programa da página oficial só depois que você aceita, confere a soma SHA-256 e o guarda no disco com mais espaço. São 183 MB, e é preciso ter o [Java](https://adoptium.net) 21 ou mais novo.
 - Ele abre quando você usa uma fonte, responde só a este computador, com uma senha nova a cada vez, e fecha depois de 10 minutos sem uso. Aberto, ocupa cerca de 400 MB de memória.
 - Em **Extensões** você instala, atualiza e remove. Cada capítulo lido vai para Mangás, em uma coleção com o nome da série, e **Próximo capítulo** aparece na última página.
-- No celular, as fontes aparecem em **Mais**, **Repositórios de leitura**, e passam pelo computador, que precisa estar ligado, conectado e com o Taskfy aberto. Instalar e remover é só no computador.
+- No celular, as fontes aparecem em **Mais**, **Repositórios de leitura**, e passam pelo computador, que precisa estar ligado, conectado e com o Taskfy aberto. Ler não pede mais nada. Para adicionar links e instalar extensões pelo celular, ligue no computador, em **Aparelhos**, o controle pelos seus aparelhos, porque uma extensão é um programa que roda nele.
 - Fontes que exigem abrir uma página do site para passar por uma verificação não funcionam.
 - Remover o repositório **Extensões do Mihon** apaga os links, as extensões e o Suwayomi.
 

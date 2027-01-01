@@ -49,6 +49,28 @@ test('o endereço de outro computador é recusado', async () => {
   await assert.rejects(catalogo.openFeed('http://extensoes.invalid/outromarca/serie/1'), /outro computador/)
 })
 
-test('o link do repositório é adicionado no computador', () => {
-  assert.throws(() => catalogo.parse('[{"pkg":"a","apk":"b"}]', 'https://a.example/index.min.json'), /Taskfy do computador/)
+test('os links do Mihon são reconhecidos', () => {
+  for (const link of ['https://a.example/raw/repo/index.pb', ' https://a.example/repo/repo.json\n', 'a.example/index.min.json', 'repo/index.pb', 'https://a.example/index.pb?x=1', 'tachiyomi://add-repo?url=https%3A%2F%2Fa.example%2Findex.min.json']) assert.ok(extensoes.isLink(link), link)
+  for (const other of ['https://a.example/opds', 'https://a.example/meuindex.json', 'https://a.example/index.html', '']) assert.ok(!extensoes.isLink(other), other)
+  assert.throws(() => catalogo.parse('[{"pkg":"a","apk":"b"}]', 'https://a.example/outro.json'), extensoes.RepositoryLink)
+})
+
+test('o celular adiciona o link e instala pelo computador, depois de liberado nele', async () => {
+  let [computer] = await extensoes.computers()
+  assert.deepEqual([computer.home, computer.ready, computer.allowed], [home, true, false])
+  await assert.rejects(extensoes.work(computer.id, 'list'), /ligue o controle/)
+
+  const link = await pc.run('extensions', 'allow')
+  computer = await extensoes.computerOf(home)
+  const quick = { pause: 20 }
+  assert.deepEqual(await extensoes.work(computer.id, 'add', link, quick), { url: home, title: 'Extensões do Mihon', name: 'Repositório de teste' })
+  const { links, extensions } = await extensoes.work(computer.id, 'list', '', quick)
+  assert.equal(links[0].url, link)
+  const [first] = extensions
+  assert.ok(first.installed)
+  await extensoes.work(computer.id, 'uninstall', first.package, quick)
+  assert.equal((await catalogo.openFeed(home)).entries.length, 0)
+  await extensoes.work(computer.id, 'install', first.package, quick)
+  assert.equal((await catalogo.openFeed(home)).entries.length, 1)
+  await assert.rejects(extensoes.work(computer.id, 'add', 'https://a.example/index.pb', quick), /Não consegui ler/)
 })

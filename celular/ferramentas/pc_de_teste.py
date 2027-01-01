@@ -774,9 +774,16 @@ def shelf_command(services, root: Path, action: str, *value) -> object:
     return [[book.title, category_of(book), book.collection, book.progress_percent] for book in shelf.list_books()]
 
 
-def start_extensions(services) -> str:
-    """As extensões de mentira deste computador. Devolve o endereço do repositório delas."""
+def start_extensions(services, value: str | None = None) -> str:
+    """As extensões de mentira deste computador. Devolve o endereço do repositório delas.
+
+    Com `value`, só libera o controle pelo celular, que também deixa adicionar e instalar.
+    """
     from tests import fake_extensions as fake
+
+    if value == "allow":
+        services.settings_service.set_bool("control.remote", True)
+        return fake.LINK
 
     extensions = services.reading_service.extensions
     extensions.engine = fake.FakeEngine()
@@ -862,7 +869,7 @@ def main() -> None:
                     "homework": [[item.title, item.status] for item in services.homework_service.items()],
                 }
             if command == "extensions":
-                return start_extensions(services)
+                return start_extensions(services, value)
             if command == "shelf":
                 return shelf_command(services, root, *value)
             if command == "split_note":

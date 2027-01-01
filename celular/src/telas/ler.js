@@ -2,12 +2,12 @@ import * as catalogo from '../catalogo.js'
 import * as conexao from '../conexao.js'
 import * as dados from '../dados.js'
 import * as estante from '../estante.js'
-import { isOurs } from '../extensoes.js'
+import * as extensoes from '../extensoes.js'
 import { completeUrl, secret, setSecret } from '../internet.js'
 import { byName } from '../ordem.js'
 import { ponte } from '../ponte.js'
 import ready from '../sugestoes.json'
-import { button, confirm, count, cover, empty, field, h, icon, iconButton, input, row, sheet, toast } from '../tela.js'
+import { button, confirm, count, cover, empty, field, formatSize, h, icon, iconButton, input, row, sheet, toast } from '../tela.js'
 
 export const [tab, still] = ['mais', true]
 // As páginas abertas de cada repositório. O endereço da tela leva só o número delas.
@@ -20,7 +20,7 @@ export const parent = (uid, index) => {
 }
 export const actions = (uid) => {
   const repository = dados.find(uid)
-  return repository ? iconButton('Opções do repositório', 'more', () => options(repository)) : iconButton('Adicionar repositório', 'plus', () => add())
+  return repository ? iconButton('Opções do repositório', 'more', () => options(repository)) : iconButton('Adicionar repositório', 'plus', () => addRepository())
 }
 
 const openPage = (repository, page, from) => {
@@ -51,8 +51,8 @@ async function renderHome(place) {
   const present = new Set(all.map((item) => item.url))
   if (all.length) {
     place.append(h('h2', { class: 'secao' }, 'Repositórios'), h('div', { class: 'lista' }, all.map((item) =>
-      row({ name: 'folder', title: item.name, detail: isOurs(item.url) ? 'Pelo computador, que precisa estar ligado' : new URL(item.url).host, onclick: () => { location.hash = `#/ler/${item.uid}` } }))))
-  } else place.append(empty('book', 'Nenhum repositório', 'Um repositório é um site ou servidor com livros, mangás e quadrinhos para ler ou baixar.', button('Adicionar pelo endereço', () => add(), { kind: 'primary', icon: 'plus' })))
+      row({ name: 'folder', title: item.name, detail: extensoes.isOurs(item.url) ? 'Pelo computador, que precisa estar ligado' : new URL(item.url).host, onclick: () => { location.hash = `#/ler/${item.uid}` } }))))
+  } else place.append(empty('book', 'Nenhum repositório', 'Um repositório é um site ou servidor com livros, mangás e quadrinhos para ler ou baixar.', button('Adicionar pelo endereço', () => addRepository(), { kind: 'primary', icon: 'plus' })))
   const missing = ready.catalogs.filter(([, url]) => !present.has(url))
   if (missing.length) {
     place.append(h('h2', { class: 'secao' }, 'Sugestões livres e gratuitas'), h('div', { class: 'lista' }, missing.map(([name, url, about]) =>
@@ -63,25 +63,59 @@ async function renderHome(place) {
 const uidOf = (url) => dados.uidOf('repository', '', url)
 const keep = async (name, url, username) => dados.save(await uidOf(url), 'repository', { name: name.slice(0, 80), url, username })
 
-function add() {
+export function addRepository() {
   const address = input({ inputmode: 'url', autocapitalize: 'none', autocomplete: 'off', placeholder: 'https://', required: true })
   const name = input({ maxlength: 80 })
   const username = input({ autocapitalize: 'none', autocomplete: 'off' })
   const password = input({ type: 'password', autocomplete: 'off' })
   const save = async () => {
+    if (extensoes.isLink(address.value)) return addExtensions(address.value, panel)
     const url = completeUrl(address.value)
     if (dados.list('repository').some((item) => item.url === url)) throw new Error('Este repositório já foi adicionado.')
     const user = username.value.trim()
-    const feed = await catalogo.openFeed(url, user ? { url, username: user, password: password.value } : undefined)
+    let feed
+    try { feed = await catalogo.openFeed(url, user ? { url, username: user, password: password.value } : undefined) } catch (error) {
+      if (error instanceof extensoes.RepositoryLink) return addExtensions(url, panel)
+      throw error
+    }
     if (user) await setSecret(`repository:${url}`, password.value)
     await keep(name.value.trim() || feed.title || new URL(url).host, url, user)
     panel.close()
     location.hash = `#/ler/${await uidOf(url)}`
   }
-  const panel = sheet('Adicionar repositório', field('Endereço', address, 'O link OPDS do site ou do seu servidor, como Komga, Kavita ou Calibre. Um link de extensões do Mihon é adicionado pelo Taskfy do computador.'),
+  const panel = sheet('Adicionar repositório', field('Endereço', address, 'O link OPDS de um site ou do seu servidor, ou o link de um repositório do Mihon, com o computador ligado.'),
     field('Nome (opcional)', name), field('Usuário (se o servidor pedir)', username), field('Senha', password, 'A senha fica no cofre deste celular.'),
     button('Adicionar', save, { kind: 'primary', class: 'btn btn-primary w-100' }))
 }
+
+const RISK = 'Uma extensão é um programa feito por outra pessoa e tem o mesmo acesso que os outros programas do computador. O Taskfy não confere o que ela faz nem se as obras têm licença. Use só repositórios em que você confia.'
+
+/** As extensões rodam no computador, então é ele que guarda o link. */
+async function addExtensions(link, panel) {
+  if (!link.includes('://') && !link.trim().split('/')[0].includes('.')) throw new Error('Este link está incompleto. Cole o link inteiro, começando com https://.')
+  const all = await extensoes.computers()
+  const computer = all.length === 1 ? all[0] : await pick(all)
+  if (!computer) return
+  if (!computer.allowed) throw new Error(`Falta liberar em ${computer.name}: no Taskfy de lá, abra Aparelhos e ligue o controle pelos seus aparelhos. Uma extensão é um programa que roda nele.`)
+  const program = computer.ready ? '' : ` O computador também vai baixar o Suwayomi, um programa gratuito e de código aberto que roda as extensões (${formatSize(computer.size)}, em ${computer.folder}).`
+  if (!(await confirm('Adicionar repositório do Mihon?', `O link ${link.trim()} vai ficar em ${computer.name}. ${RISK}${program}`, computer.ready ? 'Adicionar' : 'Baixar e adicionar'))) return
+  const status = h('p', { class: 'dica', role: 'status' }, 'O computador está lendo o repositório. Na primeira vez leva alguns segundos…')
+  panel.dialog.querySelector('.painel-corpo').append(status)
+  try {
+    const added = await extensoes.work(computer.id, 'add', link, { download: !computer.ready, tell: (percent) => {
+      status.textContent = percent === null ? 'O computador está lendo o repositório. Na primeira vez leva alguns segundos…' : `O computador está baixando o leitor de extensões: ${percent}%`
+    } })
+    const uid = await uidOf(added.url)
+    if (!dados.find(uid)) await keep(added.title, added.url, '')
+    toast(`Repositório adicionado: ${added.name}`)
+    if (panel.dialog.open) { panel.close(); location.hash = `#/extensoes/${uid}` }
+  } finally { status.remove() }
+}
+
+const pick = (all) => new Promise((resolve) => {
+  const { dialog, close } = sheet('Em qual computador?', h('div', { class: 'lista' }, all.map((item) => row({ name: 'folder', title: item.name, onclick: () => { resolve(item); close() } }))))
+  dialog.addEventListener('close', () => resolve(null))
+})
 
 function options(repository) {
   const remove = async () => {
@@ -92,7 +126,8 @@ function options(repository) {
     location.hash = '#/ler'
   }
   const panel = sheet(repository.name, h('p', { class: 'text-break text-secondary' }, repository.url),
-    h('div', { class: 'acoes' }, repository.username && button('Trocar a senha', () => { panel.close(); askPassword(repository) }),
+    h('div', { class: 'acoes' }, extensoes.isOurs(repository.url) && button('Extensões', () => { panel.close(); location.hash = `#/extensoes/${repository.uid}` }, { icon: 'settings' }),
+      repository.username && button('Trocar a senha', () => { panel.close(); askPassword(repository) }),
       button('Remover', remove, { kind: 'danger', icon: 'delete' })))
 }
 
@@ -128,7 +163,9 @@ async function renderFeed(place, repository, index) {
       wait.remove()
       const { feed } = page
       if (feed.search) list.before(searchBox(feed))
-      if (!feed.entries.length) list.replaceWith(empty('search', 'Nada por aqui', 'Este repositório não devolveu nenhum título.'))
+      const choose = repository.url === page.url && extensoes.isOurs(page.url) && button('Escolher extensões', () => { location.hash = `#/extensoes/${repository.uid}` }, { icon: 'settings', class: 'btn btn-secondary w-100 mt-3' })
+      if (!feed.entries.length) list.replaceWith(choose ? empty('book', 'Nenhuma fonte ainda', 'Instale uma extensão para ler por ela.', choose) : empty('search', 'Nada por aqui', 'Este repositório não devolveu nenhum título.'))
+      else if (choose) more.after(choose)
       show(feed)
     } catch (error) {
       wait.replaceWith(empty('notification', 'Não consegui abrir', error.message, button('Tentar de novo', () => window.dispatchEvent(new HashChangeEvent('hashchange')))))
