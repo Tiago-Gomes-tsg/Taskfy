@@ -164,11 +164,20 @@ input[type=range] { width: 100%; height: 44px; accent-color: var(--primary); }
 .tempos { display: flex; justify-content: space-between; color: var(--muted); font-size: .875rem; font-variant-numeric: tabular-nums; }
 
 .leitor { max-width: 720px; }
+/* Lendo, o título e os botões ficam por cima da página, para ela não pular quando eles somem. */
+body.lendo #app :is(.topo, .passar) { position: fixed; right: 0; left: 0; z-index: 5; max-width: none; padding-right: 16px; padding-left: 16px; transition: transform .15s, visibility .15s; }
+body.lendo #app .topo { top: 0; }
+body.imersa #app .topo { visibility: hidden; transform: translateY(-100%); }
+body.imersa #app .passar { visibility: hidden; transform: translateY(100%); }
+body.imersa #olho:not(.chamando) { opacity: 0; pointer-events: none; }
+body.lendo #pausada { display: none; }
+body.lendo .texto { padding: 48px 0 112px; }
+body.lendo .pagina:not(.perto) { min-height: 100dvh; }
 .texto { font-size: calc(1.0625rem * var(--letra, 1)); line-height: 1.7; overflow-wrap: anywhere; }
 .texto :is(img, svg) { max-width: 100%; height: auto; }
 .texto :is(h1, h2, h3) { margin: 1.5em 0 .75em; font-size: 1.35em; }
 .texto pre { white-space: pre-wrap; }
-.pagina { display: grid; place-items: center; min-height: 60vh; }
+.pagina { display: grid; place-items: center; min-height: 60vh; touch-action: pan-y; }
 .pagina :is(canvas, img) { max-width: 100%; height: auto; background: #fff; border-radius: 4px; }
 .passar { position: sticky; bottom: 0; display: flex; align-items: center; gap: 8px; padding: 8px 0 calc(8px + var(--base)); background: var(--bg); }
 .passar span { flex: 1; color: var(--muted); font-size: .875rem; text-align: center; }
@@ -265,8 +274,8 @@ video, .imagem { width: 100%; max-height: 70vh; object-fit: contain; border-radi
 body.compacta .topo h1 { overflow: hidden; font-size: 1.125rem; text-overflow: ellipsis; white-space: nowrap; }
 .capa { display: grid; flex: none; place-items: center; width: 44px; height: 62px; overflow: hidden; color: var(--muted); background: var(--surface-3); border-radius: 6px; }
 .capa img { width: 100%; height: 100%; object-fit: cover; }
-.pagina.perto { display: block; overflow-x: auto; }
-.pagina.perto :is(canvas, img) { width: 220% !important; max-width: none; }
+.pagina.perto { position: fixed; z-index: 4; display: block; min-height: 0; overflow: hidden; background: var(--bg); touch-action: none; }
+.pagina.perto :is(canvas, img) { position: absolute; top: 0; left: 0; max-width: none; transform-origin: 0 0; }
 .cinema video { width: 100%; max-height: 70dvh; background: #000; }
 .topo h1 { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .moldura { position: relative; display: grid; place-items: center; overflow: hidden; background: #000; border: 3px solid var(--danger); border-radius: 14px; }

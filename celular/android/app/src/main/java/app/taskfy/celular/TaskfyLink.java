@@ -22,6 +22,9 @@ import android.view.WindowManager;
 import androidx.activity.result.ActivityResult;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeWebViewClient;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -444,6 +447,26 @@ public class TaskfyLink extends Plugin {
         else passando.remove(AO_VIVO);
         acesa();
         call.resolve();
+    }
+
+    /** Esconde as barras do Android para ler. Puxar da borda mostra as barras por um instante, sem mexer na página. */
+    @PluginMethod
+    public void fullscreen(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        getActivity().runOnUiThread(() -> {
+            android.view.Window window = getActivity().getWindow();
+            if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                // Sem isto, a faixa da câmera fica preta e a página muda de tamanho a cada toque.
+                WindowManager.LayoutParams look = window.getAttributes();
+                look.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(look);
+            }
+            WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(window, window.getDecorView());
+            bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            if (on) bars.hide(WindowInsetsCompat.Type.systemBars());
+            else bars.show(WindowInsetsCompat.Type.systemBars());
+            call.resolve();
+        });
     }
 
     /** Dados móveis, ou um Wi-Fi que a pessoa marcou como limitado. Vale também por dentro de uma VPN, como o Tailscale. */

@@ -232,7 +232,7 @@ test('quanto dá para gastar, a comparação e o prazo dizem o mesmo nos dois', 
   assert.match(compared, /a mais que em .*Mercado/)
   assert.ok(goals.some((text) => /Para ter tudo até .* por mês\.$/.test(text)))
   await financas.saveGoal({ kind: 'limit', cents: 80000, category: 'Mercado' })
-  await financas.saveGoal({ kind: 'limit', cents: 100000 })
+  await financas.saveGoal({ kind: 'limit', cents: 90000 }) // Só com os gastos de cima já passa do aviso, mesmo no dia 1º.
   assert.equal((await same())[1].length, 2)
   await assert.rejects(financas.saveGoal({ kind: 'save', cents: 1, name: 'Outra', due: financas.today() }), /prazo/)
 })

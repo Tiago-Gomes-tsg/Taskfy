@@ -217,6 +217,8 @@ A Estante separa tudo em três pastas: **Livros**, **Mangás** e **Quadrinhos**.
 - Como não são copiados, esses arquivos também não entram no backup do Taskfy. Ao restaurar em outro computador, importe a pasta de novo, e cada um volta para a página em que estava.
 - Um arquivo com senha não abre.
 
+No leitor do celular, aproxime a página com dois dedos e arraste para qualquer lado. Dois toques aproximam e voltam ao normal. Sem aproximar, passe o dedo para o lado para virar a página. A leitura abre em tela cheia: um toque mostra ou esconde as barras e os botões, e sem uso eles somem sozinhos.
+
 No celular, a Estante tem as mesmas pastas, coleções e ordem do computador. Ela fica no alto de **Arquivos** e também em **Mais**, **Estante**. Para ler sem baixar, deixe o Taskfy aberto no computador e os dois conectados. Um CBZ carrega uma página de cada vez, e um CBR carrega inteiro ao abrir. CB7 e 7z abrem só no computador. Para ler longe do computador, use **Baixar para o celular**.
 
 ## Repositórios de leitura

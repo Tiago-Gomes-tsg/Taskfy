@@ -82,6 +82,8 @@ export const ponte = {
   onWake: (listener) => native?.addListener('wake', listener),
   // A tela do celular não apaga enquanto a pessoa usa a do computador.
   awake: (on) => native?.awake({ on }).catch(() => {}),
+  // Esconde as barras de cima e de baixo do Android.
+  fullscreen: (on) => native?.fullscreen({ on }).catch(() => {}),
   // Se a internet de agora é cobrada por uso, como os dados móveis.
   metered: async () => Boolean(native && (await native.metered().catch(() => null))?.on),
   // Mostra a tela deste celular em um computador. O Android pergunta antes, toda vez.
